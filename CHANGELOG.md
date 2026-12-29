@@ -3,6 +3,13 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## Unreleased
+
+- **No form holds the shell for ever.** One given to `/ki` or `POST /ki` that is not done after 9 minutes (or 4 times the processor time of `:limit`, if that is more) is ended, and the next has its turn.
+- **What is it at?** `python3 tools/ki.py ADDRESS TOKEN now` tells the processors and the forms being done, `stop` ends those forms. The kernel answers, not the shell (`POST /sys`, `{"do":"now"}`, `{"do":"stop"}`).
+- Mended: when every processor that could run drivers was lost to a device that does not answer, the next driver waited for ever, and programs behind it with it. It is ended now, and the rest goes on.
+- Mended: a program could go on for a moment on the kernel's own processor after it became a driver; a device that did not answer then stopped the whole machine.
+
 ## 0.1.0 (2026-12-29)
 
 The first version with a number.

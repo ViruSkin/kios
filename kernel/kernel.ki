@@ -2072,6 +2072,22 @@
         (if (and (= (get (. k jb) (* 8 j)) 3) (and (= (get (. k jb) (+ (* 8 j) 1)) (grp k)) (and (= (get (. k jb) (+ 128 (* 8 j))) 1) (and (= (get (. k jb) (+ 129 (* 8 j))) who) (= (get (. k jb) (+ 130 (* 8 j))) who2))))) true
           (recur (+ j 1)))))))))
 
+; what the kernel is at, told by numbers to a program that opens /dev/look with the number of the question as the flags: so the door can say it when the shell does not answer
+(publish (defn look :doc "Answer w: below 128, of job w / 8: 0 its state (0 none, 1 checking, 2 compiling, 3 running), 1 its number, 2 1 if it is a form of /ki (2 a service), 3 bytes said, 4 ms since it began (forms of /ki), 5 ms of the processor its program had, 6 0 it may run, 1 it waits, 2 + h it is on processor h, 7 1 if it is a driver. 128 + h: processor h: 0 none, 1 free, 2 at work, 3 given up. 136: the free memory in MiB. 256: end the forms of /ki that are being done (forms-late)." :rgn (r) :in ((k (&! r kst)) (w u64)) :out (v u64) :eff (dev) :total true
+  :body (if (< w 128)
+    (let ((j (/ w 8)) (i (mod w 8)))
+      (let ((p (get (. k jb) (+ (* 8 j) 1))) (st (get (. k jb) (* 8 j))) (now (hw-time)))
+        (if (= st 0) 0 (if (= i 0) st (if (= i 1) (get (. k jb) (+ (* 8 j) 3)) (if (= i 2) (if (= (get (. k jb) (+ 128 (* 8 j))) 1) 2 (get (. k jb) (+ (* 8 j) 4))) (if (= i 3) (get (. k jb) (+ (* 8 j) 5))
+          (if (= i 4) (if (= (get (. k nt) (+ 720 j)) 0) 0 (/ (-% now (get (. k nt) (+ 720 j))) 10000))
+          (if (>= p 32) 0
+            (if (= i 5) (/ (get (. k pm) (+ (* 16 p) 11)) 10000)
+            (if (= i 7) (get (. k hs) (+ 424 p))
+              (let ((h (get (. k hs) (+ 8 p)))) (if (!= h 0) (+% h 1) (if (= (get (. k pm) (+ (* 16 p) 9)) 0) 0 1)))))))))))))) 
+    (if (< w 136)
+      (let ((h (- w 128))) (if (>= h (deref (. k nhart))) 0 (if (= h 0) 2 (let ((q (get (. k hs) h))) (if (= q 65535) 1 (if (< q 288) 2 3))))))
+      (if (= w 136) (shr (deref (. k nfree)) 8)
+        (if (= w 256) (do (set-at (. k nt) 752 1) 0) (-% 0 22)))))))
+
 (publish (defn sys-open
   :doc "openat(dirfd, path, flags, mode): a file of fs by the name at path (/proc/self/exe: the file of the program) (created with O_CREAT, emptied with O_TRUNC), or a connection of TCP (/net/tcp/A.B.C.D/PORT), a port to listen at (/net/listen/PORT; -98, EADDRINUSE, if a program does) or the next connection that came there (/net/accept/PORT; -22 if nothing listens), or one that has waited 5 s (/net/waited/PORT); /dev/low: 0, no file: the program gives way to others from now on (next-slot), /dev/usual: no more; /dev/until/T: 0, no file, when the time T has come (2^63 + 2 before: the process sleeps until then): its number from 3, or -2 (ENOENT), -24 (EMFILE); 2^63 if the process must wait."
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (fd u64) :eff (dev) :total true
@@ -2144,6 +2160,7 @@
               (let ((a (if wr (file-area k v) v)))
                 (if (and wr (= a 0)) (-% 0 28)
                   (do (fset k (* 3 fd) (the u64 (if wr 4005 4006))) (fset k (+ (* 3 fd) 1) a) (fset k (+ (* 3 fd) 2) (if wr (+% a v) 1)) fd)))))
+        (if (name-is-dev tmp "/dev/look") (look k flags)
         (if (or (name-is-dev tmp "/dev/low") (name-is-dev tmp "/dev/usual"))
           ; /dev/low: the program runs (its threads too) when no other wants the processor; /dev/usual: as the others again. 0, no file
           (let ((gp (grp k))) (do (set-at (. k hs) (+ 376 gp) (the u64 (if (name-is-dev tmp "/dev/low") 1 0))) 0))
@@ -2168,7 +2185,7 @@
               (if (>= fd 256) (-% 0 24)
                 (do (if (!= (bit-and flags 512) 0) (set-at (. k meta) (+ (* 4 f) 1) 0) ())
                     (fset k (* 3 fd) f) (fset k (+ (* 3 fd) 1) 0) (fset k (+ (* 3 fd) 2) 1)
-                    fd)))))))))))))))))))))))))))
+                    fd))))))))))))))))))))))))))))
 
 (publish (defn user-to-data
   :doc "Copy n bytes from the virtual address va of the program into data from off, a page at a time (its frame found once), 8 bytes at a time where they are aligned: how many were copied (fewer if a page cannot be had)."
@@ -2360,6 +2377,12 @@
   :body (let ((q (slot-from k (+ p 1) (slots k) fair))) (if (< q 288) q
     (let ((q2 (slot-from k 0 (+ p 1) fair))) (if (or fair (< q2 288)) q2
       (let ((q3 (slot-from k (+ p 1) (slots k) true))) (if (< q3 288) q3 (slot-from k 0 (+ p 1) true)))))))))
+
+(publish (defn own-slot :doc "The slot after p that hart 0 is to run itself; 288 if there is none. Where there are other harts it passes over the drivers (hs 424), which are not for it; those behind them have their turn." :rgn (r) :in ((k (& r kst)) (p u64)) :out (q u64) :eff () :total true :pre (< p 288) :post (<= q 288)
+  :body (if (= (deref (. k nhart)) 1) (let ((q (next-slot k p false))) (if (< q 288) q 288))
+    (loop ((at p) (left (the u64 288))) :inv (< at 288) :dec (left)
+      (let ((q (next-slot k at false)))
+        (if (>= q 288) 288 (if (= (get (. k hs) (+ 424 (mod (grp-of k q) 32))) 0) q (if (= left 0) 288 (recur q (- left 1))))))))))
 
 (publish (defn hart-give
   :doc "Give each hart that is idle the next slot that may run and runs nowhere, after the one given last: its slice from now (the hart's timer)."
@@ -2770,7 +2793,10 @@
     (hw-alarm (+% (hw-time) quantum))
     (loop ((t0 (hw-time)))
       (let ((w (on-trap k p tmp (hw-user (. k ctx)) t0)))
-        (if (= w 0) (recur t0) (= w 2)))))))
+        (if (= w 0)
+          ; a program that has just become a driver (hs 424) goes on on another hart: a device that does not answer would stop the kernel here
+          (if (and (> (deref (. k nhart)) 1) (= (get (. k hs) (+ 424 (mod (grp-of k p) 32))) 1)) (do (swap-out k p) false) (recur t0))
+          (= w 2)))))))
 
 ; ---- the shell: what is typed, the session, the jobs
 
@@ -3501,6 +3527,42 @@
                         (set! (. k out) 16)
                         (recur (+ h 1) true)))))))))))))
 
+(publish (defn job-stop
+  :doc "Job j is ended by the kernel: its program is stopped, its reader told why, and what waits behind it goes on."
+  :rgn (r g a) :in ((k (&! r kst)) (j u64) (why (& a str)) (kic u64) (sess (&! g (arr u8))) (line (&! g (arr u8))) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div io heap (err oom)) :pre (< j 16)
+  :body (let ((p (get (. k jb) (+ (* 8 j) 1))))
+    (if (>= p 32) ()
+      (let ((o (out-of k j p)))
+        (do (stop-group k p)
+            (set! (. k out) o) (ksay k "stopped: ") (ksay k why) (kput k 10)
+            (swap-in k p) (set! (. k cur) p)
+            (end-group k p 9223372036854776062)
+            (job-next k j p kic sess line tmp)
+            (set! (. k out) 16)))))))
+(publish (defn drivers-end
+  :doc "When every processor but the kernel's own was given up, no driver can run any more (hart 0 does not run them): those that may run are ended, so that nobody waits for them for ever."
+  :rgn (r g) :in ((k (&! r kst)) (kic u64) (sess (&! g (arr u8))) (line (&! g (arr u8))) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div io heap (err oom))
+  :body (if (loop ((h (the u64 1))) :dec ((- 8 h)) (if (or (>= h 8) (>= h (deref (. k nhart)))) false (let ((q (get (. k hs) h))) (if (or (= q 65535) (< q 288)) true (recur (+ h 1)))))) ()
+    (loop ((j (the u64 0)))
+      (if (>= j 16) ()
+        (let ((st (get (. k jb) (* 8 j))) (p (get (. k jb) (+ (* 8 j) 1))))
+          (do (if (and (>= st 1) (<= st 3)) (if (< p 32) (if (and (= (pstate k p) 1) (= (get (. k hs) (+ 424 p)) 1))
+                (job-stop k j "every processor that could run a driver stands in a device that does not answer: start the machine again" kic sess line tmp) ()) ()) ())
+              (recur (+ j 1)))))))))
+(publish (defn forms-late
+  :doc "The forms of /ki are done one after another, so none may hold the others for ever, whatever it waits for: one that is not done after 9 minutes, or 4 times the processor time a program may have (:limit) if that is more, is ended; at once if it was asked for (look 256). nt 720 + j: when the form of job j began, 736 + j: its number, 752: 1 if they are to end now."
+  :rgn (r g) :in ((k (&! r kst)) (now u64) (kic u64) (sess (&! g (arr u8))) (line (&! g (arr u8))) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div io heap (err oom))
+  :body (let ((all (= (get (. k nt) 752) 1)) (most (let ((m (*% 4 (min2 (get (. k g) 16) 1000000000000)))) (if (> m 5400000000) m 5400000000))))
+    (do (set-at (. k nt) 752 0)
+      (loop ((j (the u64 0)))
+        (if (>= j 16) ()
+          (let ((st (get (. k jb) (* 8 j))) (nr (get (. k jb) (+ (* 8 j) 3))))
+            (do (if (and (and (>= st 1) (<= st 3)) (and (= (get (. k jb) (+ (* 8 j) 4)) 1) (!= (get (. k jb) (+ 128 (* 8 j))) 1)))
+                  (if (or (= (get (. k nt) (+ 720 j)) 0) (!= (get (. k nt) (+ 736 j)) nr)) (do (set-at (. k nt) (+ 720 j) now) (set-at (. k nt) (+ 736 j) nr))
+                    (if (or all (> (-% now (get (. k nt) (+ 720 j))) most)) (job-stop k j (if all "it was asked for" "it was not done in the time a form may take") kic sess line tmp) ()))
+                  (set-at (. k nt) (+ 720 j) 0))
+                (recur (+ j 1))))))))))
+
 (publish (defn harts-gone
   :doc "Harts that did not stop 2 s after the end of their slice (hart-gone): the program each stands in ends, and its job goes on, so that the shell does not wait for it for ever. One that was given up and has come back is there again."
   :rgn (r g) :in ((k (&! r kst)) (kic u64) (sess (&! g (arr u8))) (line (&! g (arr u8))) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div io heap (err oom))
@@ -3557,14 +3619,14 @@
               (sleep-wake k tn)
               (drain-tick k tn)
               (if (or (> got 0) (> (-% tn (get (. k g) 11)) 100000))
-                (do (set-at (. k g) 11 tn) (slots-less k) (trial-tick k tn) (if (> (deref (. k nhart)) 1) (harts-gone k kic sess line tmp) ()) (loop ((i (the u64 0))) :dec ((- 288 i)) (if (or (>= i 288) (>= i (slots k))) () (do (if (= (get (. k pm) (+ (* 16 i) 9)) 1) (set-at (. k pm) (+ (* 16 i) 9) 0) ()) (recur (+ i 1))))))
+                (do (set-at (. k g) 11 tn) (slots-less k) (trial-tick k tn) (if (> (deref (. k nhart)) 1) (do (harts-gone k kic sess line tmp) (drivers-end k kic sess line tmp)) ()) (forms-late k tn kic sess line tmp) (loop ((i (the u64 0))) :dec ((- 288 i)) (if (or (>= i 288) (>= i (slots k))) () (do (if (= (get (. k pm) (+ (* 16 i) 9)) 1) (set-at (. k pm) (+ (* 16 i) 9) 0) ()) (recur (+ i 1))))))
                 ())
               ; harts: hart 0 takes what stopped them and gives them what may run; what none of them has room for it runs itself, for
               ; 1 ms or until one stops (its software interrupt, cleared first); with nothing to run it sleeps until one stops, a byte
               ; or a frame comes, or 10 ms while any runs or waits
               (if (if (> (deref (. k nhart)) 1) (do (wake-clear) (let ((took (harts-take k kic sess line tmp))) (do (hart-give k quantum) took))) false) (recur p)
               ; a driver (hw-open) not on hart 0: a read of a device that does not answer would stop the kernel
-              (let ((q (let ((q (next-slot k (if (< p 288) p 0) false))) (if (or (>= q 288) (= (deref (. k nhart)) 1)) q (if (= (get (. k hs) (+ 424 (mod (grp-of k q) 32))) 0) q 288)))))
+              (let ((q (own-slot k (if (< p 288) p 0))))
                 (if (>= q 288)
                   (let ((waits (loop ((i (the u64 0))) :dec ((- 288 i)) (if (or (>= i 288) (>= i (slots k))) false (if (= (pstate k i) 1) true (recur (+ i 1)))))))
                     (if (or (clean-some k 256) (jour-idle k)) (recur p)

@@ -141,8 +141,27 @@
         (if (not (door-put p f n)) 9223372036854775808
           (do (sys-file p 98 0) (let ((z (door-put p f 1))) ()) (sys-file p 97 c)
             (loop ((i (the u64 0))) (if (> i (* 20 s)) 9223372036854775808 (let ((m (file-take p o))) (if (< m 9223372036854775808) m (do (sleep-ms 50) (recur (+ i 1))))))))))))))
+(publish (defn look :doc "What the kernel answers to the question w about itself (/dev/look; look in kernel.ki): it needs no shell." :in ((w u64)) :out (v u64) :eff (div fs heap (err oom))
+  :body (region r (let ((p (new-arr r 16 (the u8 0)))) (do (path-z p "/dev/look") (os-open p w 0))))))
+(publish (defn door-job :doc "A line about job j into o from n, if it is being done; where it ends." :rgn (o) :in ((o (&! o (arr u8))) (n u64) (j u64)) :out (e u64) :eff (div fs heap (err oom))
+  :body (let ((st (look (* 8 j))) (kind (look (+ (* 8 j) 2))) (at (look (+ (* 8 j) 6))))
+    (if (or (= st 0) (> st 3)) n
+      (let ((a (put-n o (put-s o n (if (= kind 2) "service, job " (if (= kind 1) "form, job " "job "))) (look (+ (* 8 j) 1)))))
+      (let ((b (put-s o a (if (= st 1) ": checking" (if (= st 2) ": compiling" ": running")))))
+      (let ((c (if (= kind 1) (put-n o (put-s o b ", ms since it began: ") (look (+ (* 8 j) 4))) b)))
+      (let ((d (put-n o (put-s o c ", ms of the processor: ") (look (+ (* 8 j) 5)))))
+      (let ((e (if (>= at 2) (put-n o (put-s o d ", on processor ") (- at 2)) (put-s o d (if (= at 1) ", waits" ", may run")))))
+        (put-s o e (if (= (look (+ (* 8 j) 7)) 1) ", a driver\n" "\n")))))))))))
+(publish (defn door-now :doc "What the machine is at, into o: its processors, then a line for each form that is being done and each service. Asked of the kernel, so it is there when the shell does not answer." :rgn (o) :in ((o (&! o (arr u8)))) :out (n u64) :eff (div fs heap (err oom))
+  :body (let ((n0 (loop ((h (the u64 0)) (n (put-s o 0 "processors:"))) (if (>= h 8) n
+              (recur (+ h 1) (let ((s (look (+ 128 h)))) (if (= s 0) n (put-s o n (if (= s 1) " free" (if (= s 2) " works" " GIVEN-UP"))))))))))
+    (loop ((j (the u64 0)) (n (put-s o (put-n o (put-s o n0 "\nfree memory, MiB: ") (look 136)) "\n"))) (if (>= j 16) n
+      (recur (+ j 1) (door-job o n j)))))))
 (publish (defn door-sys :doc "The owner asks about the machine: b[0..n) is {do} and perhaps {name}. The answer is what the shell says to the form it stands for." :rgn (h) :in ((c u64) (b (& h (arr u8))) (n u64)) :out (st u64) :eff (div io fs heap (err oom))
   :body (let ((d (js-has b 0 n "do")) (nm (js-has b 0 n "name")))
+    ; now and stop ask the kernel, not the shell
+    (if (and (< d n) (or (js-is b d n "now") (js-is b d n "stop")))
+      (region r (let ((o (new-arr r 8192 (the u8 0)))) (let ((z (if (js-is b d n "stop") (look 256) 0))) (http-send c 200 "text/plain; charset=utf-8" o (if (js-is b d n "stop") (put-s o 0 "the forms that were being done are ended\n") (door-now o))))))
     (region r (let ((f (new-arr r 64 (the u8 0))) (o (new-arr r 1048576 (the u8 0))))
       (let ((fn (if (>= d n) 0
                 (cond ((js-is b d n "services") (put-s f 0 "(services)")) ((js-is b d n "machine") (put-s f 0 "(machine)"))
@@ -151,8 +170,8 @@
                         (let ((e (js-end b nm n))) (if (or (> (- e nm) 17) (loop ((i (+ nm 1))) (if (>= i e) (= i (+ nm 1)) (let ((x (get b i))) (if (or (and (>= x 97) (<= x 122)) (or (and (>= x 48) (<= x 57)) (= x 45))) (recur (+ i 1)) true))))) 0
                           (put-b f (put-arr f (put-s f 0 "(service-log ") b (+ nm 1) e) 41))))
                       (else 0)))))
-        (if (= fn 0) (http-text c 400 "application/json" "{\"error\":\"do is one of services, log (with name), machine, files, again\"}\n")
-          (let ((m (sys-ask (bit-and c 63) f fn o 20))) (if (> m 1048576) (http-text c 503 "application/json" "{\"error\":\"the shell does not answer\"}\n") (http-send c 200 "text/plain; charset=utf-8" o m))))))))))
+        (if (= fn 0) (http-text c 400 "application/json" "{\"error\":\"do is one of now, stop, services, log (with name), machine, files, again\"}\n")
+          (let ((m (sys-ask (bit-and c 63) f fn o 20))) (if (> m 1048576) (http-text c 503 "application/json" "{\"error\":\"the shell does not answer\"}\n") (http-send c 200 "text/plain; charset=utf-8" o m)))))))))))
 (publish (defn door-ki :doc "The owner has the form b[0..n) done, as if it were typed at the shell (1 MiB at most): the answer is what the shell says to it." :rgn (h) :in ((c u64) (b (& h (arr u8))) (n u64)) :out (st u64) :eff (div io fs heap (err oom))
   :body (if (or (= n 0) (> n 1048576)) (http-text c 400 "text/plain" "a form, 1 MiB at most\n")
     (region r (let ((o (new-arr r 1048576 (the u8 0))))

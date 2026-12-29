@@ -1,6 +1,8 @@
 """Forms of Ki done by a kios somewhere else, as if they were typed at its shell: this is how a program there, a driver too, is written and changed while it runs.
   python3 tools/ki.py ADDRESS[:PORT] TOKENFILE PATH=FILE ...       the file FILE of this machine becomes the file PATH (/fw/a.bin) there
   python3 tools/ki.py ADDRESS[:PORT] TOKENFILE [FILE.ki ...]      the forms of the files, or of the standard input, one after another; what kios says of each.
+  python3 tools/ki.py ADDRESS[:PORT] TOKENFILE now                 what the machine is at: its processors, the forms being done. The kernel says it, also when the shell does not answer
+  python3 tools/ki.py ADDRESS[:PORT] TOKENFILE stop                the forms that are being done are ended
 It stops at the first that is refused (code 1). The token is the owner's (door.ki: POST /ki); https://ADDRESS goes by TLS and does not check whose certificate it is."""
 import re, ssl, sys, urllib.request
 def forms(t):
@@ -23,6 +25,9 @@ def forms(t):
             yield t[i:j + 1]; i = j + 1
 if len(sys.argv) < 3: sys.exit(__doc__)
 at = sys.argv[1] if '://' in sys.argv[1] else 'http://' + sys.argv[1]; token = open(sys.argv[2]).read().strip()
+if sys.argv[3:] in (['now'], ['stop']):
+    q = urllib.request.Request(at + '/sys', data=b'{"do":"%s"}' % sys.argv[3].encode(), headers={'Authorization': 'Bearer ' + token})
+    print(urllib.request.urlopen(q, timeout=20, context=ssl._create_unverified_context()).read().decode(errors='replace').strip()); sys.exit()
 def parts(path, d):
     for i in range(0, max(len(d), 1), 24000):
         h = d[i:i + 24000].hex()
