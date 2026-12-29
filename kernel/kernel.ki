@@ -3302,9 +3302,11 @@
   :body (do (ksay k "nothing to keep") (kput k 10))))
 
 (publish (defn machine-do :doc "Do the form fm[0..n) of mach-word." :rgn (r h g) :in ((k (&! r kst)) (w u64) (fm (& h (arr u8))) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div io heap (err oom)) :body ()))
-(publish (defn mach-say :doc "What (machine) says: a line NAME: VALUE each of the address, the traffic, the memory, how long it is up." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div io)
+(publish (defn release :doc "Which kios this is: its version (the file VERSION) and that of the Ki it was built with; tools/version.py writes them here." :in () :out (s (& static str)) :eff () :total true :body "not released"))
+(publish (defn build-say :doc "The line build: of the image, by which an update knows what is newer. On this machine: none." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div io) :body ()))
+(publish (defn mach-say :doc "What (machine) says: a line NAME: VALUE each of the version, the address, the traffic, the memory, how long it is up." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div io)
   :body (let ((ip (get (. k nt) 6)))
-    (do (ksay k "address: ") (if (= (get (. k nt) 0) 0) (ksay k "no network card")
+    (do (ksay k "kios: ") (ksay k (release)) (kput k 10) (build-say k) (ksay k "address: ") (if (= (get (. k nt) 0) 0) (ksay k "no network card")
           (do (knum k (bit-and (shr ip 24) 255)) (kput k 46) (knum k (bit-and (shr ip 16) 255)) (kput k 46) (knum k (bit-and (shr ip 8) 255)) (kput k 46) (knum k (bit-and ip 255))))
         (ksay k "\nframes in: ") (knum k (get (. k nt) 11)) (ksay k "\nframes out: ") (knum k (get (. k nt) 12))
         (ksay k "\nconnections: ") (knum k (loop ((s (the u64 0)) (c (the u64 0))) :dec ((- 1024 s)) (if (>= s 1024) c (recur (+ s 1) (if (= (sf k s 0) 0) c (+% c 1))))))
@@ -3614,7 +3616,7 @@
           (sess (new-arr g 1048576 (the u8 0))) (line (new-arr g 65536 (the u8 0))) (src (new-arr g 1179648 (the u8 0))) (tmp (new-arr g 4096 (the u8 0))) (fb (new-arr g 65536 (the u8 0))))
       (do
         (uart-init)
-        (say "kios: a kernel in Ki") (os-put 10)
+        (say "kios: ") (say (release)) (os-put 10)
         (freeze (model-size))
         (if (net-init k)
           (net-tell k)

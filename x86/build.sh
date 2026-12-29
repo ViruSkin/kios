@@ -1,6 +1,6 @@
 #!/bin/sh
 # kios for x86-64 with no operating system: out/x86/kios.efi, a UEFI application (from a disk, a stick, the network). After sh ../build.sh
-# (its out/lib.ki and out/roots.bin). MODEL=NAME.gguf puts a language model in too.
+# (its out/kernel.ki, out/lib.ki and out/roots.bin). MODEL=NAME.gguf puts a language model in too.
 #   sh x86/build.sh
 set -e
 cd "$(dirname "$0")/.."
@@ -11,7 +11,7 @@ check=${KI_CHECK:-$kilang/proof/.lake/build/bin/ki-check}
 check=$(realpath "$check")
 mkdir -p out/x86
 # the kernel: pc.ki, the drivers, dhcp.ki, then kernel.ki with the definitions of over.ki in place of its own
-python3 x86/overlay.py kernel/kernel.ki kernel/x86/over.ki kernel/x86/pc.ki drivers/igb.ki drivers/rtl.ki drivers/usb.ki drivers/usbnet.ki drivers/nic.ki drivers/dhcp.ki > out/x86/kernel.ki
+python3 x86/overlay.py out/kernel.ki kernel/x86/over.ki kernel/x86/pc.ki drivers/igb.ki drivers/rtl.ki drivers/usb.ki drivers/usbnet.ki drivers/nic.ki drivers/dhcp.ki > out/x86/kernel.ki
 "$kic" x86_64 "$kilang/compiler/kic.ki" out/x86/kic & a=$!
 "$kic" x86_64 out/lib.ki out/x86/lib.kil lib & b=$!
 "$kic" x86_64-efi out/x86/kernel.ki out/x86/kernel

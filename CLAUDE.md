@@ -7,6 +7,7 @@ What kios is: [README.md](README.md); how each part works: `docs/` (the map: [do
 - Everything in this repository is in English.
 - The world lives in memory; the disk is a last resort. No small limits: there is memory enough.
 - The system belongs to the agent: programs do not read the terminal.
+- The version is in `VERSION`; what a user of kios would notice goes into `CHANGELOG.md` with the change (docs/build.md, Versions).
 - No sets of tests. What holds it together is the build (`ki-check` confirms every check that was left out). Run a new thing once by hand and look at it: `tools/try.py`.
 
 ## Build and run

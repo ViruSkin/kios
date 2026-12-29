@@ -14,7 +14,7 @@ GET /
 
 - `(service NAME EXPR)`: EXPR (of type `u64`) is compiled on the world and run. The form is kept in `/services.ki`,
   which goes into the snapshot. One of a name there is takes its place. At most 12.
-- `(machine)` says how the machine is: its address, frames, connections, jobs, free memory, how long it is up.
+- `(machine)` says how the machine is: the version of kios, its address, frames, connections, jobs, free memory, how long it is up.
 - Stopped by an abort or a fault, it is started again after 1 s, then 2, 4, … 64 s (1 s again once it ran a minute);
   come to its value, it has ended, until the next start of the machine.
 - `(service NAME :every 60 EXPR)`: EXPR is run now and then each 60 seconds (from start to start; at once if it took

@@ -25,4 +25,4 @@ n=open(new,'rb').read()
 for f in('BOOT/BOOTX64.EFI','UBUNTU/SHIMX64.EFI'):
     b=subprocess.run(['mcopy','-i',E,'::/EFI/'+f,'-'],capture_output=True,env=env).stdout
     print(f,len(b),'new' if b==n else 'old' if b==open(old,'rb').read() else 'OTHER: begins at %x of the new'%n.find(b[:4096]))
-t=open('out/tmp/keep.out','rb').read().decode(errors='replace'); i=t.find('kios:'); print('\n'.join(l for l in t[i:].split('\n') if any(w in l for w in('version','kept','disk','start','update','memory','rror'))))
+t=open('out/tmp/keep.out','rb').read().decode(errors='replace'); i=t.find('kios:'); print('\n'.join(l for l in t[i:].split('\n') if any(w in l for w in('build:','kept','disk','start','update','memory','rror'))))

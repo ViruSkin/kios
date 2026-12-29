@@ -12,12 +12,13 @@ check=${KI_CHECK:-$kilang/proof/.lake/build/bin/ki-check}
 [ -x "$kic" ] || { echo "there is no $kic: sh examples/build.sh in the repository of Ki, next to this one (docs/build.md)"; exit 1; }
 mkdir -p out
 app=${APP-$(cat .app 2>/dev/null || true)}
-"$kic" riscv64-virt kernel/kernel.ki out/kernel
+python3 tools/version.py "$kilang"
+"$kic" riscv64-virt out/kernel.ki out/kernel
 # every check that kic left out of the kernel is shown again by ki-check, the proved checker of Ki (proof/ there: lake build);
 # one it cannot confirm ends the build. It takes half a minute, so what it confirmed last (out/kernel.ok) is not shown again
 # (it runs while the rest is built)
 (
-  "$kic" riscv64-virt kernel/kernel.ki out/kernel.txt why 2> out/kernel.why
+  "$kic" riscv64-virt out/kernel.ki out/kernel.txt why 2> out/kernel.why
   python3 tools/stops.py out/kernel.txt out/kernel.why
   sum=$(cat out/kernel.txt out/kernel.why "$check" | sha256sum)
   if [ "$sum" != "$(cat out/kernel.ok 2>/dev/null)" ]; then

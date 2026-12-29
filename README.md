@@ -25,8 +25,8 @@ in: a definition that is wrong is refused, and nothing else notices.
 
 It is also what the system rests on instead of a test suite. Each build of kios is stopped unless `ki-check`, a separate checker whose rules are proved in Lean, confirms
 
-- every check `kic` left out of the kernel because it cannot fail: 5300 of them;
-- for x86-64, that the machine code of each function does what its source says: 868 functions of the kernel, 1475 of the library.
+- every check `kic` left out of the kernel because it cannot fail: 5304 of them;
+- for x86-64, that the machine code of each function does what its source says: 871 functions of the kernel, 1475 of the library.
 
 What that does and does not promise is told in [build](docs/build.md) and in Ki's own [trust.md](https://github.com/ViruSkin/kilang/blob/main/docs/trust.md).
 
@@ -52,6 +52,14 @@ or a skill. → [doors](docs/doors.md), [resident](docs/resident.md)
 personal assistant with people, places, todos and events. → [apps](docs/apps.md)
 
 ## Try it
+
+Without building, with `qemu-system-riscv64` alone: take `kios-0.1.0-qemu-riscv64.tar.gz` from the [releases](https://github.com/ViruSkin/kios/releases), then
+
+```sh
+tar xzf kios-0.1.0-qemu-riscv64.tar.gz && cd kios-0.1.0-qemu-riscv64 && sh run.sh      # :q ends it
+```
+
+From the source:
 
 On Linux x86-64, with `qemu-system-riscv64`, Python 3 and `xz`:
 
@@ -86,7 +94,7 @@ File by file: [how it is put together](docs/architecture.md#where-to-find-what).
 
 ## State
 
-Young: the work of one person and their agents. It runs on a server (Supermicro X11SSL-F) and on a laptop started from a stick, over Wi-Fi. Names and formats still change between versions, and an
+Version 0.1.0 ([changes](CHANGELOG.md)). Young: the work of one person and their agents. It runs on a server (Supermicro X11SSL-F) and on a laptop started from a stick, over Wi-Fi. Names and formats still change between versions, and an
 update brings the definitions and the journals along.
 
 Know before you trust it with something:

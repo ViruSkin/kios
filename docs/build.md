@@ -1,7 +1,7 @@
 # Build and run
 
-Needs `qemu-system-riscv64`, Python 3 and the [Ki repository](https://github.com/ViruSkin/kilang) next to this one (`../kilang`, or `KILANG=…`), built (`sh examples/build.sh` there; Ki 0.55.0 or later; tried with
-0.56.0), and `ki-check` of the same version: from the release of Ki in `PATH`, built in `../kilang/proof` (`lake build`), or named by `KI_CHECK=…`.
+Needs `qemu-system-riscv64`, Python 3 and the [Ki repository](https://github.com/ViruSkin/kilang) next to this one (`../kilang`, or `KILANG=…`), built (`sh examples/build.sh` there; Ki 0.55.0 or later; this version is built with
+0.57.0), and `ki-check` of the same version: from the release of Ki in `PATH`, built in `../kilang/proof` (`lake build`), or named by `KI_CHECK=…`.
 
 ```sh
 sh build.sh       # out/kernel (the kernel), out/kic (kic for Linux riscv64, which the kernel runs), out/lib.kil (the library of the sessions), out/roots.bin
@@ -9,9 +9,9 @@ sh run.sh         # the shell on this terminal
 ```
 
 `build.sh` stops if a check that `kic` left out of the kernel is not shown again by `ki-check`, the checker of the Ki
-repository that is proved in Lean (5300 checks, half a minute, only when the kernel has changed).
+repository that is proved in Lean (5304 checks, half a minute, only when the kernel has changed).
 `x86/build.sh` also stops if the machine code of a function of the kernel for x86-64 or of the library is not shown to do what its source says
-(`ki-check code`: 868 and 1475 functions; it is asked only when something has changed. A function that takes in other code while it runs, `live.ki`, may stay unread).
+(`ki-check code`: 871 and 1475 functions; it is asked only when something has changed. A function that takes in other code while it runs, `live.ki`, may stay unread).
 
 255 functions of `kernel.ki` are marked `:total true`: `kic` has shown that no check is left in them that could stop the
 kernel, and that each returns. Among them are the page tables and frames, loading a program, the files, the network from
@@ -37,6 +37,24 @@ The network is that of qemu (`-netdev user`): kios is 10.0.2.15, the machine qem
 ki> :ping
 ping 10.0.2.2: 1026 us
 ```
+
+## Versions
+
+The file `VERSION` has the number, [CHANGELOG.md](../CHANGELOG.md) what is new in each. The build writes it into the kernel (`tools/version.py`), with that of the Ki it was built with; kios says both in its first
+line, in `(machine)` and in the panel under Overview:
+
+```
+ki> (machine)
+kios: 0.1.0, written in Ki 0.57.0
+build: 1798533684
+…
+```
+
+`build` is another number: the seconds since 1970 when an image for x86-64 was made (`VERSION=…` of `x86/pack.sh` gives another). By it a machine knows whether an update is newer than what it runs, so a
+new image of the same version is taken too. `(version)` gives it to programs.
+
+To make a version: the number in `VERSION`, what is new in `CHANGELOG.md`, both builds from a clean copy, a run of each, `sh tools/release.sh`, then the tag `vX.Y.Z` with the archive. An image for a PC is not among the files of a
+release: it holds the key its updates are signed with and its owner's token, so everybody builds their own.
 
 ## What is not there yet
 

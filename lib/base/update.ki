@@ -10,7 +10,7 @@
 ;; signature, the signature (ECDSA on P-256 with SHA-256, in DER, of the first 56 bytes), zeros to 256, the image
 ;; (x86/serve.py makes and serves it). Numbers are 8 bytes, the lowest first.
 
-(publish (defn version :doc "The version of this kios (the file /version; seconds since 1970 when it was built), 0 if it has none." :in () :out (v u64) :eff (div fs heap (err oom))
+(publish (defn version :doc "The build of this kios (the file /version; seconds since 1970 when its image was made), 0 if it has none. By it an update knows what is newer; the version for people is what (machine) says first." :in () :out (v u64) :eff (div fs heap (err oom))
   :body (region r (let ((b (new-arr r 32 (the u8 0)))) (let ((n (read-file "/version" b)))
     (loop ((i (the u64 0)) (v (the u64 0))) (if (or (>= i (min2 n 19)) (< (bt b i) 48) (> (bt b i) 57)) v (recur (+ i 1) (+ (* v 10) (- (bt b i) 48))))))))))
 

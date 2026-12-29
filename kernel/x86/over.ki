@@ -564,6 +564,9 @@
                     (region h (let ((a (new-arr h n (the u8 0)))) (do (loop ((j (the u64 0))) (if (>= j n) () (do (set-at a j (cast% u8 (pk8 (+% at j)))) (recur (+ j 1))))) (if (file-set k f a n) () ()))))
                     (do (set-at (. k meta) (* 4 f) at) (set-at (. k meta) (+ (* 4 f) 1) n) (set-at (. k meta) (+ (* 4 f) 2) 0) (set-at (. k meta) (+ (* 4 f) 3) 2)))))
               (recur (+ i 1)))))))))))
+(publish (defn build-say :doc "The line build: of the image (x86/pack.sh: the seconds since 1970 when it was made; the file /version)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div io)
+  :body (let ((b (the u64 3271032832))) (if (!= (pk64 b) 3563580289168271723) ()
+    (do (ksay k "build: ") (loop ((i (the u64 0))) :dec ((- 32 i)) (if (or (>= i 32) (>= i (pk64 (+ b 8)))) () (do (kput k (pk8 (+ b (+ 32 i)))) (recur (+ i 1))))) (kput k 10))))))
 (publish (defn update-take
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div io heap (err oom))
   :body (let ((b (the u64 3271032832)) (z (first-services k tmp)) (z2 (first-files k tmp)) (h (+% (info 16) (* 4096 (/ (+ (info 17) 4095) 4096)))))      ; "kiupdat1", the length of the version, that of the key, 0, the version (at 32), the key (at 64)
@@ -572,7 +575,7 @@
         (do (if (or (= (info 16) 0) (!= (pr64 h) 7959113338199239019) (!= (pr64 (+% h 8)) (info 17))) ()
               (let ((z (file-frozen k "/kios.keep" tmp (+ b 32) 8))) (do (kword! 28 (+% h 4096)) (kword! 29 (info 17)))))
             (if (!= (info 46) 2) () (do (say "the system that was to take the place of this one failed, or was not kept in time: this one goes on") (os-put 10)))
-            (say "version: ") (loop ((i (the u64 0))) :dec ((- 32 i)) (if (or (>= i 32) (>= i (pk64 (+ b 8)))) () (do (os-put (pk8 (+ b (+ 32 i)))) (recur (+ i 1))))) (os-put 10)))))))
+            (build-say k)))))))
 (publish (defn frames-start :in () :out (a u64) :eff (dev) :total true :body (kword 13)))
 (publish (defn frames-end :in () :out (a u64) :eff (dev) :total true :body (kword 14)))
 (publish (defn mem-limit :in () :out (n u64) :eff (dev) :total true :body (if (= (kword 13) 3288334336) 65536 (*% 3 (/ (-% (kword 14) (kword 13)) 16384)))))

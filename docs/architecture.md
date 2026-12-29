@@ -105,6 +105,7 @@ docs/
 | `lib.py` | puts the library together. The order of the modules is there: a module sees those before it |
 | `ki.py` `update.py` | forms from afar; a new system |
 | `try.py` `keep.py` | a run in qemu; the rehearsal of an update |
+| `version.py` `release.sh` | the version into the kernel; the archive of a release |
 | `proxy.py` | the way to Claude for a key that is not to enter kios |
 
 The rest of the library (JSON, lists, TLS as a client and more) is Ki's own and comes from its repository. To add a module, put `NAME.ki` into a folder of `lib/` and its name into the list in `tools/lib.py`.
