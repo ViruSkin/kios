@@ -168,6 +168,6 @@ hyp  session
 
 There are no directories: `/` lists every file but those of the jobs (`getdents64`; kios puts the length of a file in `d_ino` and its kind
 in `d_off`), and `unlinkat` removes one, not one of the system or of the kernel.
-Files lie in 64 MiB of the kernel's memory; when a file must grow and there is no room after the last one, they are
+There may be 1024 files. They lie in 64 MiB of the kernel's memory; when a file must grow and there is no room after the last one, they are
 gathered to the beginning, so that the room of files removed or emptied is free again. `read` and `write` copy a page
 of the program at a time, 8 bytes at a time where they line up: 24 MiB are written or read in about a second.

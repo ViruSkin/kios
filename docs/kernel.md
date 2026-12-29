@@ -175,7 +175,7 @@ another may take its place (`(model "NAME")`).
 | 0xC2E00000 | the roots of trust (`out/roots.bin`), put there by qemu: frozen |
 | 0xC3000000 | the rings and buffers of virtio-net |
 | 0xC3030000 | the ring and buffer of virtio-rng |
-| 0xC3040000 | the ring of virtio-blk, the head of a request, the directory of a snapshot |
+| 0xC3040000 | the ring of virtio-blk, the head of a request; from 0xC3050000 the directory of a snapshot (100 KiB) |
 | 0xC3100000 | bytes going to and from the disk (1 MiB) |
 | 0xC3FFF000 | the length and the name of the model, if there is one (`run.sh`) |
 | 0xC4000000 – 0xF0000000 | frames for the processes (page tables and pages), taken from a list of the free ones |

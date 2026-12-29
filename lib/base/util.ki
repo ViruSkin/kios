@@ -29,13 +29,13 @@
   :doc "List the files: the length of each, its kind (sys: frozen with the system, read only; ker: kept by the kernel, read only; else a file of programs) and its name. How many there are."
   :in () :out (n u64) :eff (div io fs heap (err oom))
   :body (region h
-    (let ((p (new-arr h 2 (the u8 47))) (b (new-arr h 8192 (the u8 0))))
+    (let ((p (new-arr h 2 (the u8 47))) (b (new-arr h 131072 (the u8 0))))
       (do (set-at p 1 0)
         (let ((fd (os-open p 0 0)))
           (if (> fd 1000000) 0
-            (let ((m (os-dents fd b 0 8192)))
+            (let ((m (os-dents fd b 0 131072)))
               (do (os-close fd)
-                (if (> m 8192) 0
+                (if (> m 131072) 0
                   (loop ((at (the u64 0)) (c (the u64 0)))
                     (if (>= (+ at 19) m) c
                       (let ((rl (+ (cast u64 (get b (+ at 16))) (shl (cast u64 (get b (+ at 17))) 8))) (size (le64 b at)) (kind (shr (le64 b (+ at 8)) 32)))

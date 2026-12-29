@@ -25,8 +25,8 @@ in: a definition that is wrong is refused, and nothing else notices.
 
 It is also what the system rests on instead of a test suite. Each build of kios is stopped unless `ki-check`, a separate checker whose rules are proved in Lean, confirms
 
-- every check `kic` left out of the kernel because it cannot fail: 5451 of them;
-- for x86-64, that the machine code of each function does what its source says: 881 functions of the kernel, 1478 of the library.
+- every check `kic` left out of the kernel because it cannot fail: 5460 of them;
+- for x86-64, that the machine code of each function does what its source says: 883 functions of the kernel, 1478 of the library.
 
 What that does and does not promise is told in [build](docs/build.md) and in Ki's own [trust.md](https://github.com/ViruSkin/kilang/blob/main/docs/trust.md).
 

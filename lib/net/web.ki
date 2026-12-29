@@ -102,13 +102,13 @@
   :doc "Go through the files under /www/: with want 0 write a list of links to them into o from at, and give where it ends; with want 1 the length of the one named p (ended by a 0 byte), 2^64 - 1 if there is none."
   :rgn (g a) :in ((o (&! g (arr u8))) (at u64) (want u64) (p (& a (arr u8)))) :out (r u64) :eff (div fs heap (err oom))
   :body (region h
-    (let ((d (new-arr h 2 (the u8 47))) (b (new-arr h 8192 (the u8 0))) (none (the u64 (if (= want 1) 18446744073709551615 at))))
+    (let ((d (new-arr h 2 (the u8 47))) (b (new-arr h 131072 (the u8 0))) (none (the u64 (if (= want 1) 18446744073709551615 at))))
       (do (set-at d 1 0)
         (let ((fd (os-open d 0 0)))
           (if (> fd 1000000) none
-            (let ((m (os-dents fd b 0 8192)))
+            (let ((m (os-dents fd b 0 131072)))
               (do (os-close fd)
-                (if (> m 8192) none
+                (if (> m 131072) none
                   (loop ((x (the u64 0)) (e none))
                     (if (>= (+ x 19) m) e
                       (let ((rl (+ (cast u64 (get b (+ x 16))) (shl (cast u64 (get b (+ x 17))) 8))))

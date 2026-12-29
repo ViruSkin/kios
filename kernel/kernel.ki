@@ -93,7 +93,7 @@
   :doc "The arrays of the state are as long as main makes them. The invariant of the type (:inv): it is in the :pre of every function that takes the state, and in the :post of those that may write to it."
   :in ((k kst)) :out (r bool) :inv true
   :body (and (= (len (. k m)) 16) (= (len (. k ctx)) 68) (= (len (. k pm)) 4608) (= (len (. k pctx)) 19584) (= (len (. k pfdt)) 24576)
-             (= (len (. k g)) 32) (= (len (. k fr)) 1048576) (= (len (. k jb)) 256) (= (len (. k meta)) 256) (= (len (. k names)) 4096) (= (len (. k data)) 67108864)
+             (= (len (. k g)) 32) (= (len (. k fr)) 1048576) (= (len (. k jb)) 256) (= (len (. k meta)) 4096) (= (len (. k names)) 65536) (= (len (. k data)) 67108864)
              (= (len (. k nt)) 1024) (= (len (. k sk)) 36864) (= (len (. k sr)) 67108864) (= (len (. k st)) 67108864) (= (len (. k pi)) 2048) (= (len (. k po)) 2048)
              (= (len (. k cp)) 1048576) (= (len (. k kb)) 2097152) (= (len (. k ub)) 139264) (= (len (. k mr)) 32768) (= (len (. k hs)) 6616))))
 
@@ -245,11 +245,11 @@
 
 (publish (defn file-byte
   :doc "Byte i of file f: in data, or for a file frozen (used 2) at the physical address its offset is."
-  :rgn (r) :in ((k (& r kst)) (f u64) (i u64)) :out (b u64) :eff (dev) :total true :pre (< f 64)
+  :rgn (r) :in ((k (& r kst)) (f u64) (i u64)) :out (b u64) :eff (dev) :total true :pre (< f 1024)
   :body (if (= (get (. k meta) (+ (* 4 f) 3)) 2) (pk8 (+% (get (. k meta) (* 4 f)) i)) (gb (. k data) (+% (get (. k meta) (* 4 f)) i)))))
 
 (publish (defn frozen? :doc "Is file f read only for programs: frozen (2), a part of the system in the memory locked at start (see freeze), or the kernel's (3: /world.kil)." :rgn (r) :in ((k (& r kst)) (f u64)) :out (y bool) :eff () :total true
-  :body (if (>= f 64) false (>= (get (. k meta) (+ (* 4 f) 3)) 2))))
+  :body (if (>= f 1024) false (>= (get (. k meta) (+ (* 4 f) 3)) 2))))
 
 (publish (defn grp-of :doc "The process slot s belongs to (itself if it is a process, else the process of the thread)." :rgn (r) :in ((k (& r kst)) (s u64)) :out (p u64) :eff () :total true :pre (< s 288) :post (< p 32) :body (if (< s 32) s (let ((l (get (. k pm) (+ (* 16 s) 13)))) (bit-and l 31)))))
 (publish (defn grp :doc "The process the one at hand belongs to (see grp-of)." :rgn (r) :in ((k (& r kst))) :out (p u64) :eff () :total true :post (< p 32) :body (let ((l (get (. k m) 13))) (if (>= l 32) (mod (deref (. k cur)) 32) l))))
@@ -347,7 +347,7 @@
                 (let ((d (-% pg lo)))
                   (if (or (< pg lo) (>= d fsz)) ()
                     ; (the bytes the file still has: it may have been cut or removed since)
-                    (let ((base (+% (get (. k m) 6) d)) (fl (mod (get (. k m) 2) 64)) (left (- fsz d)))
+                    (let ((base (+% (get (. k m) 6) d)) (fl (mod (get (. k m) 2) 1024)) (left (- fsz d)))
                       (let ((has (get (. k meta) (+ (* 4 fl) 1))) (off (get (. k meta) (* 4 fl))) (frozen (= (get (. k meta) (+ (* 4 fl) 3)) 2)))
                         (let ((m (min2 4096 left)) (o (+% off base))) (let ((n (min2 m (if (< base has) (- has base) 0))))
                           ; 8 bytes at a time: from the memory of a frozen file (where it is aligned), or from data
@@ -393,7 +393,7 @@
 
 (publish (defn name-is
   :doc "Is the name of file f the bytes of s from p up to a zero byte (or the end of s)?"
-  :rgn (r a) :in ((k (& r kst)) (f u64) (s (& a (arr u8))) (p u64)) :out (b bool) :eff () :total true :pre (< f 64)
+  :rgn (r a) :in ((k (& r kst)) (f u64) (s (& a (arr u8))) (p u64)) :out (b bool) :eff () :total true :pre (< f 1024)
   :body (loop ((i (the u64 0))) :inv (<= i 63) :dec ((- 64 i))
     (let ((c (let ((x (+% p i))) (if (< x (len s)) (get s x) (the u8 0)))) (d (get (. k names) (+ (* 64 f) i))))
       (if (!= c d) false (if (or (= c 0) (>= i 63)) true (recur (+ i 1))))))))
@@ -401,13 +401,13 @@
 (publish (defn file-find
   :doc "The file named by s from p (up to a zero byte), or 64."
   :rgn (r a) :in ((k (& r kst)) (s (& a (arr u8))) (p u64)) :out (f u64) :eff () :total true
-  :body (loop ((f (the u64 0))) :dec ((- 64 f)) (if (>= f 64) 64 (if (= (get (. k meta) (+ (* 4 f) 3)) 0) (recur (+ f 1)) (if (name-is k f s p) f (recur (+ f 1))))))))
+  :body (loop ((f (the u64 0))) :dec ((- 1024 f)) (if (>= f 1024) 1024 (if (= (get (. k meta) (+ (* 4 f) 3)) 0) (recur (+ f 1)) (if (name-is k f s p) f (recur (+ f 1))))))))
 
 (publish (defn file-new
   :doc "A new empty file named by s from p (up to a zero byte, at most 63 bytes), or 64 if there is no room."
   :rgn (r a) :in ((k (&! r kst)) (s (& a (arr u8))) (p u64)) :out (f u64) :eff () :total true
-  :body (let ((f (loop ((f (the u64 0))) :dec ((- 64 f)) (if (>= f 64) 64 (if (= (get (. k meta) (+ (* 4 f) 3)) 0) f (recur (+ f 1)))))))
-    (if (>= f 64) 64
+  :body (let ((f (loop ((f (the u64 0))) :dec ((- 1024 f)) (if (>= f 1024) 1024 (if (= (get (. k meta) (+ (* 4 f) 3)) 0) f (recur (+ f 1)))))))
+    (if (>= f 1024) 64
       (do (loop ((i (the u64 0))) :inv (<= i 63) :dec ((- 64 i))
             (let ((c (let ((x (+% p i))) (if (and (< i 63) (< x (len s))) (get s x) (the u8 0)))))
               (do (set-at (. k names) (+ (* 64 f) i) c) (if (or (= c 0) (>= i 63)) () (recur (+ i 1))))))
@@ -418,24 +418,24 @@
 (publish (defn data-pack
   :doc "Gather the files in data (those of programs and of the kernel) to its beginning, in the order they lie, each with no more room than its length: the room of files removed, emptied or moved is free again (g 1, the top, comes down)."
   :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff () :total true
-  :body (loop ((done (the u64 0)) (at (the u64 0)) (left (the u64 64))) :inv (<= at 67108864) :dec (left)      ; left: at most 64 files
-    (let ((f (loop ((i (the u64 0)) (b (the u64 64))) :inv (<= b 64) :dec ((- 64 i))
-               (if (>= i 64) b
-                 (let ((u (get (. k meta) (+ (* 4 i) 3))))
-                   (if (or (and (!= u 1) (!= u 3)) (!= (bit-and (shr done i) 1) 0)) (recur (+ i 1) b)
-                     (if (>= b 64) (recur (+ i 1) i)
-                       (if (< (get (. k meta) (* 4 i)) (get (. k meta) (* 4 b))) (recur (+ i 1) i) (recur (+ i 1) b)))))))))
-      (if (or (>= f 64) (= left 0)) (set-at (. k g) 1 at)
+  ; the next file is the one with the smallest key (where it lies, its number) above that of the one before: a file that was moved lies lower than it did, so none is taken twice
+  :body (loop ((last (the u64 0)) (at (the u64 0)) (left (the u64 1024))) :inv (<= at 67108864) :dec (left)
+    (let ((f (loop ((i (the u64 0)) (b (the u64 1024)) (bk (the u64 0))) :inv (<= b 1024) :dec ((- 1024 i))
+               (if (>= i 1024) b
+                 (let ((u (get (. k meta) (+ (* 4 i) 3))) (key (+% (+% (*% (get (. k meta) (* 4 i)) 1024) i) 1)))
+                   (if (or (and (!= u 1) (!= u 3)) (<= key last)) (recur (+ i 1) b bk)
+                     (if (or (>= b 1024) (< key bk)) (recur (+ i 1) i key) (recur (+ i 1) b bk))))))))
+      (if (or (>= f 1024) (= left 0)) (set-at (. k g) 1 at)
         (let ((off (get (. k meta) (* 4 f))) (n0 (min2 (get (. k meta) (+ (* 4 f) 1)) 67108864)))
           (let ((n1 (min2 n0 (if (> off 67108864) 0 (- 67108864 off)))))
             (let ((e (min2 67108864 (+ at n1)))) (let ((n (-% e at)))
               (do (loop ((i (the u64 0))) :dec ((- n i)) (if (>= i n) () (do (s8 (. k data) (+% at i) (gb (. k data) (+% off i))) (recur (+ i 1)))))
                   (set-at (. k meta) (* 4 f) at) (set-at (. k meta) (+ (* 4 f) 1) n) (set-at (. k meta) (+ (* 4 f) 2) n)
-                  (recur (bit-or done (shl (the u64 1) f)) e (- left 1))))))))))))
+                  (recur (+% (+% (*% off 1024) f) 1) e (- left 1))))))))))))
 
 (publish (defn file-room-at
   :doc "Make file f hold at least n bytes: in place if it is the last in data, else moved to the end (with twice its room, or n if that is more or does not fit). false if there is no room after the top."
-  :rgn (r) :in ((k (&! r kst)) (f u64) (n u64)) :out (ok bool) :eff () :total true :pre (< f 64)
+  :rgn (r) :in ((k (&! r kst)) (f u64) (n u64)) :out (ok bool) :eff () :total true :pre (< f 1024)
   :body (let ((off (get (. k meta) (* 4 f))) (room (get (. k meta) (+ (* 4 f) 2))) (top (get (. k g) 1)) (all (len (. k data))))
     (if (<= n room) true
       (if (or (> n all) (> off all) (> top all) (> room all)) false
@@ -450,12 +450,12 @@
 
 (publish (defn file-room
   :doc "Make file f hold at least n bytes (file-room-at); if there is no room after the top, the files are gathered (data-pack) and it is tried once more. false if data is full."
-  :rgn (r) :in ((k (&! r kst)) (f u64) (n u64)) :out (ok bool) :eff () :total true :pre (< f 64)
+  :rgn (r) :in ((k (&! r kst)) (f u64) (n u64)) :out (ok bool) :eff () :total true :pre (< f 1024)
   :body (if (file-room-at k f n) true (do (data-pack k) (file-room-at k f n)))))
 
 (publish (defn file-set
   :doc "File f holds the bytes s[0..n) and nothing more."
-  :rgn (r a) :in ((k (&! r kst)) (f u64) (s (& a (arr u8))) (n u64)) :out (ok bool) :eff () :total true :pre (< f 64)
+  :rgn (r a) :in ((k (&! r kst)) (f u64) (s (& a (arr u8))) (n u64)) :out (ok bool) :eff () :total true :pre (< f 1024)
   :body (if (not (file-room k f n)) false
     (let ((off (get (. k meta) (* 4 f))))
       (do (loop ((i (the u64 0))) :dec ((- n i)) (if (>= i n) () (do (s8 (. k data) (+% off i) (gb s i)) (recur (+ i 1)))))
@@ -468,8 +468,8 @@
   :body (do
     (loop ((i (the u64 0))) :dec ((- (len s) i)) (if (>= i (len s)) (s8 tmp i 0) (do (s8 tmp i (cast u64 (get s i))) (recur (+ i 1)))))
     (let ((f0 (file-find k tmp 0)))
-      (let ((f (if (< f0 64) f0 (file-new k tmp 0))))
-        (do (if (and empty (< f 64)) (set-at (. k meta) (+ (* 4 f) 1) 0) ()) f))))))
+      (let ((f (if (< f0 1024) f0 (file-new k tmp 0))))
+        (do (if (and empty (< f 1024)) (set-at (. k meta) (+ (* 4 f) 1) 0) ()) f))))))
 
 ; ---- a program as a process
 
@@ -478,10 +478,10 @@
   :doc "The file named s made frozen (see frozen?): the n bytes at the physical address a, not copied, read only. 64 if there is no room."
   :rgn (r a g) :in ((k (&! r kst)) (s (& a str)) (tmp (&! g (arr u8))) (addr u64) (n u64)) :out (f u64) :eff () :total true
   :body (let ((f (file-named k s tmp true)))
-    (do (if (< f 64) (do (set-at (. k meta) (* 4 f) addr) (set-at (. k meta) (+ (* 4 f) 1) n) (set-at (. k meta) (+ (* 4 f) 2) 0) (set-at (. k meta) (+ (* 4 f) 3) 2)) ())
+    (do (if (< f 1024) (do (set-at (. k meta) (* 4 f) addr) (set-at (. k meta) (+ (* 4 f) 1) n) (set-at (. k meta) (+ (* 4 f) 2) 0) (set-at (. k meta) (+ (* 4 f) 3) 2)) ())
         f))))
 
-(publish (defn rd64 :doc "The 8 bytes of file f from i, the lowest first." :rgn (r) :in ((k (& r kst)) (f u64) (i u64)) :out (v u64) :eff (dev) :total true :pre (< f 64)
+(publish (defn rd64 :doc "The 8 bytes of file f from i, the lowest first." :rgn (r) :in ((k (& r kst)) (f u64) (i u64)) :out (v u64) :eff (dev) :total true :pre (< f 1024)
   :body (loop ((j (the u64 8)) (v (the u64 0))) :inv (<= j 8) :dec (j) (if (= j 0) v (recur (- j 1) (bit-or (shl v 8) (file-byte k f (+% i (- j 1)))))))))
 
 (publish (defn put-user
@@ -499,14 +499,14 @@
 
 (publish (defn elf-ph
   :doc "Where in the ELF file f the header of its code begins (which 0) or that of its memory (1): the two at e_phoff, the lower address first; the code is the one that may run (kic sets the code apart from the memory)."
-  :rgn (r) :in ((k (& r kst)) (f u64) (which u64)) :out (at u64) :eff (dev) :total true :pre (< f 64)
+  :rgn (r) :in ((k (& r kst)) (f u64) (which u64)) :out (at u64) :eff (dev) :total true :pre (< f 1024)
   :body (let ((o (rd64 k f 32)))
     (if (= (= (bit-and (rd64 k f o) 4294967296) 0) (= which 0)) (+% o 56) o))))
 
 (publish (defn elf-fits
   :doc "Is file f a program for Linux as kic (of Ki 0.27 or later) writes it: an ELF file of two segments, on pages from 4096 up and below 4 GiB (where mmap begins), apart from each other: the code, all of it in the file, to read and run, and the memory, none of it in the file, to read and write?"
   :rgn (r) :in ((k (& r kst)) (f u64)) :out (y bool) :eff (dev) :total true
-  :body (if (>= f 64) false
+  :body (if (>= f 1024) false
     (let ((fl (get (. k meta) (+ (* 4 f) 1))))
       (if (or (< fl 176) (or (!= (bit-and (rd64 k f 0) 4294967295) 1179403647) (!= (bit-and (rd64 k f 56) 65535) 2))) false
         (if (> (rd64 k f 32) (- fl 112)) false
@@ -524,7 +524,7 @@
 (publish (defn load
   :doc "Make file f, a program for Linux as kic writes it (elf-fits), the program to run, with the arguments in args (n of them, each ended by a zero byte): its memory empty, its stack as Linux leaves it (argc, argv, no environment, no auxiliary vector), its registers. false if f is not such a file (elf-fits) or there is no frame."
   :rgn (r a) :in ((k (&! r kst)) (f u64) (args (& a (arr u8))) (n u64)) :out (ok bool) :eff (dev) :total true :pre (and (<= (len args) 4096) (<= n 4096))
-  :body (if (or (>= f 64) (not (elf-fits k f))) false
+  :body (if (or (>= f 1024) (not (elf-fits k f))) false
     (let ((root (frame k))) (if (= root 0) false (do
       (set-at (. k m) 0 1)
       (set-at (. k m) 13 255) (set-at (. k m) 14 0) (set-at (. k m) 15 0) (set-at (. k m) 9 0)
@@ -1249,13 +1249,13 @@
 
 ; ---- the disk: virtio-blk, and the snapshot of the world on it
 ; The ring at 0xC3040000 (4 descriptors), the head of a request at 0xC3041000 (its status byte at +16), the directory
-; of a snapshot at 0xC3042000 (8 KiB), bytes going to or from the disk at 0xC3100000 (1 MiB). nt: 600 the device's
+; of a snapshot at 0xC3050000 (100 KiB; on 64 KiB, which one piece of a transfer on USB may not cross), bytes going to or from the disk at 0xC3100000 (1 MiB). nt: 600 the device's
 ; registers (0 if none), 601 the last index made available, 602 how many sectors of 512 bytes the disk has, 603 the
 ; generation of the last snapshot, 604 the mark of /lib.kil (a snapshot's world was compiled on that library).
 ; The disk: sector 0 says which of two places holds the last snapshot ("kidisk01", its generation, its first sector),
 ; written after the snapshot itself, so a snapshot cut short leaves the one before. A snapshot: 16 sectors of
 ; directory ("kiworld1", the generation, how many files, the mark of the library; then 96 bytes a file: its name,
-; length, first sector, kind), then the bytes of each file from a sector of its own.
+; length, first sector, kind), then the bytes of each file from a sector of its own. Of more than 64 files the directory has 200 sectors.
 
 (publish (defn blk-init
   :doc "Find a virtio-blk device among the places of virtio-mmio and set it going; false if there is none."
@@ -1312,7 +1312,7 @@
 
 (publish (defn job-file?
   :doc "Is file f one of a job (/jN.ki, /jN.out, /jN.kil), not shown by getdents64 and not kept in a snapshot?"
-  :rgn (r) :in ((k (& r kst)) (f u64)) :out (y bool) :eff () :total true :pre (< f 64)
+  :rgn (r) :in ((k (& r kst)) (f u64)) :out (y bool) :eff () :total true :pre (< f 1024)
   :body (let ((o (* 64 f))) (and (= (get (. k names) o) 47) (= (get (. k names) (+ o 1)) 106) (>= (get (. k names) (+ o 2)) 48) (<= (get (. k names) (+ o 2)) 57) (or (= (get (. k names) (+ o 3)) 46) (and (>= (get (. k names) (+ o 3)) 48) (<= (get (. k names) (+ o 3)) 57) (= (get (. k names) (+ o 4)) 46)))))))
 
 (publish (defn disk-put-file
@@ -1329,7 +1329,7 @@
 
 (publish (defn disk-get-file
   :doc "Read n bytes of file f (room made for them) from the disk from sector s: true if they came."
-  :rgn (r) :in ((k (&! r kst)) (f u64) (s u64) (n u64)) :out (ok bool) :eff (dev div) :pre (< f 64)
+  :rgn (r) :in ((k (&! r kst)) (f u64) (s u64) (n u64)) :out (ok bool) :eff (dev div) :pre (< f 1024)
   :body (if (not (file-room k f n)) false
     (let ((off (get (. k meta) (* 4 f))) (buf (the u64 3272605696)))
       (loop ((at (the u64 0)) (s s)) :dec ((- n at))
@@ -1341,19 +1341,23 @@
                     (recur (+ at m) (+ s (/ mm 512)))))))))))))
 
 (publish (defn snap-secs :doc "How many sectors the snapshots have, from the first of the disk on: those before the journal." :rgn (r) :in ((k (& r kst))) :out (n u64) :eff () :total true :body (let ((j (get (. k nt) 635))) (if (= j 0) (get (. k nt) 602) j))))
+(publish (defn snap-files :doc "How many files a snapshot is to have: those that are neither of the system nor of a job." :rgn (r) :in ((k (& r kst))) :out (n u64) :eff () :total true
+  :body (loop ((f (the u64 0)) (n (the u64 0))) :dec ((- 1024 f)) (if (>= f 1024) n
+    (let ((u (get (. k meta) (+ (* 4 f) 3)))) (recur (+ f 1) (if (or (and (!= u 1) (!= u 3)) (job-file? k f)) n (+% n 1)))))))) 
 (publish (defn snapshot
   :doc "The session into the file /session.ki; then write the world to the disk: /session.ki, /world.kil, and every other file but those of the system and of the jobs, into the place the last snapshot is not in; then sector 0 says it is the last. How many files, 2^64 - 1 if the disk failed or they do not fit, 2^64 - 2 if there is no disk."
   :rgn (r g) :in ((k (&! r kst)) (sess (& g (arr u8))) (ns u64) (tmp (&! g (arr u8)))) :out (c u64) :eff (dev div)
   :body (let ((sf (file-named k "/session.ki" tmp false)))
       ; /session.ki is the session for programs (uses, users) with a disk or without
-      (if (or (>= sf 64) (not (file-set k sf sess ns))) 18446744073709551615
+      (if (or (>= sf 1024) (not (file-set k sf sess ns))) 18446744073709551615
         (if (= (get (. k nt) 600) 0) (do (set-at (. k meta) (+ (* 4 sf) 3) 3) 18446744073709551614)
-        (let ((gen (+ (get (. k nt) 603) 1)) (half (/ (- (snap-secs k) 8) 2)) (dir (the u64 3271827456)))
+        (let ((gen (+ (get (. k nt) 603) 1)) (half (/ (- (snap-secs k) 8) 2)) (dir (the u64 3271884800)))
           (let ((base (+ 8 (* (mod gen 2) half))))
             (do (set-at (. k meta) (+ (* 4 sf) 3) 3)
-                (loop ((i (the u64 0))) :dec ((- 8192 i)) (if (>= i 8192) () (do (po8 (+ dir i) 0) (recur (+ i 1)))))
-                (let ((c (loop ((f (the u64 0)) (s (+ base 16)) (c (the u64 0))) :dec ((- 64 f))
-                           (if (>= f 64) c
+                (loop ((i (the u64 0))) :dec ((- 102400 i)) (if (>= i 102400) () (do (po8 (+ dir i) 0) (recur (+ i 1)))))
+                (let ((ds (if (> (snap-files k) 64) 200 (the u64 16))))
+                (let ((c (loop ((f (the u64 0)) (s (+ base ds)) (c (the u64 0))) :dec ((- 1024 f))
+                           (if (>= f 1024) c
                              (let ((u (get (. k meta) (+ (* 4 f) 3))) (n (get (. k meta) (+ (* 4 f) 1))))
                                (if (or (and (!= u 1) (!= u 3)) (job-file? k f)) (recur (+ f 1) s c)
                                  (if (> (+ s (/ (+ n 511) 512)) (+ base half)) 18446744073709551615
@@ -1365,19 +1369,19 @@
                                              (recur (+ f 1) e (+ c 1)))))))))))))
                   (if (= c 18446744073709551615) c
                     (do (po64 dir 3559088844281702763) (po64 (+ dir 8) gen) (po64 (+ dir 16) c) (po64 (+ dir 24) (get (. k nt) 604))
-                        (if (not (blk-io k true base dir 8192)) 18446744073709551615
+                        (if (not (blk-io k true base dir (* 512 ds))) 18446744073709551615
                           (let ((sb (the u64 3272605696)))
                             (do (loop ((i (the u64 0))) :dec ((- 512 i)) (if (>= i 512) () (do (po8 (+ sb i) 0) (recur (+ i 1)))))
                                 (po64 sb 3544451050174179691) (po64 (+ sb 8) gen) (po64 (+ sb 16) base)
-                                (if (blk-io k true 0 sb 512) (do (set-at (. k nt) 603 gen) c) 18446744073709551615)))))))))))))))
+                                (if (blk-io k true 0 sb 512) (do (set-at (. k nt) 603 gen) c) 18446744073709551615))))))))))))))))
 
 (publish (defn restore
   :doc "Take the last snapshot from the disk: its files, the session (from /session.ki); /world.kil if its library is the one there is now (else it is let go). 0 if the disk has none, 1 if the world is back, 2 if the session is back but must be compiled again (another library), 3 if the snapshot is broken."
   :rgn (r g) :in ((k (&! r kst)) (sess (&! g (arr u8))) (tmp (&! g (arr u8)))) :out (st u64) :eff (dev div)
-  :body (let ((sb (the u64 3272605696)) (dir (the u64 3271827456)))
+  :body (let ((sb (the u64 3272605696)) (dir (the u64 3271884800)))
     (if (or (not (blk-io k false 0 sb 512)) (!= (pk64 sb) 3544451050174179691)) 0
       (let ((gen (pk64 (+ sb 8))) (base (pk64 (+ sb 16))))
-        (if (or (not (blk-io k false base dir 8192)) (!= (pk64 dir) 3559088844281702763) (!= (pk64 (+ dir 8)) gen) (> (pk64 (+ dir 16)) 64)) 3
+        (if (or (not (blk-io k false base dir 8192)) (!= (pk64 dir) 3559088844281702763) (!= (pk64 (+ dir 8)) gen) (> (pk64 (+ dir 16)) 1024) (and (> (pk64 (+ dir 16)) 64) (not (blk-io k false base dir 102400)))) 3
           (let ((c (pk64 (+ dir 16))) (same (= (pk64 (+ dir 24)) (get (. k nt) 604))))
             (do (set-at (. k nt) 603 gen)
               (let ((ok (loop ((i (the u64 0))) :dec ((- c i))
@@ -1386,12 +1390,12 @@
                               (do (loop ((j (the u64 0))) :dec ((- 64 j)) (if (>= j 64) () (do (s8 tmp j (pk8 (+ o j))) (recur (+ j 1)))))
                                   (s8 tmp 63 0)
                                   (let ((f0 (file-find k tmp 0)))
-                                    (let ((f (if (< f0 64) f0 (file-new k tmp 0))))
-                                      (if (or (>= f 64) (= (get (. k meta) (+ (* 4 f) 3)) 2) (not (disk-get-file k f (pk64 (+ o 72)) (pk64 (+ o 64))))) false
+                                    (let ((f (if (< f0 1024) f0 (file-new k tmp 0))))
+                                      (if (or (>= f 1024) (= (get (. k meta) (+ (* 4 f) 3)) 2) (not (disk-get-file k f (pk64 (+ o 72)) (pk64 (+ o 64))))) false
                                         (do (set-at (. k meta) (+ (* 4 f) 3) (pk64 (+ o 80))) (recur (+ i 1))))))))))))
                 (if (not ok) 3
                   (let ((sf (file-named k "/session.ki" tmp false)) (wf (file-named k "/world.kil" tmp false)))
-                    (if (or (>= sf 64) (>= wf 64)) 3 (let ((n (min2 (get (. k meta) (+ (* 4 sf) 1)) (len sess))))
+                    (if (or (>= sf 1024) (>= wf 1024)) 3 (let ((n (min2 (get (. k meta) (+ (* 4 sf) 1)) (len sess))))
                       (do (loop ((i (the u64 0))) :dec ((- n i)) (if (>= i n) () (do (set-at sess i (get (. k data) (+ (get (. k meta) (* 4 sf)) i))) (recur (+ i 1)))))
                           (set-at (. k g) 9 n)
                           (set-at (. k meta) (+ (* 4 sf) 3) 3)
@@ -2178,8 +2182,8 @@
         (if (and (key-path? tmp) (not (key-ok? k tmp flags))) (-% 0 13)
       ; /proc/self/exe is the file the program was loaded from (kic reads its own header there)
       (let ((f0 (if (self-exe tmp) (get (. k m) 2) (file-find k tmp 0))))
-        (let ((f (if (and (>= f0 64) (!= (bit-and flags 64) 0)) (file-new k tmp 0) f0)))
-          (if (>= f 64) (-% 0 2)
+        (let ((f (if (and (>= f0 1024) (!= (bit-and flags 64) 0)) (file-new k tmp 0) f0)))
+          (if (>= f 1024) (-% 0 2)
           (if (and (frozen? k f) (!= (bit-and flags 515) 0)) (-% 0 30)
             (let ((fd (loop ((d (the u64 3))) :dec ((- 256 d)) (if (>= d 256) 256 (if (= (fget k (+ (* 3 d) 2)) 0) d (recur (+ d 1)))))))
               (if (>= fd 256) (-% 0 24)
@@ -2207,7 +2211,7 @@
 
 (publish (defn file-to-user
   :doc "Copy n bytes of file f from pos to the virtual address va of the program, a page at a time (its frame found once), 8 bytes at a time where they are aligned: how many were copied (fewer if a page cannot be had)."
-  :rgn (r) :in ((k (&! r kst)) (f u64) (pos u64) (va u64) (n u64)) :out (done u64) :eff (dev) :total true :pre (< f 64)
+  :rgn (r) :in ((k (&! r kst)) (f u64) (pos u64) (va u64) (n u64)) :out (done u64) :eff (dev) :total true :pre (< f 1024)
   :body (let ((frozen (= (get (. k meta) (+ (* 4 f) 3)) 2)) (base (+% (get (. k meta) (* 4 f)) pos)))
     (loop ((i (the u64 0)) (left (the u64 32768))) :dec (left)      ; no file has more pages
       (if (or (>= i n) (= left 0)) i
@@ -2252,7 +2256,7 @@
         (if (and (>= f 1100) (< f 1104)) (udp-read k (- f 1100) buf n)
         (if (>= f 11024) (-% 0 9)
         (if (>= f 10000) (sock-read k (- f 10000) buf n)
-        (if (>= f 64) (-% 0 9)
+        (if (>= f 1024) (-% 0 9)
         (let ((m (let ((has (get (. k meta) (+ (* 4 f) 1)))) (min2 n (if (> has pos) (- has pos) 0)))))
           (let ((done (file-to-user k f pos buf m)))
             (do (fset k (+ (* 3 fd) 1) (+% pos done)) done))))))))))))))))))))))
@@ -2263,8 +2267,8 @@
   :body (let ((fd (get (. k ctx) 10)) (buf (get (. k ctx) 11)) (n (get (. k ctx) 12)))
     (if (or (< fd 3) (>= fd 256) (= (fget k (+ (* 3 fd) 2)) 0) (!= (fget k (* 3 fd)) 4002)) (-% 0 20)
     (if (>= buf (va-end)) (-% 0 14)
-      (loop ((f (fget k (+ (* 3 fd) 1))) (at (the u64 0))) :dec ((- 64 f))
-        (if (>= f 64) (do (fset k (+ (* 3 fd) 1) 64) at)
+      (loop ((f (fget k (+ (* 3 fd) 1))) (at (the u64 0))) :dec ((- 1024 f))
+        (if (>= f 1024) (do (fset k (+ (* 3 fd) 1) 1024) at)
           (let ((u (get (. k meta) (+ (* 4 f) 3))))
             (if (or (= u 0) (job-file? k f)) (recur (+ f 1) at)
               (let ((o (* 64 f)))
@@ -2287,7 +2291,7 @@
             (let ((c (if (= pa 0) 0 (pk8 pa))))
               (do (s8 tmp i c) (if (or (= c 0) (>= i 62)) (s8 tmp (+ i 1) 0) (recur (+ i 1)))))))
         (let ((f (file-find k tmp 0)))
-          (if (>= f 64) (-% 0 2)
+          (if (>= f 1024) (-% 0 2)
             (if (frozen? k f) (-% 0 30)
               (do (set-at (. k meta) (+ (* 4 f) 1) 0) (set-at (. k meta) (+ (* 4 f) 3) 0) 0))))))))
 
@@ -2314,7 +2318,7 @@
           (if (and (>= f 1100) (< f 1104)) (udp-write k (- f 1100) buf n)
           (if (>= f 11024) (-% 0 9)
           (if (>= f 10000) (sock-write k (- f 10000) buf n)
-          (if (>= f 64) (-% 0 9)
+          (if (>= f 1024) (-% 0 9)
           (if (frozen? k f) (-% 0 30)
           (if (or (> n 67108864) (> pos 67108864)) (-% 0 28)
           (if (not (file-room k f (+ pos n))) (-% 0 28)
@@ -2507,7 +2511,7 @@
   :body (let ((fd (get (. k ctx) 10)) (st (get (. k ctx) 11)))
     (if (or (< fd 3) (>= fd 256) (= (fget k (+ (* 3 fd) 2)) 0)) (-% 0 9)
       (let ((f (fget k (* 3 fd))))
-        (if (>= f 64) (-% 0 9)
+        (if (>= f 1024) (-% 0 9)
           (do (loop ((i (the u64 0))) :dec ((- 16 i)) (if (>= i 16) () (do (pu64 k (+% st (*% 8 i)) (if (= i 2) 33188 (if (= i 6) (if (= f (jn k 8)) (jour-view) (get (. k meta) (+ (* 4 f) 1))) 0))) (recur (+ i 1)))))
               0)))))))
 
@@ -2518,7 +2522,7 @@
     (if (or (!= (bit-and fl 18) 18) (!= (bit-and (bit-or a off) 4095) 0) (= n 0) (in-code k a n) (not (and (in-region k a) (in-region k (+% a (-% n 1)))))) (-% 0 22)
     (if (or (< fd 3) (>= fd 256) (= (fget k (+ (* 3 fd) 2)) 0)) (-% 0 9)
       (let ((f (fget k (* 3 fd))))
-        (if (>= f 64) (-% 0 9)
+        (if (>= f 1024) (-% 0 9)
         (if (= f (jn k 8)) (jour-map k a n off fd)
           (let ((has (get (. k meta) (+ (* 4 f) 1))) (at (get (. k meta) (* 4 f))))
             (if (>= off has) (-% 0 22)
@@ -2568,12 +2572,12 @@
 (publish (defn own-file
   :doc "The file of fs that is open as fd of the program at hand; 64 if there is none, or one it may not write to."
   :rgn (r) :in ((k (& r kst)) (fd u64)) :out (f u64) :eff () :total true
-  :body (if (or (< fd 3) (>= fd 256) (= (fget k (+ (* 3 fd) 2)) 0)) 64 (let ((f (fget k (* 3 fd)))) (if (or (>= f 64) (frozen? k f)) 64 f)))))
+  :body (if (or (< fd 3) (>= fd 256) (= (fget k (+ (* 3 fd) 2)) 0)) 1024 (let ((f (fget k (* 3 fd)))) (if (or (>= f 1024) (frozen? k f)) 1024 f)))))
 (publish (defn sys-flock
   :doc "flock(fd, how) of a file of fs: 0 if the program has it now for itself alone (bit 1 of the word that says fd is open), until it closes it or ends; -11 (EAGAIN) if another has, -9 (EBADF). LOCK_UN (8) gives it up."
   :rgn (r) :in ((k (&! r kst))) :out (z u64) :eff () :total true
   :body (let ((fd (get (. k ctx) 10)) (f (own-file k (get (. k ctx) 10))))
-    (if (or (>= fd 256) (>= f 64)) (-% 0 9)
+    (if (or (>= fd 256) (>= f 1024)) (-% 0 9)
       (if (!= (bit-and (get (. k ctx) 11) 8) 0) (do (fset k (+ (* 3 fd) 2) 1) 0)
         (if (= (fget k (+ (* 3 fd) 2)) 3) 0
           (if (loop ((i (the u64 0))) :dec ((- 8192 i))
@@ -2590,7 +2594,7 @@
   :doc "ftruncate(fd, n) of a file of fs, to make it shorter: 0, or -9 (EBADF), -22 (EINVAL)."
   :rgn (r) :in ((k (&! r kst))) :out (z u64) :eff () :total true
   :body (let ((n (get (. k ctx) 11)) (f (own-file k (get (. k ctx) 10))))
-    (if (>= f 64) (-% 0 9)
+    (if (>= f 1024) (-% 0 9)
       (if (> n (get (. k meta) (+ (* 4 f) 1))) (-% 0 22) (do (set-at (. k meta) (+ (* 4 f) 1) n) 0))))))
 (publish (defn user-word :doc "The 8 bytes at va, on a multiple of 8, of the program at hand; 0 if there are none." :rgn (r) :in ((k (&! r kst)) (va u64)) :out (v u64) :eff (dev) :total true
   :body (if (!= (bit-and va 7) 0) 0 (let ((pa (user-rd k va))) (if (= pa 0) 0 (pk64 pa))))))
@@ -2912,8 +2916,8 @@
   :body (let ((e (put-str tmp (put-num tmp (put-str tmp 0 "/j") j) (if out ".out" ".ki"))))
     (do (set-at tmp e 0)
         (let ((f0 (file-find k tmp 0)))
-          (let ((f (if (< f0 64) f0 (file-new k tmp 0))))
-            (do (if (and empty (< f 64)) (set-at (. k meta) (+ (* 4 f) 1) 0) ()) f)))))))
+          (let ((f (if (< f0 1024) f0 (file-new k tmp 0))))
+            (do (if (and empty (< f 1024)) (set-at (. k meta) (+ (* 4 f) 1) 0) ()) f)))))))
 
 (publish (defn job-run
   :doc "Start for job j the program in file f with the arguments of the string s, then (more 1) /jN.ki, (2) /jN.ki /jN.out, or (3) /jN.ki /jN.kil lib after them; with a library, with the world (/world.kil, or /lib.kil while the session has no definitions, for a library made again: word 7 of the job 1, or for a form that names no definition of the session: 4 in it). true if it runs."
@@ -2987,8 +2991,8 @@
                                      (os-put 10)))))
                            (recur (skip-blank sess e ns) (+ c 1))))))))
     (do (say-num c) (say " definitions") 
-        (let ((w (loop ((f (the u64 0))) :dec ((- 64 f)) (if (>= f 64) 64 (if (= (get (. k meta) (+ (* 4 f) 3)) 3) f (recur (+ f 1)))))))
-          (if (or (>= w 64) (!= (get (. k g) 15) 1)) (say "; the world is /lib.kil") (do (say "; /world.kil: ") (say-num (get (. k meta) (+ (* 4 w) 1))) (say " bytes"))))
+        (let ((w (loop ((f (the u64 0))) :dec ((- 1024 f)) (if (>= f 1024) 1024 (if (= (get (. k meta) (+ (* 4 f) 3)) 3) f (recur (+ f 1)))))))
+          (if (or (>= w 1024) (!= (get (. k g) 15) 1)) (say "; the world is /lib.kil") (do (say "; /world.kil: ") (say-num (get (. k meta) (+ (* 4 w) 1))) (say " bytes"))))
         (os-put 10))))))
 
 (publish (defn world-take
@@ -2997,9 +3001,9 @@
   :body (let ((e (put-str tmp (put-num tmp (put-str tmp 0 "/j") j) ".kil")))
     (do (s8 tmp e 0)
       (let ((f (file-find k tmp 0)))
-        (if (>= f 64) (do (say "no library made") (os-put 10))
+        (if (>= f 1024) (do (say "no library made") (os-put 10))
           (let ((w (file-named k "/world.kil" tmp false)) (n (get (. k meta) (+ (* 4 f) 1))))
-            (if (or (>= w 64) (not (file-room k w n))) (do (say "no room for /world.kil") (os-put 10))
+            (if (or (>= w 1024) (not (file-room k w n))) (do (say "no room for /world.kil") (os-put 10))
               (let ((from (get (. k meta) (* 4 f))) (to (get (. k meta) (* 4 w))))
                 (do (loop ((i (the u64 0))) :dec ((- n i)) (if (>= i n) () (do (s8 (. k data) (+% to i) (gb (. k data) (+% from i))) (recur (+ i 1)))))
                     (set-at (. k meta) (+ (* 4 w) 1) n) (set-at (. k meta) (+ (* 4 w) 3) 3)
@@ -3097,7 +3101,7 @@
       (if (= st 1)
         (do (if (= code 0)
               ; word 7 of the job: 0 a new definition (/jN.ki is it alone), 1 the session made again (/jN.ki is all of it), 2 checked only (no library)
-              (let ((f (min2 63 (job-file k j false tmp false))) (mode (get (. k jb) (+ (* 8 j) 7))))      ; the job made the file
+              (let ((f (min2 1023 (job-file k j false tmp false))) (mode (get (. k jb) (+ (* 8 j) 7))))      ; the job made the file
                 (let ((n (get (. k meta) (+ (* 4 f) 1))) (at (if (= mode 0) (get (. k g) 9) 0)))
                   (do (loop ((i (the u64 0))) :dec ((- n i)) (if (>= i n) () (do (s8 sess (+% at i) (gb (. k data) (+% (get (. k meta) (* 4 f)) i))) (recur (+ i 1)))))
                       (set-at (. k g) 9 (min2 (+% at n) (len sess)))
@@ -3141,7 +3145,7 @@
     (if (>= j 16) 16
       (do (set-at (. k jb) (+ (* 8 j) 4) (if (!= (bit-and how 2) 0) 1 0)) (set-at (. k jb) (+ (* 8 j) 5) 0) (set-at (. k jb) (+ (* 8 j) 6) 32)
           (set-at (. k jb) (+ (* 8 j) 7) mode)
-          (if (let ((jf (job-file k j false tmp true))) (if (< jf 64) (file-set k jf src m) false)) () (say "no room for the file\n"))
+          (if (let ((jf (job-file k j false tmp true))) (if (< jf 1024) (file-set k jf src m) false)) () (say "no room for the file\n"))
           (if (job-run k j kic (arch) 3 tmp) j (do (set-at (. k jb) (* 8 j) 0) 16)))))))
 
 (publish (defn names-sess :doc "Does the form fm[0..n) name a definition of the session (its strings aside)?" :rgn (g h) :in ((sess (& g (arr u8))) (ns u64) (fm (& h (arr u8))) (n u64)) :out (y bool) :eff (div)
@@ -3176,7 +3180,7 @@
               ; a form that names no definition of the session is compiled on /lib.kil: a service of such a form goes on when they change (serv-tick)
               (let ((free (and (not def) (and (= (get (. k g) 14) 1) (not (names-sess sess ns fm n))))))
                 (do (set-at (. k jb) (+ (* 8 j) 7) (the u64 (if free 6 2))) (set-at (. k hs) (+ 408 j) (the u64 (if free 1 0)))))
-              (if (let ((jf (job-file k j false tmp true))) (if (< jf 64) (file-set k jf src m) false)) () (say "no room for the file\n"))
+              (if (let ((jf (job-file k j false tmp true))) (if (< jf 1024) (file-set k jf src m) false)) () (say "no room for the file\n"))
               (if (job-run k j kic (if def "kic check" (arch)) (if def 1 2) tmp) j (do (set-at (. k jb) (* 8 j) 0) 16))))))))))
 
 (publish (defn forget-start
@@ -3189,7 +3193,7 @@
           (if (= (skip-blank src 0 m) m)
             ; nothing is left: the world is the library again
             (let ((wf (file-named k "/world.kil" tmp false)))
-              (do (set-at (. k g) 9 0) (set-at (. k g) 15 0) (if (< wf 64) (do (set-at (. k meta) (+ (* 4 wf) 1) 0) (set-at (. k meta) (+ (* 4 wf) 3) 0)) ())
+              (do (set-at (. k g) 9 0) (set-at (. k g) 15 0) (if (< wf 1024) (do (set-at (. k meta) (+ (* 4 wf) 1) 0) (set-at (. k meta) (+ (* 4 wf) 3) 0)) ())
                   (set-at (. k g) 18 3) (save-quiet k sess 0 tmp) 18))
             (world-job k kic src m (+ 3 (* 4 (shr hit 32))) tmp how))))))))
 
@@ -3221,7 +3225,7 @@
 (publish (defn serv-load :doc "The services (/services.ki) into b from 0: how many bytes." :rgn (r g h) :in ((k (&! r kst)) (b (&! g (arr u8))) (tmp (&! h (arr u8)))) :out (n u64) :eff (dev div)
   :body (do (let ((e (put-str tmp 0 "/services.ki"))) (set-at tmp e 0))
     (let ((f (file-find k tmp 0)))
-      (if (>= f 64) 0
+      (if (>= f 1024) 0
         (let ((n (min2 (get (. k meta) (+ (* 4 f) 1)) (len b))))
           (loop ((i (the u64 0))) :dec ((- n i)) (if (>= i n) n (do (set-at b i (cast% u8 (file-byte k f i))) (recur (+ i 1)))))))))))
 
@@ -3289,7 +3293,7 @@
       (do (loop ((i (the u64 0))) :dec ((- 7 i)) (if (or (>= i 7) (>= i (len p))) () (do (s8 tmp i (cast u64 (get p i))) (recur (+ i 1)))))
           (loop ((i (the u64 0))) :dec ((- 56 i)) (if (>= i 56) () (do (s8 tmp (+ 7 i) (if (= i 55) 0 (pk8 (+% 3288330256 i)))) (recur (+ i 1)))))
           (let ((f (file-new k tmp 0)))
-            (if (>= f 64) (do (say "no room for the model") (os-put 10))
+            (if (>= f 1024) (do (say "no room for the model") (os-put 10))
               (do (set-at (. k meta) (* 4 f) 4294967296) (set-at (. k meta) (+ (* 4 f) 1) n) (set-at (. k meta) (+ (* 4 f) 3) 2)
                   (say "model: ") (loop ((i (the u64 0))) :dec ((- 63 i)) (let ((c (gb tmp i))) (if (or (>= i 63) (= c 0)) () (do (os-put c) (recur (+ i 1))))))
                   (say ", ") (say-num (shr n 20)) (say " MiB, in place") (os-put 10)))))))))
@@ -3370,7 +3374,7 @@
                         (let ((n2 (let ((cut (if (<= old 12) m (loop ((i (bit-and old 4294967295)) (o (shr old 32))) (if (>= i m) o (do (set-at src o (get src i)) (recur (+ i 1) (+ o 1)))))))) (if del cut
                                     (loop ((i p) (o cut)) (if (>= i e) (do (set-at src o 10) (+ o 1)) (do (set-at src o (get src i)) (recur (+ i 1) (+ o 1)))))))))
                           (let ((f (file-named k "/services.ki" tmp false)))
-                            (if (or (>= f 64) (not (file-set k f src n2))) (do (ksay k "no room for /services.ki") (kput k 10))
+                            (if (or (>= f 1024) (not (file-set k f src n2))) (do (ksay k "no room for /services.ki") (kput k 10))
                               (do (set-at (. k meta) (+ (* 4 f) 3) 3)
                                   (if (< j 16) (serv-kill k j) ())
                                   (if (= (get (. k g) 18) 0) (set-at (. k g) 18 1) ()) (set-at (. k g) 19 0)
@@ -3388,7 +3392,7 @@
           (let ((pe (loop ((i (the u64 0))) :dec ((- 63 i)) (if (or (>= i 62) (<= (gb b i) 32)) i (do (s8 tmp i (gb b i)) (recur (+ i 1)))))))
             (do (s8 tmp pe 0)
               (let ((f (file-find k tmp 0)))
-                (if (or (>= f 64) (not (elf-fits k f))) 17
+                (if (or (>= f 1024) (not (elf-fits k f))) 17
                   (let ((j (job-new k 3 (!= (bit-and how 1) 0))))
                     (if (>= j 16) 16
                       (do (set-at (. k jb) (+ (* 8 j) 4) (if (!= (bit-and how 2) 0) 1 0)) (set-at (. k jb) (+ (* 8 j) 5) 0) (set-at (. k jb) (+ (* 8 j) 6) 32) (set-at (. k jb) (+ (* 8 j) 7) 2)
@@ -3669,7 +3673,7 @@
     (let ((k (new g (kst (new-arr g 16 (the u64 0)) (new-arr g 68 (the u64 0))
                          (new-arr g 4608 (the u64 0)) (new-arr g 19584 (the u64 0)) (new-arr g 24576 (the u64 0))
                          (new-arr g 32 (the u64 0)) (new-arr g 1048576 (the u64 0)) (new-arr g 256 (the u64 0))
-                         (new-arr g 256 (the u64 0)) (new-arr g 4096 (the u8 0)) (new-arr g 67108864 (the u8 0))
+                         (new-arr g 4096 (the u64 0)) (new-arr g 65536 (the u8 0)) (new-arr g 67108864 (the u8 0))
                          (new-arr g 1024 (the u64 0)) (new-arr g 36864 (the u64 0)) (new-arr g 67108864 (the u8 0)) (new-arr g 67108864 (the u8 0))
                          (new-arr g 2048 (the u8 0)) (new-arr g 2048 (the u8 0))
                          (new-arr g 1048576 (the u8 0)) (new-arr g 2097152 (the u8 0)) (new-arr g 665600 (the u8 0))
@@ -3702,7 +3706,7 @@
           (if (!= (bit-and (pk64 blob) 4294967295) 1179403647) (do (say "no kic at 0xC2000000") (os-put 10) 1)
             (let ((size (min2 8388608 (+% (pk64 (+ blob 32)) 112))))      ; its last bytes are its headers (elf-ph)
               (let ((f (file-frozen k "/bin/kic" tmp blob size)))
-                (if (>= f 64) (do (say "no room for /bin/kic") (os-put 10) 1)
+                (if (>= f 1024) (do (say "no room for /bin/kic") (os-put 10) 1)
                   (do
                     (say "kic: ") (say-num size) (say " bytes") (os-put 10)
                     ; without a library the session starts with the calls the kernel takes
@@ -3712,7 +3716,7 @@
                     (let ((lib (the u64 3263168512)))
                       (if (or (!= (pk64 lib) 54298745268587) (> (pk64 (+ lib 8)) 6291456)) (do (say "no library at 0xC2800000: each session starts empty") (os-put 10))
                         (let ((n (pk64 (+ lib 8))) (lf (file-frozen k "/lib.kil" tmp lib (pk64 (+ lib 8)))))
-                          (if (>= lf 64) (do (say "no room for /lib.kil") (os-put 10))
+                          (if (>= lf 1024) (do (say "no room for /lib.kil") (os-put 10))
                             (do (set-at (. k g) 14 1)
                                 (set-at (. k g) 9 0)
                                 (say "lib.kil: ") (say-num n) (say " bytes, ") (say-num (pk64 (+ lib 40))) (say " functions") (os-put 10))))))
@@ -3721,7 +3725,7 @@
                     (let ((rt (the u64 3269459968)))
                       (if (or (!= (pk64 rt) 3563319752140155243) (> (pk64 (+ rt 8)) 2097136)) (do (say "no roots of trust at 0xC2E00000: TLS trusts no server") (os-put 10))
                         (let ((n (pk64 (+ rt 8))) (rf (file-frozen k "/etc/roots.der" tmp (+ rt 16) (pk64 (+ rt 8)))))
-                          (if (>= rf 64) (do (say "no room for /etc/roots.der") (os-put 10))
+                          (if (>= rf 1024) (do (say "no room for /etc/roots.der") (os-put 10))
                             (do (say "roots.der: ") (say-num n) (say " bytes") (os-put 10))))))
                     (update-take k tmp)
                     (model-take k tmp)

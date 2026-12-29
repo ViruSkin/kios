@@ -10,13 +10,13 @@
 (publish (defn model-path :doc "The name of the model's file, the first under /model/, into p, ended by a 0 byte (p: 80 bytes): how long it is, 0 if the machine has no model."
   :rgn (g) :in ((p (&! g (arr u8)))) :out (n u64) :eff (div fs heap (err oom))
   :body (region h
-    (let ((d (new-arr h 2 (the u8 47))) (b (new-arr h 8192 (the u8 0))))
+    (let ((d (new-arr h 2 (the u8 47))) (b (new-arr h 131072 (the u8 0))))
       (do (set-at d 1 0)
         (let ((fd (os-open d 0 0)))
           (if (> fd 1000000) 0
-            (let ((m (os-dents fd b 0 8192)))
+            (let ((m (os-dents fd b 0 131072)))
               (do (os-close fd)
-                (if (> m 8192) 0
+                (if (> m 131072) 0
                   (loop ((at (the u64 0)))
                     (if (>= (+ at 19) m) 0
                       (let ((rl (+ (cast u64 (get b (+ at 16))) (shl (cast u64 (get b (+ at 17))) 8))))

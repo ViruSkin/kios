@@ -5,6 +5,8 @@ What the journals hold is kept by every version. The rules, and how a version is
 
 ## Unreleased
 
+- Mended: **1024 files instead of 64.** With the table full the shell could neither take a form nor give its answer, and stayed silent (`503 the shell does not answer`) until the machine was started again. **Going over:** worlds of 0.1.0 are read as they are; one with more than 64 files is not read by 0.1.0.
+- `(ls)`, the list of `/www/` and the search for a model see all files, not the first 8 KiB of the list.
 - **No form holds the shell for ever.** One given to `/ki` or `POST /ki` that is not done after 9 minutes (or 4 times the processor time of `:limit`, if that is more) is ended, and the next has its turn.
 - **What is it at?** `python3 tools/ki.py ADDRESS TOKEN now` tells the processors and the forms being done, `stop` ends those forms. The kernel answers, not the shell (`POST /sys`, `{"do":"now"}`, `{"do":"stop"}`).
 - Mended: when every processor that could run drivers was lost to a device that does not answer, the next driver waited for ever, and programs behind it with it. It is ended now, and the rest goes on.

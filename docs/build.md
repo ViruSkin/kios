@@ -9,9 +9,9 @@ sh run.sh         # the shell on this terminal
 ```
 
 `build.sh` stops if a check that `kic` left out of the kernel is not shown again by `ki-check`, the checker of the Ki
-repository that is proved in Lean (5451 checks, half a minute, only when the kernel has changed).
+repository that is proved in Lean (5460 checks, half a minute, only when the kernel has changed).
 `x86/build.sh` also stops if the machine code of a function of the kernel for x86-64 or of the library is not shown to do what its source says
-(`ki-check code`: 881 and 1476 functions; it is asked only when something has changed. A function that takes in other code while it runs, `live.ki`, may stay unread).
+(`ki-check code`: 883 and 1476 functions; it is asked only when something has changed. A function that takes in other code while it runs, `live.ki`, may stay unread).
 
 255 functions of `kernel.ki` are marked `:total true`: `kic` has shown that no check is left in them that could stop the
 kernel, and that each returns. Among them are the page tables and frames, loading a program, the files, the network from
