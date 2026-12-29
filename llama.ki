@@ -1,0 +1,314 @@
+; llama.ki: a language model in kios, with model.ki. run.sh with KIOS_MODEL=NAME.gguf puts the file into the memory of the
+; machine, the kernel keeps it as the frozen file /model/NAME.gguf; every program that opens it (model-open) sees the same
+; bytes where they lie: no copy is made. (llama "What is a page table?") answers here;
+;   (service llama (llama-serve 8080 2048))
+; serves the model from now on, at each start of the machine too, with the API of OpenAI (POST /v1/chat/completions, GET
+; /v1/models, /health) and a page to chat with it (GET /). run.sh gives port 8080 of kios to port 8089 of this machine.
+
+(publish (extern os-size :in ((fd u64)) :out (n u64) :eff (fs)))
+
+(publish (defn model-path :doc "The name of the model's file, the first under /model/, into p, ended by a 0 byte (p: 80 bytes): how long it is, 0 if the machine has no model."
+  :rgn (g) :in ((p (&! g (arr u8)))) :out (n u64) :eff (div fs heap (err oom))
+  :body (region h
+    (let ((d (new-arr h 2 (the u8 47))) (b (new-arr h 8192 (the u8 0))))
+      (do (set-at d 1 0)
+        (let ((fd (os-open d 0 0)))
+          (if (> fd 1000000) 0
+            (let ((m (os-dents fd b 0 8192)))
+              (do (os-close fd)
+                (if (> m 8192) 0
+                  (loop ((at (the u64 0)))
+                    (if (>= (+ at 19) m) 0
+                      (let ((rl (+ (cast u64 (get b (+ at 16))) (shl (cast u64 (get b (+ at 17))) 8))))
+                        (if (= rl 0) 0
+                          (if (ci-is b (+ at 19) "model/")
+                            (let ((e (loop ((i (+ at 19)) (o (put-b p 0 47))) (if (or (>= i (+ at rl)) (= (get b i) 0)) o (recur (+ i 1) (put-b p o (cast u64 (get b i))))))))
+                              (do (set-at p e 0) e))
+                            (recur (+ at rl)))))))))))))))))
+
+(publish (defn model-open :doc "The model of the machine (model-path) in region r, its weights where they lie, with a cache of ctx positions (about 46 KB each for a model of 135M weights, 230 KB for one of 600M). Raises model-bad: 1 no model, 2 not a GGUF file, 3 tensors of a type not read."
+  :rgn (r) :in ((ctx u64)) :out (d (&! r md)) :eff (fs div heap (alloc r) (err oom) (err model-bad))
+  :body (region h
+    (let ((p (new-arr h 80 (the u8 0))))
+      (let ((n (model-path p)))
+        (let ((fd (if (= n 0) 18446744073709551615 (os-open p 0 0))))
+          (if (> fd 1000000) (raise (model-bad 1 0))
+            ; its name: without /model/ and .gguf
+            (let ((e (if (and (> n 12) (ci-is p (- n 5) ".gguf")) (- n 5) n)))
+              (let ((nm (new-arr r (- e 7) (the u8 0))))
+                (do (loop ((i (the u64 7))) (if (>= i e) () (do (set-at nm (- i 7) (get p i)) (recur (+ i 1)))))
+                    ((rgn model-make r) (map-file r fd 0 (os-size fd)) nm ctx 40)))))))))))
+
+(publish (defn say-bad :doc "Say why there is no model (the code of model-bad)." :in ((c u64)) :out (u unit) :eff (div io)
+  :body (do (out-s (if (= c 1) "no model: (models), (model \"NAME\"), (model-get URL)" (if (= c 2) "the model is not a GGUF file" "the model has tensors of a type not read"))) (os-put 10))))
+
+(publish (defn bv-put :doc "Copy b[p..e) into t from o; where it ends." :rgn (s r) :in ((b (& s bvec)) (p u64) (e u64) (t (&! r (arr u8))) (o u64)) :out (q u64) :eff (div)
+  :body (loop ((i p)) (if (>= i e) (+ o (- e p)) (do (set-at t (+ o (- i p)) (cast u8 (bvec-get b i))) (recur (+ i 1)))))))
+
+(publish (defn chat-text
+  :doc "Write into t the messages (as model-start has them) in the model's chat template, then the head of the assistant's turn; where it ends."
+  :rgn (s u r a) :in ((d (& r md)) (mt (& s bvec)) (ms (& u vec)) (t (&! a (arr u8)))) :out (e u64) :eff (div)
+  :body
+  (let ((n (/ (vec-len ms) 4)))
+    (let ((e (loop ((i (the u64 0)) (o (chat-begin d t 0)))
+               (if (>= i n) o
+                 (let ((o2 (chat-sep d t (bv-put mt (vec-get ms (* 4 i)) (vec-get ms (+ (* 4 i) 1)) t (chat-open d t o)))))
+                   (recur (+ i 1) (chat-close d t (bv-put mt (vec-get ms (+ (* 4 i) 2)) (vec-get ms (+ (* 4 i) 3)) t o2))))))))
+      (chat-reply d t e)))))
+
+(publish (defn model-start
+  :doc "Begin an answer to the messages: their text in mt, and in ms four numbers for each message (where its role begins and ends in mt, where its content begins and ends). They are put in the model's chat template (chat-text) and run through the model d (tz: its tokenizer)."
+  :rgn (s t r a) :in ((mt (& s bvec)) (ms (& t vec)) (temp f64) (top-p f64) (d (&! r md)) (tz (& a map))) :out (g gen) :eff (div heap (err oom))
+  :body
+  (let ((n (/ (vec-len ms) 4)))
+    (let ((size (loop ((i (the u64 0)) (z (+ (* 2 (chat-more)) 64)))
+                  (if (>= i n) z
+                    (recur (+ i 1) (+ z (+ (chat-more) (+ (- (vec-get ms (+ (* 4 i) 1)) (vec-get ms (* 4 i))) (- (vec-get ms (+ (* 4 i) 3)) (vec-get ms (+ (* 4 i) 2)))))))))))
+      (region h
+        (let ((txt (new-arr h (chat-text d mt ms (new-arr h size (the u8 0))) (the u8 0))))
+          (let ((z (chat-text d mt ms txt)))
+            (let ((sd (deref (. d sd))))
+              (do (set! (. d sd) (rng sd))
+                  (model-begin d tz txt temp top-p sd))))))))))
+
+(publish (defn model-next
+  :doc "Push the next piece of the answer onto out: a token, or as many as make whole UTF-8; false if there is none: the answer is over."
+  :rgn (r o q) :in ((g (&! r gen)) (out (&! o bvec)) (d (&! q md))) :out (more bool) :eff (heap div (alloc o) (err oom))
+  :body
+  (let ((n0 (bvec-len out)))
+    (loop ()
+      (if (model-step d g out)
+        (if (utf8-whole out) true (recur))
+        (> (bvec-len out) n0))))))
+
+(publish (defn take-messages
+  :doc "The messages of the array at msgs in a[..e) into mt (their roles and contents decoded, one after the other) and ms (four numbers for each: where its role begins and ends in mt, where its content begins and ends). A content is a string, a list of parts whose text is taken, or null. Were they all well formed?"
+  :rgn (r h) :in ((a (& r (arr u8))) (msgs u64) (e u64) (mt (&! h bvec)) (ms (&! h vec))) :out (ok bool) :eff (div (alloc h) (err oom))
+  :body
+  (loop ((x (json-first a msgs e)) (ok true))
+    (if (or (= x (json-none)) (not ok)) ok
+      (let ((r0 (bvec-len mt)))
+        (let ((r1 (json-str a (json-key a x e "role") e mt)))
+          (let ((c0 (bvec-len mt)) (cv (json-key a x e "content")))
+            (let ((c1 (if (= cv (json-none)) 0
+                        (if (= (bytes-at a cv) 34) (json-str a cv e mt)
+                          (if (= (bytes-at a cv) 91)
+                            (loop ((y (json-first a cv e)))
+                              (if (= y (json-none)) 0
+                                (let ((tv (json-key a y e "text")))
+                                  (do (if (= tv (json-none)) () (let ((w (json-str a tv e mt))) ())) (recur (json-next a y e))))))
+                            (if (json-is a cv e "null") 0 (json-none)))))))
+              (do (vec-push ms r0) (vec-push ms c0) (vec-push ms c0) (vec-push ms (bvec-len mt))
+                  (recur (json-next a x e) (and (!= r1 (json-none)) (!= c1 (json-none)))))))))))))
+
+; ---- in the shell
+
+(publish (defn llama-for
+  :doc "Ask the model of the machine q and print its answer as it is made: n tokens at most, begun before ms milliseconds are over (0: however long it takes); temp 0.0 takes the likeliest token each time. How many tokens."
+  :rgn (a) :in ((q (& a str)) (n u64) (ms u64) (temp f64)) :out (t u64) :eff (div io fs heap (err oom))
+  :body (let ((t0 (os-clock)))
+    (try
+      (region g
+        (let ((d ((rgn model-open g) 1024)))
+          (let ((tz (new g (map (new-arr g (get (. d m) 15) (the u8 0)) 0 (new-arr g (+ 12 (* 12 (+ (get (. d m) 7) (get (. d m) 9)))) (the u64 0)) 0))))
+            (let ((sc (new-arr g (+ (len q) (+ (* 3 (chat-more)) 16)) (the u8 0))) (piece (new g (bvec (new-arr g 64 (the u8 0)) 0))))
+              (let ((txt (new-arr g (chat-put d q sc) (the u8 0))))
+                (let ((z (do (tok-map d tz) (chat-put d q txt))))
+                  (let ((s (new g (model-begin d tz txt temp 0.95 (random-u64)))))
+                    (do
+                      (loop ()
+                        (if (or (>= (deref (. s ntok)) n) (and (> ms 0) (> (/ (- (os-clock) t0) 1000000) ms))) (out-s " ...")
+                          (do (bvec-clear piece)
+                              (if (model-next s piece d)
+                                (do (borrow piece q2 (out-b (. q2 data) 0 (deref (. q2 n)))) (recur))
+                                ()))))
+                      (os-put 10)
+                      (deref (. s ntok))))))))))
+      (catch (x model-bad) (do (say-bad (borrow x xq (deref (. xq code)))) 0))))))
+
+(publish (defn llama
+  :doc "Ask the model of the machine q; its answer is printed as it is made, for 20 s at most (a program has 30 s of the processor: see :limit, and llama-for). How many tokens it has."
+  :rgn (a) :in ((q (& a str))) :out (t u64) :eff (div io fs heap (err oom)) :body (llama-for q 1000 20000 0.3)))
+
+; ---- the server: one connection at a time; the cache of the model is kept from one request to the next, so a chat that
+; goes on runs only its new tokens
+
+(publish (defn llama-page :doc "The page to chat with the model." :in () :out (s (& static str)) :eff () :body "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>kios</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:44em;margin:0 auto;padding:1em}p{white-space:pre-wrap;padding:.5em .8em;border-radius:.6em;margin:.6em 0}.user{background:#dbe9ff;color:#123}.assistant{background:#8882}form{display:flex;gap:.5em;position:sticky;bottom:0;padding:.6em 0}input{flex:1;font:inherit;padding:.5em}button{font:inherit}</style>
+<h1>kios</h1><div id=log></div><form id=f><input id=q autofocus autocomplete=off placeholder='Ask the model'><button>Send</button></form>
+<script>
+const ms=[];let busy=false;
+const add=(role,t)=>{const p=document.createElement('p');p.className=role;p.textContent=t;log.append(p);p.scrollIntoView();return p};
+f.onsubmit=async e=>{e.preventDefault();const t=q.value.trim();if(!t||busy)return;busy=true;q.value='';
+ms.push({role:'user',content:t});add('user',t);const p=add('assistant','...');let a='';
+try{const r=await fetch('/v1/chat/completions',{method:'POST',body:JSON.stringify({messages:ms,stream:true,temperature:0.3,max_tokens:400})});
+if(!r.ok)throw Error('status '+r.status);
+const d=r.body.pipeThrough(new TextDecoderStream()).getReader();let b='';
+for(;;){const {done,value}=await d.read();if(done)break;b+=value;const l=b.split('\\n');b=l.pop();
+for(const x of l)if(x.startsWith('data: {')){a+=JSON.parse(x.slice(6)).choices[0].delta.content||'';p.textContent=a;p.scrollIntoView()}}
+ms.push({role:'assistant',content:a})}catch(x){p.textContent=a+' ['+x.message+']';ms.pop()}busy=false};
+</script>"))
+
+(publish (defn llama-err :doc "An error as the API of OpenAI gives it, with the status st: {\"error\": {\"message\": msg ...}}." :rgn (m) :in ((c u64) (st u64) (msg (& m str))) :out (r u64) :eff (div fs heap (err oom))
+  :body (region h (let ((o (new h (buf (new-arr h (+ 128 (* 2 (len msg))) (the u8 0)) 0 c))))
+    (do (buf-str o "{\"error\":{\"message\":") (json-put-str o msg)
+        (buf-str o ",\"type\":") (json-put-str o (if (= st 404) "not_found_error" "invalid_request_error")) (buf-str o ",\"code\":null}}")
+        (borrow o q (http-send c st "application/json" (. q data) (deref (. q n)))))))))
+
+(publish (defn llama-head
+  :doc "The beginning of an answer, or of a piece of one, up to its choice: {\"id\": ..., \"object\": obj, \"created\": at, \"model\": ..., \"choices\": [{\"index\": 0, ..."
+  :rgn (o t q) :in ((out (&! o buf)) (k u64) (at u64) (obj (& t str)) (d (& q md))) :out (u unit) :eff (fs div)
+  :body (do (buf-str out "{\"id\":\"chatcmpl-kios-") (fmt-u64 out k) (buf-str out "\",\"object\":\"") (buf-str out obj)
+            (buf-str out "\",\"created\":") (fmt-u64 out at) (buf-str out ",\"model\":") (json-put out (. d nm) 0 (len (. d nm))) (buf-str out ",\"choices\":[{\"index\":0,"))))
+
+(publish (defn llama-event :doc "Send what is in o as an event on c, and empty it. false: the client is gone." :rgn (o) :in ((c u64) (o (&! o buf))) :out (ok bool) :eff (div fs heap (err oom))
+  :body (let ((ok (borrow o q (http-event c (. q data) (deref (. q n)))))) (do (set! (. o n) 0) ok))))
+
+(publish (defn llama-chat
+  :doc "Answer the request of chat completions whose body is a[p..e), the k-th, on c: the status."
+  :rgn (r q z) :in ((c u64) (a (& r (arr u8))) (p u64) (e u64) (k u64) (d (&! q md)) (tz (& z map))) :out (st u64) :eff (fs div heap (err oom))
+  :body
+  (let ((msgs (json-key a p e "messages")))
+    (if (= (json-first a msgs e) (json-none)) (llama-err c 400 "messages: a list of at least one message is wanted")
+      (region h
+        (let ((mt (new h (bvec (new-arr h 256 (the u8 0)) 0))) (ms (new h (vec (new-arr h 16 (the u64 0)) 0))))
+          (if (not (take-messages a msgs e mt ms)) (llama-err c 400 "messages: each is {\"role\": a string, \"content\": a string or a list of parts}")
+            (let ((maxt (let ((m1 (json-u64 a (json-key a p e "max_tokens") e)))
+                          (if (!= m1 (json-none)) m1
+                            (let ((m2 (json-u64 a (json-key a p e "max_completion_tokens") e))) (if (!= m2 (json-none)) m2 256)))))
+                  (stream (json-true a (json-key a p e "stream") e)) (now (unix-time)))
+              ; a stream is begun before the prompt is run, which takes its time
+              (let ((on (if stream (http-stream c 200 "text/event-stream") true)))
+                (let ((g (new h (model-start mt ms (json-f64 a (json-key a p e "temperature") e 1.0) (json-f64 a (json-key a p e "top_p") e 1.0) d tz)))
+                      (piece (new h (bvec (new-arr h 256 (the u8 0)) 0))))
+                  (if stream
+                    (let ((o (new h (buf (new-arr h 4096 (the u8 0)) 0 c))))
+                      (do
+                        (llama-head o k now "chat.completion.chunk" d) (buf-str o "\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}")
+                        (let ((fin (loop ((on (and on (llama-event c o))))
+                                     (if (not on) ""
+                                       (if (>= (deref (. g ntok)) maxt) "length"
+                                         (do (bvec-clear piece)
+                                             (if (model-next g piece d)
+                                               (do (llama-head o k now "chat.completion.chunk" d)
+                                                   (buf-str o "\"delta\":{\"content\":") (borrow piece q (json-put o (. q data) 0 (deref (. q n))))
+                                                   (buf-str o "},\"finish_reason\":null}]}")
+                                                   (recur (llama-event c o)))
+                                               "stop")))))))
+                          (if (= (len fin) 0) 0      ; the client is gone
+                            (do (llama-head o k now "chat.completion.chunk" d)
+                                (buf-str o "\"delta\":{},\"finish_reason\":") (json-put-str o fin) (buf-str o "}]}")
+                                (if (and (llama-event c o) (do (buf-str o "[DONE]") (and (llama-event c o) (http-stream-end c)))) 200 0))))))
+                    (let ((fin (loop ()
+                                 (if (or (>= (deref (. g ntok)) maxt) (> (bvec-len piece) 524288)) "length"
+                                   (if (model-next g piece d) (recur) "stop")))))
+                      (let ((o (new h (buf (new-arr h (+ 1024 (* 6 (+ (bvec-len piece) (len (. d nm))))) (the u8 0)) 0 c))))
+                        (do
+                          (llama-head o k now "chat.completion" d)
+                          (buf-str o "\"message\":{\"role\":\"assistant\",\"content\":") (borrow piece q (json-put o (. q data) 0 (deref (. q n))))
+                          (buf-str o "},\"finish_reason\":") (json-put-str o fin)
+                          (buf-str o "}],\"usage\":{\"prompt_tokens\":") (fmt-u64 o (deref (. g ptok)))
+                          (buf-str o ",\"completion_tokens\":") (fmt-u64 o (deref (. g ntok)))
+                          (buf-str o ",\"total_tokens\":") (fmt-u64 o (+ (deref (. g ptok)) (deref (. g ntok))))
+                          (buf-str o "}}")
+                          (borrow o q (http-send c 200 "application/json" (. q data) (deref (. q n))))))))))))))))))
+
+(publish (defn llama-answer :doc "Answer the request b[0..n) of c, the k-th: the status." :rgn (g q z) :in ((c u64) (b (& g (arr u8))) (n u64) (k u64) (d (&! q md)) (tz (& z map))) :out (st u64) :eff (fs div heap (err oom))
+  :body (if (= n 0) (llama-err c 400 "the request did not come whole, or is longer than 1 MiB")
+    (if (and (not (http-is b n "GET /health")) (not (door-pass b (reply-head-end b n)))) (llama-err c 401 "who are you? Authorization: Bearer TOKEN (door.ki), or log in at port 80 with this browser")
+    (if (http-is b n "POST /v1/chat/completions") (llama-chat c b (reply-head-end b n) n k d tz)
+    (if (http-is b n "GET /v1/models")
+      (region h (let ((o (new h (buf (new-arr h (+ 128 (* 6 (len (. d nm)))) (the u8 0)) 0 c))))
+        (do (buf-str o "{\"object\":\"list\",\"data\":[{\"id\":") (json-put o (. d nm) 0 (len (. d nm)))
+            (buf-str o ",\"object\":\"model\",\"created\":0,\"owned_by\":\"kios\"}]}")
+            (borrow o q (http-send c 200 "application/json" (. q data) (deref (. q n)))))))
+    (if (http-is b n "GET /health") (http-text c 200 "application/json" "{\"status\":\"ok\"}")
+    (if (http-is b n "GET /") (http-text c 200 "text/html; charset=utf-8" (llama-page))
+      (llama-err c 404 "no such path: /, /v1/chat/completions, /v1/models and /health are here")))))))))
+
+(publish (defn model-wait :doc "Wait until the machine has a model (model-path)." :in () :out (u unit) :eff (div io fs heap (err oom))
+  :body (region h (let ((p (new-arr h 80 (the u8 0))))
+    (if (> (model-path p) 0) ()
+      (do (out-s "no model yet: waiting for one (model-get URL)\n")
+          (loop () (if (> (model-path p) 0) () (do (sleep-ms 500) (recur))))))))))
+(publish (defn llama-serve
+  :doc "Serve the model of the machine at port, with a cache of ctx positions (the longest conversation, in tokens), one connection after another. For a service: (service llama (llama-serve 8080 2048)). If the machine has no model yet, it waits for one (model-get). It ends only if it cannot read the model, or the port is taken."
+  :in ((port u64) (ctx u64)) :out (n u64) :eff (div io fs heap (err oom))
+  :body (let ((t0 (do (low) (model-wait) (os-clock))) (l (http-listen port)))
+    (if (> l 1000000) (do (out-s "cannot listen at port ") (out-n port) (os-put 10) (- 0 port))
+    (try
+      (region g
+        (let ((d ((rgn model-open g) ctx)))
+          (let ((tz (new g (map (new-arr g (get (. d m) 15) (the u8 0)) 0 (new-arr g (+ 12 (* 12 (+ (get (. d m) 7) (get (. d m) 9)))) (the u64 0)) 0))) (b (new-arr g 1048576 (the u8 0))))
+            (do
+              (tok-map d tz)
+              (set! (. d sd) (random-u64))
+              (out-b (. d nm) 0 (len (. d nm))) (out-s " at port ") (out-n port) (out-s ", loaded in ") (out-n (/ (- (os-clock) t0) 1000000)) (out-s " ms") (os-put 10)
+              (loop ((k (the u64 1)))
+                (let ((c (http-accept port)))
+                  (if (> c 1000000) k
+                    (do (let ((n (http-request c b))) (let ((st (llama-answer c b n k d tz))) (region h (let ((z (new-arr h 0 (the u8 0)))) (http-say c z st)))))
+                        (os-close c)
+                        (recur (+ k 1))))))))))
+      (catch (x model-bad) (do (say-bad (borrow x xq (deref (. xq code)))) 0)))))))
+
+; ---- models of the disk of the machine: (models), (model "NAME"), (model-rm "NAME") are forms of the kernel (x86/over.ki)
+
+(publish (defn ki-says :doc "Do the form f[0..n) (ki-run): does what came of it begin with s? If not, it is printed." :rgn (g a) :in ((f (& g (arr u8))) (n u64) (s (& a str))) :out (y bool) :eff (div io fs heap (err oom))
+  :body (region h (let ((o (new-arr h 4096 (the u8 0)))) (let ((m (ki-run f n o))) (if (ci-is o 0 s) true (do (out-b o 0 m) false)))))))
+(publish (defn model-body :doc "The n bytes of the answer a (https-head) from the connection t to /dev/model, by way of b. How many went there; how far it is, is said at each eighth." :rgn (g a h) :in ((t (&! g tls)) (a (&! a (https-stream a))) (b (&! h (arr u8))) (n u64)) :out (w u64) :eff (div io fs heap (err oom))
+  :body (let ((fd (region y (let ((p (new-arr y 16 (the u8 0)))) (do (path-z p "/dev/model") (os-open p 1 0))))))
+    (if (> fd 1000000) 0
+      (do
+        (let ((w (loop ((w (the u64 0)) (k (the u64 0)))
+                ; b is full, or the end is in it, before it is written: whole words lie on words then
+                (let ((k2 (loop ((k k)) (if (or (>= k (len b)) (>= (+ w k) n)) k (let ((m (try (https-read t a b k (- (len b) k)) (catch (e https-fail) 0)))) (if (= m 0) k (recur (+ k m))))))))
+                  (let ((z (min2 k2 (- n w))))
+                    (if (or (= z 0) (not (write-all fd b z))) w
+                      (do (if (= (/ (* 8 w) n) (/ (* 8 (+ w z)) n)) () (do (out-n (/ (+ w z) 1048576)) (out-s " of ") (out-n (/ n 1048576)) (out-s " MiB\n")))
+                          (if (or (>= (+ w z) n) (< k2 (len b))) (+ w z) (recur (+ w z) 0)))))))))
+          (do (os-close fd) w)))))))
+(publish (defn model-get
+  :doc "Take the model at the URL url (a file .gguf; http:// or https://, redirects followed) into the memory of the machine and onto its disk; the services that used the one before go on with it. The name is the last part of the URL. 0 done, 1 no such URL or no reply, 2 not a file whose length is known, 3 no memory for it, 4 it did not come whole. (model-get \"http://192.168.1.5:8070/models/Qwen3-0.6B-Q8_0.gguf\")"
+  :rgn (a) :in ((url (& a str))) :out (why u64) :eff (div io fs heap (err oom))
+  :body
+  (try
+    (region r
+      (let b (new-arr r 1048576 (the u8 0)))
+      (let f (new-arr r 256 (the u8 0)))
+      (let t0 (os-clock))
+      (loop ((u (https-parse r url)) (hops (the u64 0)))
+        (let t (https-start r 0 120 "" (fetch-roots r) "GET" u "" ""))
+        (let a (try (https-head r t false) (catch (x https-fail) (do (tls-close t) (raise x)))))
+        (let st (deref (. a status)))
+        (let hd (deref (. a head)))
+        (let to (http-header hd (len hd) "location"))
+        (if (and (>= st 300) (< st 400) (!= to 0) (< hops 10))
+          (do
+            (tls-close t)
+            (let next (https-parse r (https-join r u (text-part r hd to (http-value-end hd to (len hd))))))
+            (when (and (deref (. u secure)) (not (deref (. next secure)))) (raise (https-fail 6 0)))
+            (recur next (+ hops 1)))
+          (do
+            (let n (if (= (deref (. a kind)) 0) (deref (. a left)) 0))
+            (let why
+              (if (or (!= st 200) (= n 0) (> n 1000000000000)) (do (out-s "no file there: status ") (out-n st) (os-put 10) (the u64 2))
+                (do
+                  ; the name: after the last / of url, before a ?
+                  (let z (loop ((i (the u64 0))) (if (or (>= i (len url)) (= (get url i) 63)) i (recur (+ i 1)))))
+                  (let s (loop ((i z)) (if (or (= i 0) (= (get url (- i 1)) 47)) i (recur (- i 1)))))
+                  (let f1 (loop ((i s) (o (put-s f 0 "(model-new \""))) (if (or (>= i z) (>= o 200)) o (recur (+ i 1) (put-b f o (cast u64 (get url i)))))))
+                  (let f2 (put-s f (put-n f (put-s f f1 "\" ") n) ")"))
+                  (if (not (ki-says f f2 "ok")) 3
+                    (do
+                      (let w (model-body t a b n))
+                      (if (!= w n) (do (out-s "it did not come whole\n") 4)
+                        (do
+                          (let ms (/ (- (os-clock) t0) 1000000))
+                          (out-n (/ w (+ 1 (* 1048 ms)))) (out-s " MiB a second\n")
+                          (if (ki-says f (put-s f 0 "(model-keep)") "the model is in memory and on the disk") (out-s "it is in memory and on the disk\n") ())
+                          0))))))
+            )
+            (tls-close t)
+            why))))
+    (catch (e https-fail) (match e ((https-fail why more) (do (out-s "no reply: ") (out-n (+ (* 1000 why) more)) (os-put 10) 1)))))))

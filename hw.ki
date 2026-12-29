@@ -1,0 +1,11 @@
+;; hw.ki: a driver written and changed while kios runs: the registers and the memory of a device from a program of the session. x86-64, and only in an image made
+;; with HW=1 (x86/pack.sh). These are the functions of x86/pc.ki that the kernel's own drivers stand on, under the same names (tools/lib.py takes them from there):
+;;   pr8 pr16 pr32 pr64, pw8 pw16 pw32 pw64 pwq at a real address; pci-find, pci-bar, pci-on, pci-wake, pci-cap; acpi-find; info and map-word; say, say-num.
+;;   (let ((r (pci-find 768 4318 0))) (do (pci-wake r) (pci-on r) (say-digits (pr32 (pci-bar r 0)) 8)))
+;; Memory a device can reach: 64 MiB at the real address (hw-ram), in one piece, zero at the start; what is there stays from one program to the next.
+;; A program can write to such a page only by pw8 to pw64: the kernel does not read or write there for it (os-read, os-write).
+
+(publish (defn hw-ram :doc "The real address of the 64 MiB for devices, at a multiple of 2 MiB; 0 if this kios is not made for drivers." :in () :out (a u64) :eff (fs) :body (let ((a (os-open (arr-of u8 47 100 101 118 47 104 119 0) 0 0))) (if (> a 9223372036854775807) 0 a))))
+(publish (defn hw-wc :doc "The program sees the n bytes at the real address a (on a page), the memory of a video card, write-combining from now on: writes are many times faster and go out in no order. To be called before anything there is touched. Can it?" :in ((a u64) (n u64)) :out (ok bool) :eff (fs)
+  :body (= (if (= n 0) (the u64 1) (os-open (arr-of u8 47 100 101 118 47 104 119 0) a n)) 0)))
+(publish (defn dev-time :doc "The time in units of 100 ns: what hw-time is to the kernel's drivers." :in () :out (t u64) :eff (io) :body (/ (os-clock) 100)))

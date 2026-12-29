@@ -1,0 +1,74 @@
+; igb.ki: a driver of the network cards Intel I210, I211, I350 and 82576 (1 Gbit/s), one queue each way, polled. The state is an
+; array nic of 9 numbers: 0 its registers, 1 the memory it shares with the card (nic-room bytes, from a page), 2 the next
+; descriptor to receive, 3 the next to send, 4 the MAC, 5 frames in, 6 frames out, 7 frames lost since the ring was full, 8 the kind of the card (nic.ki): 0 here.
+(import pc)
+
+(publish (defn nic-room :doc "Bytes of memory a card needs: 256 descriptors each way and their buffers of 2048." :in () :out (n u64) :eff () :total true :body 1114112))
+(publish (defn nic-wait :doc "Wait ms milliseconds." :in ((ms u64)) :out (u unit) :eff (io div) :body (let ((t (os-clock))) (loop () (if (< (- (os-clock) t) (* ms 1000000)) (recur) ())))))
+(publish (defn igb-find :doc "The registers in PCI of the first card this driver knows; 0 if there is none." :in () :out (r u64) :eff (dev div)
+  :body (loop ((k (the u64 0)))
+    (let ((r (pci-find 512 32902 k)))
+      (if (= r 0) 0
+        (let ((d (shr (pr32 r) 16)))
+          ; I210: 1533, 1536 to 1538, 157b, 157c; I211: 1539; I350: 1521 to 1524; 82576: 10c9
+          (if (or (= d 5427) (and (>= d 5430) (<= d 5433)) (= d 5499) (= d 5500) (and (>= d 5409) (<= d 5412)) (= d 4297)) r (recur (+ k 1)))))))))
+
+(publish (defn nic-mdic :doc "Do cmd with the PHY of the card (MDIC: data, register << 16, 1 << 26 to write, 2 << 26 to read) and give what came; 2^64 - 1 if it did not in time." :in ((b u64) (cmd u64)) :out (v u64) :eff (dev div)
+  :body (do (pw32 (+ b 32) (bit-or cmd 2097152))
+            (loop ((i (the u64 0))) (let ((v (pr32 (+ b 32)))) (if (!= (bit-and v 268435456) 0) (bit-and v 65535) (if (> i 1000000) 18446744073709551615 (recur (+ i 1))))))))) 
+
+(publish (defn igb-init :doc "Set the card r (igb-find) going with the memory at ram. Did it?" :rgn (g) :in ((nic (&! g (arr u64))) (r u64) (ram u64)) :out (ok bool) :eff (dev io div)
+  :body (let ((b (pci-bar r 0)))
+    (do
+      (pci-on r)
+      (pw32 (+ b 5388) 4294967295)                     ; IMC: no interrupts
+      (pw32 b (bit-or (pr32 b) 67108864))              ; CTRL.RST
+      (nic-wait 20)
+      (pw32 (+ b 5388) 4294967295)
+      (pw32 b (bit-or (pr32 b) 64))                    ; CTRL.SLU: the link up
+      (let ((z (nic-mdic b 67113472))) ())              ; the PHY: agree on the speed with the other side again (BMCR, 0x1200)
+      (loop ((i (the u64 0))) (if (>= i 128) () (do (pw32 (+ b (+ 20992 (* 4 i))) 0) (recur (+ i 1)))))      ; no multicast
+      (let ((lo (pr32 (+ b 21504))) (hi (bit-and (pr32 (+ b 21508)) 65535)) (rb (+ ram 65536)) (tb (+ ram 589824)))
+        (do
+          (set-at nic 0 b) (set-at nic 1 ram) (set-at nic 2 0) (set-at nic 3 0) (set-at nic 5 0) (set-at nic 6 0) (set-at nic 7 0)
+          (set-at nic 4 (loop ((i (the u64 0)) (m (the u64 0))) (if (>= i 6) m (recur (+ i 1) (bit-or (shl m 8) (bit-and (if (< i 4) (shr lo (* 8 i)) (shr hi (* 8 (- i 4)))) 255))))))
+          (loop ((i (the u64 0))) (if (>= i 256) ()
+            (do (pw64 (+ ram (* 16 i)) (+ rb (* 2048 i))) (pw64 (+ ram (+ 8 (* 16 i))) 0)
+                (pw64 (+ ram (+ 4096 (* 16 i))) (+ tb (* 2048 i))) (pw64 (+ ram (+ 4104 (* 16 i))) 4294967296) (recur (+ i 1)))))      ; sent (DD)
+          ; receiving: RDBA, RDLEN, SRRCTL (2 KiB, advanced descriptors, drop when full), RXDCTL, RCTL, RDT
+          (pw32 (+ b 49152) (bit-and ram 4294967295)) (pw32 (+ b 49156) (shr ram 32)) (pw32 (+ b 49160) 4096)
+          (pw32 (+ b 49164) 2181038082) (pw32 (+ b 49168) 0)
+          (pw32 (+ b 49192) (bit-or (pr32 (+ b 49192)) 33554432))
+          (let ((t (+ ram 4096))) (do (pw32 (+ b 57344) (bit-and t 4294967295)) (pw32 (+ b 57348) (shr t 32)) (pw32 (+ b 57352) 4096)))
+          (pw32 (+ b 57360) 0) (pw32 (+ b 57368) 0)
+          (pw32 (+ b 57384) (bit-or (pr32 (+ b 57384)) 33554432))
+          (nic-wait 1)
+          (pw32 (+ b 256) 67141634)                    ; RCTL: on, broadcast, 2 KiB, the checksum of the frame off
+          (pw32 (+ b 1024) (bit-or (pr32 (+ b 1024)) 10))      ; TCTL: on, short frames padded
+          (pw32 (+ b 49176) 255)
+          (and (!= (bit-and (pr32 (+ b 49192)) 33554432) 0) (!= (bit-and (pr32 (+ b 57384)) 33554432) 0))))))))
+
+(publish (defn igb-link :doc "The speed of the link in Mbit/s, 0 if there is none." :rgn (g) :in ((nic (& g (arr u64)))) :out (v u64) :eff (dev)
+  :body (let ((s (pr32 (+% (get nic 0) 8)))) (if (= (bit-and s 2) 0) 0 (let ((v (bit-and (shr s 6) 3))) (if (= v 0) 10 (if (= v 1) 100 1000)))))))
+
+(publish (defn igb-send :doc "Send the frame a[0..n) (at most 2048 bytes); it is lost if 256 wait already." :rgn (g a) :in ((nic (&! g (arr u64))) (a (& a (arr u8))) (n u64)) :out (u unit) :eff (dev div)
+  :body (let ((i (get nic 3)) (ram (get nic 1)) (b (get nic 0)))
+    (let ((d (+ ram (+ 4096 (* 16 i)))) (buf (+ ram (+ 589824 (* 2048 i)))))
+      (if (or (> n 2048) (> n (len a)) (= (bit-and (pr32 (+ d 12)) 1) 0)) (set-at nic 7 (+ (get nic 7) 1))
+        (do (loop ((j (the u64 0))) (if (>= j n) () (do (pw8 (+ buf j) (cast u64 (get a j))) (recur (+ j 1)))))
+            (pw64 d buf)
+            (pw32 (+ d 12) (shl n 14))
+            (pw32 (+ d 8) (bit-or n 724566016))      ; data, advanced, end of frame, its checksum put in, tell when sent
+            (set-at nic 3 (mod (+ i 1) 256)) (set-at nic 6 (+ (get nic 6) 1))
+            (pw32 (+ b 57368) (mod (+ i 1) 256))))))))
+
+(publish (defn igb-recv :doc "The next frame that came into a: its length, 0 if none did." :rgn (g a) :in ((nic (&! g (arr u64))) (a (&! a (arr u8)))) :out (n u64) :eff (dev div)
+  :body (let ((i (get nic 2)) (ram (get nic 1)) (b (get nic 0)))
+    (let ((d (+ ram (* 16 i))) (buf (+ ram (+ 65536 (* 2048 i)))))
+      (if (= (bit-and (pr32 (+ d 8)) 1) 0) 0
+        (let ((n (min2 (len a) (bit-and (pr32 (+ d 12)) 65535))))
+          (do (loop ((j (the u64 0))) (if (>= j n) () (do (set-at a j (cast% u8 (pr8 (+ buf j)))) (recur (+ j 1)))))
+              (pw64 d buf) (pw64 (+ d 8) 0)
+              (pw32 (+ b 49176) i)
+              (set-at nic 2 (mod (+ i 1) 256)) (set-at nic 5 (+ (get nic 5) 1))
+              n)))))))

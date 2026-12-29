@@ -1,0 +1,45 @@
+;; tcp.ki: connections and names as the library of Ki asks for them (its lib/net.ki and lib/dns.ki, whose names and meaning these are), made with the files
+;; of kios: /net/tcp, /etc/hosts, DNS over UDP. tls, https and what stands on them use these.
+;;   (let c (dns-dial "example.com" 80))       ; a connection: os-read, os-write, net-close
+;;   (net-limit c 30)                          ; no read of it and no write to it waits longer than 30 s: it gives 2^64 - 11 then
+
+(publish (extern os-time :in () :out (ns u64) :eff (io)))
+(publish (deftype net-fail :doc "step: 1 no socket, 2 the address cannot be bound or listened at, 3 no connection was taken, 4 nobody answers at the address" :body (struct (step u64))))
+(publish (deftype dns-none :doc "why = 1: no server answered; 2: there is no such name, or it has no IPv4 address; 3: it cannot be a name" :body (struct (why u64))))
+
+(publish (defn net-ip :doc "The IPv4 address that s is, written a.b.c.d, as a number, a its highest byte; 2^32 if it is none." :rgn (a) :in ((s (& a str))) :out (ip u64) :eff (div) :body (ipv4-of s (len s))))
+(publish (defn net-limit
+  :doc "From now on no single read from the connection c, and no write to it, waits longer than s seconds; 0: as long as it takes. When the time is over os-read and os-write give 2^64 - 11."
+  :in ((c u64) (s u64)) :out (u unit) :eff (fs)
+  :body (let r (os-open (arr-of u8 47 110 101 116 47 119 105 116 104 105 110 0) c s)) ()))        ; /net/within
+(publish (defn net-close :doc "Close a connection." :in ((fd u64)) :out (u unit) :eff (fs) :body (os-close fd)))
+(publish (defn net-dial-in
+  :doc "A connection to port of the address ip, there within s seconds (0: as long as it takes); the limit then stands for the connection as net-limit sets it."
+  :in ((ip u64) (port u64) (s u64)) :out (c u64) :eff (fs div heap (err oom) (err net-fail))
+  :body
+  (let c (dial-ip ip port))
+  (when (> c 4294967295) (raise (net-fail 1)))
+  (net-limit c s)
+  ; a write of nothing waits until the connection is there
+  (when (!= (region h (os-write c (new-arr h 1 (the u8 0)) 0 0)) 0) (os-close c) (raise (net-fail 4)))
+  c))
+(publish (defn dns-left :doc "Whole seconds until the time until of os-clock, rounded up; 0 if it is over." :in ((until u64)) :out (s u64) :eff (io)
+  :body (let now (os-clock)) (if (>= now until) 0 (+ (/ (- until now) 1000000000) 1))))
+(publish (defn dns-ip :doc "The IPv4 address of the name: an address already, one of /etc/hosts, or asked of the server of names. Raises dns-none." :rgn (n) :in ((name (& n str))) :out (ip u64) :eff (fs div heap (err oom) (err dns-none))
+  :body
+  (let ip (net-ip name))
+  (if (< ip 4294967296) ip
+    (do (let h (hosts-find name (len name)))
+        (if (!= h 0) h (do (let d (resolve-b name (len name))) (when (= d 0) (raise (dns-none 2))) d))))))
+(publish (defn dns-dial-by
+  :doc "dns-dial that has until the time until of os-clock (0: 20 seconds); the connection it gives has no limit."
+  :rgn (n) :in ((name (& n str)) (port u64) (until u64)) :out (c u64) :eff (fs io div heap (err oom) (err dns-none) (err net-fail))
+  :body
+  (let ip (dns-ip name))
+  (let s (if (= until 0) 20 (dns-left until)))
+  (when (= s 0) (raise (net-fail 4)))
+  (let c (net-dial-in ip port s))
+  (net-limit c 0)
+  c))
+(publish (defn dns-dial :doc "A connection to the port of the machine of that name, within 20 seconds. Raises dns-none, or net-fail if it does not answer." :rgn (n) :in ((name (& n str)) (port u64)) :out (c u64) :eff (fs io div heap (err oom) (err dns-none) (err net-fail))
+  :body (dns-dial-by name port 0)))

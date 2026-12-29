@@ -1,0 +1,106 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>kios</title>
+<style>
+:root{--bg:#f6f5f1;--fg:#1d1f21;--dim:#6c7075;--line:#dedbd2;--card:#fff;--me:#dfe9df;--acc:#2f6f4f;--bad:#a33;--side:#efede6}
+@media(prefers-color-scheme:dark){:root{--bg:#16181a;--fg:#e6e4df;--dim:#9a9ea4;--line:#2d3135;--card:#1e2124;--me:#24382d;--acc:#7fc29b;--bad:#e08a8a;--side:#121415}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;display:grid;grid-template-columns:13.5em minmax(0,1fr);min-height:100vh}
+nav{background:var(--side);border-right:1px solid var(--line);padding:1em .6em;position:sticky;top:0;height:100vh;overflow-y:auto}
+nav b,nav h3{display:block;padding:0 .7em}nav b{font-size:1.1em;margin-bottom:.7em}nav h3{font-size:.72em;letter-spacing:.05em;color:var(--dim);margin:1.3em 0 .3em;font-weight:600}
+nav button{display:block;width:100%;text-align:left;border:0;background:none;color:var(--fg);font:inherit;padding:.3em .7em;border-radius:.45em;cursor:pointer}
+nav button:hover{background:var(--line)}nav button[aria-current=true]{background:var(--acc);color:var(--bg)}
+main{max-width:58em;width:100%;padding:1.2em 1.6em}h1{font-size:1.3em;margin:0 0 .7em}h2{font-size:1.05em;margin:1.5em 0 .4em}
+body.out{display:block}body.out nav{display:none}body.out main{margin:10vh auto;max-width:26em}
+.m{white-space:pre-wrap;overflow-wrap:anywhere;padding:.55em .85em;border-radius:.7em;margin:.5em 0;background:var(--card);border:1px solid var(--line);max-width:88%}
+.m.me{background:var(--me);margin-left:auto;width:fit-content}.m small,.dim{color:var(--dim);font-size:.85em}
+form{display:flex;gap:.5em;padding:.7em 0;flex-wrap:wrap}form.end{position:sticky;bottom:0;background:var(--bg)}
+input,select,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:.5em;padding:.5em .7em;min-width:0}
+form input,form textarea{flex:1}.b{font:inherit;border:1px solid var(--acc);background:var(--acc);color:var(--bg);border-radius:.5em;padding:.45em .9em;cursor:pointer}
+.b.l{background:none;color:var(--acc)}
+.r{display:flex;gap:.7em;align-items:baseline;padding:.5em 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.r>div{flex:1;min-width:0}
+.late{color:var(--bad)}.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(11em,1fr));gap:.7em}.tile{background:var(--card);border:1px solid var(--line);border-radius:.7em;padding:.7em .9em}.tile strong{display:block;font-size:1.35em;font-weight:600}
+pre{background:var(--card);border:1px solid var(--line);border-radius:.6em;padding:.8em;overflow:auto;font-size:.85em;white-space:pre-wrap;overflow-wrap:anywhere}
+.t{overflow-x:auto}table{border-collapse:collapse;width:100%}th{font-weight:500;color:var(--dim);font-size:.85em}th,td{text-align:left;padding:.45em .8em .45em 0;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+dl{margin:.3em 0;display:grid;grid-template-columns:max-content 1fr;gap:.1em 1em}dt{color:var(--dim)}dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+a{color:var(--acc);cursor:pointer;text-decoration:none}a:hover{text-decoration:underline}:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+@media(max-width:46em){body{display:block}nav{display:flex;height:auto;overflow-x:auto;padding:.4em .6em;border:0;border-bottom:1px solid var(--line);z-index:1}nav h3,nav b{display:none}nav button{width:auto;white-space:nowrap}main{padding:1em}}
+</style></head><body class=out><nav id=nav></nav><main id=main></main>
+<script>
+// The panel of kios. Its sections are in P; a program on top of kios brings more in its pages/*.js (docs/panel.md): kios.page({name, title, group, order, show(me, ...args)})
+const $=(t,p={},...c)=>{const e=document.createElement(t);for(const k in p)k in e?e[k]=p[k]:e.setAttribute(k,p[k]);e.append(...c.flat().filter(x=>x!=null&&x!==false));return e};
+const main=document.getElementById('main'),nav=document.getElementById('nav'),P={},W={},GROUPS=['','Journals','System'];
+let space='home',view='',turn=0,known=0;
+const T=s=>W[s]||s;
+async function post(path,q){const r=await fetch(path,{method:'POST',body:JSON.stringify(q)});if(r.status==401){login();throw Error('login')}return r}
+async function ask(q){const l=(await(await post('/world',q)).text()).split('\n').filter(x=>x).map(x=>JSON.parse(x));if(l[0]&&l[0].error)throw Error(l[0].error);return l}
+const rows=async q=>(await ask(q)).filter(x=>x.entry);
+async function sys(q){const r=await post('/sys',q),t=await r.text();if(!r.ok)throw Error(JSON.parse(t).error);return t}
+const add=(journal,fields,more)=>ask({do:'add',journal,fields,...more}),change=(entry,fields)=>ask({do:'change',entry,fields});
+const fail=e=>{if(e.message!='login')main.append($('p',{className:'late'},e.message))};
+const none=(s='Nothing here yet.')=>$('p',{className:'dim'},T(s));
+const kios={page(p){P[p.name]={group:'',order:50,...p}},words(w){Object.assign(W,w)},group(g){if(!GROUPS.includes(g))GROUPS.splice(-2,0,g)}};
+function login(){document.body.className='out';turn++;const i=$('input',{type:'password',placeholder:T('Token'),autofocus:true,autocomplete:'current-password'}),p=$('p',{className:'dim'},'The token is made at the console of the machine: (adapter "owner" "*" "*")');
+ main.replaceChildren($('h1',{},'kios'),$('form',{onsubmit:async e=>{e.preventDefault();const r=await fetch('/login',{method:'POST',body:i.value.trim()});if(r.ok)start();else p.textContent=T('No one has this token.')}},i,$('button',{className:'b'},T('Enter'))),p);i.focus()}
+function menu(){const v=(P[view]||{}).of||view,l=Object.values(P).filter(p=>!p.of).sort((a,b)=>a.order-b.order);
+ nav.replaceChildren($('b',{},'kios'),...GROUPS.flatMap(g=>{const x=l.filter(p=>p.group==g);return x.length?[g?$('h3',{},T(g)):null,...x.map(p=>$('button',{onclick:()=>go(p.name),'aria-current':String(p.name==v)},T(p.title)))]:[]}).filter(x=>x))}
+function go(v,...a){view=v;const h='#'+[v,...a].map(encodeURIComponent).join('/');if(location.hash!=h)history.pushState(null,'',h);draw(...a)}
+function draw(...a){turn++;menu();main.replaceChildren($('h1',{},P[view].of?a[0]||'':T(P[view].title)));Promise.resolve(P[view].show(turn,...a)).catch(fail)}
+function here(){const[v,...a]=location.hash.slice(1).split('/').map(decodeURIComponent);view=P[v]?v:'talk';draw(...(P[v]?a:[]))}
+const link=(n,s)=>$('a',{onclick:()=>go('entry',n)},s||n);
+const val=v=>typeof v=='string'&&/^[a-z][a-z0-9_-]*:\d+$/.test(v)?link(v):String(v);
+function card(o){const d=$('dl');for(const k in o)if(!['entry','at'].includes(k))d.append($('dt',{},k),$('dd',{},val(o[k])));return $('div',{className:'r'},$('div',{},link(o.entry),' ',$('span',{className:'dim'},o.at),d))}
+const table=(l,f)=>$('div',{className:'t'},$('table',{},$('tr',{},f.map(k=>$('th',{},T(k)))),l.map(o=>$('tr',{},f.map((k,i)=>$('td',{},i==0&&o.entry?link(o.entry,String(o[k]??o.entry)):o[k]==null?'':val(o[k])))))));
+const tile=(s,v,go1)=>$('div',{className:'tile'},$('strong',{},v),go1?$('a',{onclick:()=>go(go1)},T(s)):$('span',{className:'dim'},T(s)));
+kios.page({name:'talk',title:'Talk',order:1,async show(me){const box=$('div'),st=$('p',{className:'dim'}),sel=$('select',{'aria-label':T('Space'),onchange:()=>{space=sel.value;go('talk')}}),i=$('input',{placeholder:T('Say something'),autocomplete:'off'});
+ let sp=[];try{sp=await rows({do:'find',journal:'spaces',limit:50})}catch(e){if(e.message=='login')return;main.append($('p',{},'There are no journals yet. At the console: (world-new)'));return}
+ for(const s of sp.reverse())sel.append($('option',{value:s.name,selected:s.name==space},s.name));
+ main.append(box,st,$('form',{className:'end',onsubmit:async e=>{e.preventDefault();const t=i.value.trim();if(!t)return;i.value='';try{await add('inbox',{from:'owner',text:t,space})}catch(x){i.value=t;fail(x)}}},sp.length>1?sel:null,i,$('button',{className:'b'},T('Send'))));i.focus();
+ for(;;){const l=await rows({do:'talk',space,limit:60});if(me!=turn)return;
+  box.replaceChildren(...l.map(o=>$('div',{className:'m'+(o.from&&!o.outside?' me':'')},o.text,$('br'),$('small',{},o.outside&&o.from?o.by+' · ':'',o.at.slice(5),o.re&&!o.re.startsWith('inbox:')?[' · ',link(o.re)]:null,(o.wrote||'').split(' ').filter(x=>x).flatMap(x=>[' · ',link(x)])))));
+  const last=l[l.length-1];st.textContent=last&&last.from&&!l.some(o=>o.re==last.entry)?T('thinking…'):'';scrollTo(0,1e9);
+  try{known=(await ask({do:'wait',records:known,seconds:25}))[0].records}catch(e){if(e.message=='login')return;st.textContent=T('no connection');await new Promise(r=>setTimeout(r,3000))}if(me!=turn)return}}});
+kios.page({name:'drafts',title:'Drafts',order:9,async show(me){const l=await rows({do:'find',journal:'drafts',where:{status:'open'},limit:100});if(me!=turn)return;if(!l.length)main.append(none('Nothing waits for you.'));
+ for(const o of l){const a=$('textarea',{value:o.text||'',rows:5,style:'width:100%'});
+  const end=async s=>{try{if(s=='sent')await add('outbox',{to:o.channel||'other',text:(o.to?'To: '+o.to+'\n':'')+a.value,re:o.entry},{key:'draft/'+o.entry,cause:o.entry});await change(o.entry,{status:s});go('drafts')}catch(e){fail(e)}};
+  main.append($('div',{className:'r'},$('div',{},$('b',{},o.to||''),' ',$('span',{className:'dim'},o.channel||''),a,$('button',{className:'b',onclick:()=>end('sent')},T('Send')),' ',$('button',{className:'b l',onclick:()=>end('cancelled')},T('Drop')))))}}});
+kios.page({name:'journals',title:'All journals',group:'Journals',order:80,async show(me){const l=(await ask({do:'journals'})).filter(x=>x.journal);if(me!=turn)return;for(const j of l)main.append($('div',{className:'r'},$('div',{},$('a',{onclick:()=>go('journal',j.journal)},j.journal),' ',$('span',{className:'dim'},j.about||'')),$('span',{className:'dim'},String(j.entries))))}});
+kios.page({name:'journal',of:'journals',async show(me,n){const l=await rows({do:'find',journal:n,limit:100});if(me!=turn)return;main.append(...l.map(card));if(!l.length)main.append(none())}});
+kios.page({name:'entry',of:'journals',async show(me,n){const l=await rows({do:'entry',entry:n}),h=await rows({do:'history',entry:n});if(me!=turn)return;main.append(card(l[0]));if(l.length>1)main.append($('h2',{},T('What refers to it')),...l.slice(1).map(card));if(h.length>1)main.append($('h2',{},T('As it was written, and its changes')),...h.map(card))}});
+kios.page({name:'search',title:'Search',group:'Journals',order:81,async show(me,t){const i=$('input',{placeholder:T('Words'),value:t||''});main.append($('form',{onsubmit:e=>{e.preventDefault();if(i.value.trim())go('search',i.value.trim())}},i,$('button',{className:'b'},T('Search'))));i.focus();if(t){const l=await rows({do:'search',text:t,limit:30});if(me!=turn)return;main.append(...(l.length?l.map(card):[none('Nothing found.')]))}}});
+const services=t=>t.split('\n').map(x=>x.match(/^([^\s:]+): (.*?)  (\(service .*)$/)).filter(x=>x).map(x=>({name:x[1],state:x[2],form:x[3]}));
+kios.page({name:'overview',title:'Overview',group:'System',order:90,async show(me){const s=services(await sys({do:'services'})),j=(await ask({do:'journals'})).filter(x=>x.journal),h=await rows({do:'find',journal:'handled',limit:12}),t=await rows({do:'find',journal:'settings',where:{name:'thinker'},limit:1});if(me!=turn)return;
+ main.append($('div',{className:'tiles'},tile('services running',s.filter(x=>x.state=='running').length+' / '+s.length,'services'),tile('journals',j.length,'journals'),tile('entries',j.reduce((a,x)=>a+x.entries,0)),tile('model',t.length?t[0].value.split(' ')[0]:'local','models')),
+  $('h2',{},T('What the resident did last')),h.length?table(h,['at','journal','how','note']):none())}});
+kios.page({name:'services',title:'Services',group:'System',order:91,async show(me,n){if(n){const t=await sys({do:'log',name:n});if(me!=turn)return;main.append($('p',{},$('a',{onclick:()=>go('services')},T('All services'))),$('h2',{},n),$('pre',{},t));return}
+ const s=services(await sys({do:'services'}));if(me!=turn)return;main.append(...s.map(x=>$('div',{className:'r'},$('div',{},$('a',{onclick:()=>go('services',x.name)},x.name),' ',$('span',{className:/^(running|waits for its time)/.test(x.state)?'dim':'late'},x.state),$('div',{className:'dim'},x.form)))),
+  $('p',{},$('button',{className:'b l',onclick:async e=>{e.target.disabled=true;try{await sys({do:'again'})}catch(x){}setTimeout(()=>go('services'),4000)}},T('Start all of them anew'))))}});
+kios.page({name:'resident',title:'Resident',group:'System',order:92,async show(me){const q=(journal,where)=>rows({do:'find',journal,where,limit:100}),[k,t,g,n,p]=await Promise.all([q('skills',{status:'good'}),q('tasks',{status:'open'}),q('triggers',{off:null}),q('notes'),q('settings')]);if(me!=turn)return;
+ const now=new Map;for(const o of p)if(!now.has(o.name))now.set(o.name,o);const set=n=>{const a=$('textarea',{rows:8,style:'width:100%',value:(now.get(n)||{}).value||''});return $('div',{},a,$('button',{className:'b l',onclick:async e=>{try{await add('settings',{name:n,value:a.value});e.target.textContent=T('Kept')}catch(x){fail(x)}}},T('Keep')))};
+ main.append($('h2',{},T('Who it is')),set('persona'),$('h2',{},T('What it is shown before each work')),set('look'),$('h2',{},T('Tasks')),t.length?table(t,['text','due','every']):none(),$('h2',{},T('Triggers')),g.length?table(g,['journal','has','text']):none(),$('h2',{},T('Skills')),k.length?table(k,['name','about']):none(),$('h2',{},T('Notes')),n.length?table(n,['text','space','at']):none())}});
+kios.page({name:'models',title:'Models',group:'System',order:93,async show(me){const t=await rows({do:'find',journal:'settings',where:{name:'thinker'},limit:1});if(me!=turn)return;const i=$('input',{value:t.length?t[0].value:'local','aria-label':T('Model')});
+ main.append($('p',{},T('What the resident thinks with: local, for the model of this machine, or NAME URL, for one that speaks the Messages API at that URL. Its key is kept under Keys, for the host of the URL.')),$('form',{onsubmit:async e=>{e.preventDefault();try{await add('settings',{name:'thinker',value:i.value.trim()});main.append(none('Kept'))}catch(x){fail(x)}}},i,$('button',{className:'b'},T('Keep'))))}});
+kios.page({name:'keys',title:'Keys',group:'System',order:94,async show(me){const f=await sys({do:'files'});if(me!=turn)return;const l=[...new Set(f.match(/\/key\/[^\s]+/g)||[])],h=$('input',{placeholder:'api.example.com'}),k=$('input',{type:'password',placeholder:T('Key'),autocomplete:'off'});
+ main.append($('p',{},T('A key goes only to the host it is for, or to the service it is for (SERVICE/NAME). It cannot be read here any more.')),...l.map(x=>$('div',{className:'r'},x.slice(5))),$('form',{onsubmit:async e=>{e.preventDefault();const r=await post('/key',{host:h.value.trim(),key:k.value.trim()});if(r.ok)go('keys');else fail(Error((await r.json()).error))}},h,k,$('button',{className:'b'},T('Keep'))))}});
+kios.page({name:'adapters',title:'Who may come in',group:'System',order:95,async show(me){const l=await rows({do:'find',journal:'adapters',where:{off:null},limit:100});if(me!=turn)return;main.append(l.length?table(l,['name','write','read','at']):none())}});
+kios.page({name:'network',title:'Network',group:'System',order:96,async show(me){const t=await sys({do:'machine'});if(me!=turn)return;main.append($('pre',{},t))}});
+kios.page({name:'telegram',title:'Telegram',group:'System',order:97,async show(me){
+ const [s]=await rows({do:'find',journal:'settings',where:{name:'telegram-state'},limit:1}),[w]=await rows({do:'find',journal:'settings',where:{name:'telegram-read'},limit:1}),v=await sys({do:'services'});if(me!=turn)return;
+ const st=/^telegram:/m.test(v)?(s?s.value:'app'):'',k=st.split(':')[0],why=st.slice(k.length+2);
+ const form=(name,...f)=>$('form',{onsubmit:async e=>{e.preventDefault();try{const r=await post('/key',{host:'telegram/'+name,key:f.map(i=>i.value.trim()).join(' ')});if(!r.ok)throw Error((await r.json()).error);main.replaceChildren($('h1',{},'Telegram'),none('A moment…'));
+  for(let i=0;i<40&&me==turn;i++){await new Promise(r=>setTimeout(r,1000));const [n]=await rows({do:'find',journal:'settings',where:{name:'telegram-state'},limit:1});if(n&&(!s||n.entry!=s.entry||n.at!=s.at||n.value!=s.value))break}if(me==turn)go('telegram')}catch(x){fail(x)}}},...f,$('button',{className:'b'},T('Send')));
+ const inp=(p,o)=>$('input',{placeholder:T(p),'aria-label':T(p),autocomplete:'off',required:true,...o});
+ if(why)main.append($('p',{className:'late'},why));
+ if(!st)main.append($('p',{},T('The conversations of the owner in Telegram, read into the journals chats and messages. Nothing is written there. To begin, at the console:')),$('pre',{},'(service telegram (telegram-serve))'));
+ else if(k=='app')main.append($('p',{},T('Telegram wants to know which program asks. Make an application at my.telegram.org (API development tools) and give its api_id and api_hash.')),form('app',inp('api_id',{inputMode:'numeric'}),inp('api_hash',{type:'password'})));
+ else if(k=='login')main.append($('p',{},T('The telephone number of the account. Telegram then sends a code.')),form('login',inp('+1 555 0100',{type:'tel'})));
+ else if(k=='code')main.append($('p',{},T('The code that Telegram sent to the account.')),form('login',inp('Code',{inputMode:'numeric',autocomplete:'one-time-code'})));
+ else if(k=='password')main.append($('p',{},T('The password of the second step of this account. It is used once and not kept.')),form('login',inp('Password',{type:'password'})));
+ else main.append($('p',{},T('It is read, new messages within a minute.')));
+ const r=$('input',{value:w?w.value:'people','aria-label':T('Which conversations')});
+ if(st)main.append($('h2',{},T('Which conversations')),$('p',{className:'dim'},T('people, groups, channels, all, numbers of chats, !NUMBER to leave one out; new: only what comes from now on')),$('form',{onsubmit:async e=>{e.preventDefault();try{await add('settings',{name:'telegram-read',value:r.value.trim()});main.append(none('Kept'))}catch(x){fail(x)}}},r,$('button',{className:'b'},T('Keep'))))}});
+// the sections the resident wrote (journal pages): nothing of theirs is run, only the requests that read
+async function declared(){try{const seen=new Set;for(const p of await rows({do:'find',journal:'pages',limit:200})){if(seen.has(p.name)||P[p.name]&&!P[p.name].declared)continue;seen.add(p.name);if(p.off){delete P[p.name];continue}
+ kios.page({name:p.name,title:p.title||p.name,order:40,declared:true,async show(me){for(const x of(p.show||'').split('\n').filter(x=>x.includes('{'))){const b=x.indexOf('{'),q=JSON.parse(x.slice(b)),f=(p.fields||'').split(/[\s,]+/).filter(x=>x);if(!['find','agenda','total','search'].includes(q.do))throw Error(p.entry+': only find, agenda, total and search');
+  const l=(await ask(q)).filter(o=>!('found'in o));if(me!=turn)return;main.append($('h2',{},x.slice(0,b).trim()),!l.length?none():f.length||q.do=='total'?table(l,f.length?f:Object.keys(l[0])):$('div',{},l.map(o=>o.entry?card(o):$('pre',{},JSON.stringify(o)))))}}})}}catch(e){}}
+async function start(){try{known=(await ask({do:'wait',records:0,seconds:0}))[0].records}catch(e){if(e.message=='login')return}
+ await new Promise(r=>{const s=$('script',{src:'/app.js',onload:r,onerror:r});document.head.append(s)});await declared();document.body.className='';here()}
+addEventListener('popstate',()=>here());start();
+</script></body></html>

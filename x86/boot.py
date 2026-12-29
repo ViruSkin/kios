@@ -1,0 +1,209 @@
+"""The start of kios (boot.s of Ki, examples/x86) with what a system needs that another may take the place of while the machine runs:
+  python3 x86/boot.py KILANG/examples/x86 OUT      OUT: a folder that gets build.sh, font.s and boot.s, changed as told here
+- The image is kept as it was before it ran (pristine): a system that has run cannot be started again from its own bytes.
+- A system started in the place of another (restart in over.ki) is on trial for 190 s, until (keep) says that it is good. If it faults or ends
+  before, or the time is over, the one before it is started again from memory. When the kernel hangs, another processor sees that the
+  time is over and stops it with an NMI.
+- hw-call 10: rsi 0 when the trial ends (0: there is none), 2 it is good, 1 back to the one before.
+Words of info from 40 on: 40 where the image is as it was, 41 its bytes, 42 where it runs, 43 to 45 the same of the system before,
+46: 1 on trial, 2 the one started in the place of this one failed. (20 to 39 are the kernel's: kword.)
+Each place that is changed has to be there exactly once: a new boot.s of Ki that is not as this file knows it ends the build."""
+import os, shutil, sys
+src, out = sys.argv[1:3]
+os.makedirs(out, exist_ok=True)
+for f in ("build.sh", "font.s"): shutil.copy(os.path.join(src, f), out)
+t = open(os.path.join(src, "boot.s")).read()
+def put(old, new, times=1):
+    global t
+    if t.count(old) != times: sys.exit("x86/boot.py: boot.s has changed: %d times %r" % (t.count(old), old))
+    t = t.replace(old, new)
+
+# ---- the image as it was, before a byte of it is written (not one with a model: more than 64 MiB)
+put("""        mov r12, [rbx+96]       # boot services
+""", """        mov r12, [rbx+96]       # boot services
+        mov ecx, offset image_size
+        cmp rcx, 0x4000000
+        ja 1f
+        xor ecx, ecx
+        mov edx, 2
+        mov r8d, offset image_size
+        shr r8d, 12
+        lea r9, [rsp+0x60]
+        call [r12+40]           # AllocatePages
+        test rax, rax
+        jnz 1f
+        mov rdi, [rsp+0x60]
+        lea rsi, first[rip]
+        mov ecx, offset image_size
+        cld
+        rep movsb
+        mov rax, [rsp+0x60]
+        mov i_pris[rip], rax
+        mov qword ptr i_prisn[rip], offset image_size
+1:
+""")
+put("""i_low:  .quad 0                 # 144: 3 pages below 1 MiB for the start of the other processors
+        .quad 0
+""", """i_low:  .quad 0                 # 144: 3 pages below 1 MiB for the start of the other processors
+        .quad 0
+        .fill 20, 8, 0          # the kernel's
+i_pris: .quad 0
+i_prisn: .quad 0
+i_at:   .quad 0
+i_old:  .quad 0, 0, 0
+i_state: .quad 0
+        .quad 0
+""")
+put("        mov ecx, 20\n        rep movsq\n", "        mov ecx, 48\n        rep movsq\n", 2)
+put("""        pop qword ptr i_packn[rip]
+""", """        pop qword ptr i_packn[rip]
+        lea rdi, info[rip+160]
+        xor eax, eax
+        mov ecx, 20
+        rep stosq
+        cmp qword ptr i_state[rip], 1
+        jne 1f
+        dec rax
+        mov trial[rip], rax     # from now on; for how long is said when there is a clock
+1:
+""")
+put("""        lea rax, pack[rip]
+        shl rax, 25
+""", """        lea rax, first[rip]
+        shl rax, 25
+        shr rax, 25
+        mov i_at[rip], rax
+        cmp qword ptr trial[rip], 0
+        je 1f
+        call now
+        add rax, 1900000000
+        mov trial[rip], rax
+1:
+        lea rax, pack[rip]
+        shl rax, 25
+""")
+put("""dver:   .quad 0
+""", """dver:   .quad 0
+trial:  .quad 0                 # when the trial ends (now), 0: none
+nmis:   .long 0, 0
+""")
+
+# ---- a fault, or the end of the program
+put("""        call puts
+        jmp reset
+
+# ---- the serial ports""", """        call puts
+        jmp died
+
+# ---- the serial ports""")
+put("""reset:  mov ecx, 0x4000 """, """died:   cmp qword ptr trial[rip], 0
+        je reset
+back_old:                       # the system before this one, from memory
+        cli
+        cld
+        mov qword ptr trial[rip], 0
+        lea rdi, msg_back[rip]
+        call puts
+        # no device writes to memory any more (but bridges and the screen)
+        mov ebx, 0x80000000
+1:      mov eax, ebx
+        call pci_at
+        in eax, dx
+        cmp ax, 0xffff
+        je 2f
+        lea eax, [rbx+8]
+        call pci_at
+        in eax, dx
+        shr eax, 24
+        cmp eax, 3
+        je 2f
+        cmp eax, 6
+        je 2f
+        lea eax, [rbx+4]
+        call pci_at
+        in ax, dx
+        and eax, 0xfffb
+        out dx, ax
+2:      add ebx, 0x100
+        cmp ebx, 0x81000000
+        jb 1b
+        lea rax, pmlx[rip]
+        shl rax, 25
+        shr rax, 25
+        mov cr3, rax
+        movabs r8, PHYS
+        mov ebx, INFO
+        mov r11, [rbx+43*8]
+        mov r10, [rbx+44*8]
+        mov r9, [rbx+45*8]
+        mov [rbx+40*8], r11
+        mov [rbx+41*8], r10
+        xor eax, eax
+        mov [rbx+43*8], rax
+        mov [rbx+44*8], rax
+        mov [rbx+45*8], rax
+        mov qword ptr [rbx+46*8], 2
+        lea rsi, [r11+r8]
+        lea rdi, [r9+r8]
+        mov rcx, r10
+        rep movsb
+        mov rsi, r9
+        mov rdx, r10
+        mov ecx, [r8+r9+0x40]
+        add rcx, r9
+        add rcx, r8
+        jmp rcx
+pci_at: mov edx, 0xcf8
+        out dx, eax
+        mov edx, 0xcfc
+        ret
+reset:  mov ecx, 0x4000 """)
+put("""msg_nl:    .asciz "\\n"
+""", """msg_nl:    .asciz "\\n"
+msg_back:  .asciz "\\nkios: this system failed: back to the one before it\\n"
+""")
+
+# ---- a processor with nothing to do looks at the time while there is a trial; the first that sees it over stops the kernel
+put("""        cmp rax, rcx
+        jb 1b
+2:      cli
+        mov qword ptr [rbx+SLEEPS], 1
+""", """        cmp rax, rcx
+        jb 1b
+        mov rdx, trial[rip]
+        test rdx, rdx
+        jz 2f
+        cmp rax, rdx
+        jb idle
+        mov eax, 1
+        xchg nmis[rip], eax
+        test eax, eax
+        jnz idle
+        mov edx, pcs[rip+0x2000+APIC]
+        mov eax, 0x400          # NMI
+        mov ecx, 0x830
+        mfence
+        wrmsr
+        jmp idle
+2:      cli
+        mov qword ptr [rbx+SLEEPS], 1
+""")
+put("""        jz 19f
+        mov rax, -38
+        jmp 9f
+""", """        jz 19f
+        dec ecx
+        jz 20f
+        mov rax, -38
+        jmp 9f
+20:     mov rax, trial[rip]
+        test rax, rax
+        jz 9f
+        cmp rsi, 1
+        je back_old
+        cmp rsi, 2
+        jne 9f
+        mov qword ptr trial[rip], 0
+        jmp 9f
+""")
+open(os.path.join(out, "boot.s"), "w").write(t)

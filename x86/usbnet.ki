@@ -1,0 +1,160 @@
+; usbnet.ki: a network card on USB, behind the controller of usb.ki: a telephone that shares its network (RNDIS or NCM), an adapter that speaks a
+; standard protocol (ECM or NCM). Unlike a disk it is not waited for: 32 buffers of 16 KiB lie ready for what comes, and the events of the controller
+; are looked at when there is time.
+; Its words are in the page 14 of the memory of usb.ki (nw), which usb-on leaves alone: 0 the protocol (1 ECM, 2 NCM, 3 RNDIS), 1 the MAC, 2 the buffer
+; that is being read (0: none), 3 the bytes in it, 4 where in it the next frame is, 5 the next table of frames (NCM), 6 how many frames are on their way
+; out, 7 the next buffer for one, 8 the number of the next (NCM), 9 where the buffers are, 10 the bytes of the last frame, 11 1 if it is to be set up
+; anew, 12 and 13 the interface of the data and its setting, 14 that of the control, 16 the name that has the MAC, 17 when to look at the ports again,
+; 18 which controller, 19 its ports, 20 since when.
+(import pc usb)
+
+(publish (defn nw :in ((u u64) (i u64)) :out (v u64) :eff (dev) :total true :body (uw u (+% 7168 i))))
+(publish (defn nw! :in ((u u64) (i u64) (v u64)) :out (r unit) :eff (dev) :total true :body (uw! u (+% 7168 i) v)))
+(publish (defn usb-q :doc "The 8 bytes of a request: its type, its number, a value, an index, how many bytes go with it." :in ((t u64) (r u64) (v u64) (i u64) (n u64)) :out (q u64) :eff (div) :body (bit-or (bit-or t (shl r 8)) (bit-or (shl v 16) (bit-or (shl i 32) (shl n 48))))))
+(publish (defn usb-tell :doc "A request with the n bytes of page 13 for the device. Was it taken?" :in ((u u64) (q u64) (n u64)) :out (ok bool) :eff (dev div)
+  :body (let ((s (ring-put u 1 q 8 133184)))
+    (let ((d (ring-put u 1 (+% u 53248) n 3072)))
+      (let ((e (ring-put u 1 0 0 69664)))
+        (do (pw32 (+% (uw u 1) (*% 4 (uw u 13))) 1)
+            (let ((c (usb-wait u d e 3000))) (if (= c 1) true (do (usb-again u 1 1) false)))))))))
+
+(publish (defn net-kind :doc "The protocol of an interface of this class, subclass and protocol; 0 if it is none we speak." :in ((c u64) (s u64) (p u64)) :out (k u64) :eff () :total true
+  :body (if (and (= c 2) (= s 6)) 1 (if (and (= c 2) (= s 13)) 2
+    (if (or (and (= c 224) (and (= s 1) (= p 3))) (or (and (= c 2) (and (= s 2) (= p 255))) (and (= c 239) (and (= s 4) (= p 1))))) 3 0)))))
+(publish (defn net-shape :doc "The n bytes of page 13 tell how the device is built: the protocol of the first network card in it, 0 if there is none. Its pipes go into the words 15, 16, 20, 21, 23, 24 of usb.ki." :in ((u u64) (n u64)) :out (k u64) :eff (dev div)
+  :body (let ((d (+% u 53248)))
+    (do (uw! u 15 0) (uw! u 16 0) (nw! u 0 0) (nw! u 16 0)
+      (loop ((i (the u64 0)) (w (the u64 0)))                                                        ; w: 1 in the interface of the control, 2 in that of the data
+        (if (and (!= (uw u 15) 0) (!= (uw u 16) 0)) (nw u 0)
+          (let ((l (if (< (+ i 2) n) (pr8 (+% d i)) 0)))
+            (if (or (< l 2) (> (+ i l) n)) 0
+              (let ((x (+% d i)))
+                (let ((ty (pr8 (+% x 1))))
+                  (if (= ty 4)
+                    (let ((k (net-kind (pr8 (+% x 5)) (pr8 (+% x 6)) (pr8 (+% x 7)))))
+                      (if (and (!= k 0) (= (nw u 0) 0)) (do (nw! u 0 k) (nw! u 14 (pr8 (+% x 2))) (recur (+ i l) 1))
+                        (if (and (= (pr8 (+% x 5)) 10) (!= (nw u 0) 0)) (do (nw! u 12 (pr8 (+% x 2))) (nw! u 13 (pr8 (+% x 3))) (uw! u 15 0) (uw! u 16 0) (recur (+ i l) 2))
+                          (recur (+ i l) 0))))
+                    (do (if (and (= w 1) (and (= ty 36) (= (pr8 (+% x 2)) 15))) (nw! u 16 (pr8 (+% x 3))) ())
+                        (if (and (= w 2) (and (= ty 5) (= (bit-and (pr8 (+% x 3)) 3) 2)))
+                          (let ((e (pr8 (+% x 2))) (mp (bit-and (pr16 (+% x 4)) 2047)))
+                            (if (>= e 128) (do (uw! u 15 (+ 1 (* 2 (bit-and e 15)))) (uw! u 20 e) (uw! u 23 mp)) (do (uw! u 16 (* 2 (bit-and e 15))) (uw! u 21 e) (uw! u 24 mp)))) ())
+                        (recur (+ i l) w)))))))))))))
+(publish (defn net-mac :doc "The MAC of a card of ECM or NCM: 12 digits, the text number nw 16 of the device." :in ((u u64)) :out (m u64) :eff (dev div)
+  :body (do (mem-zero (+% u 53248) 32)
+    (if (not (usb-ask u (usb-q 128 6 (bit-or 768 (nw u 16)) 1033 26) 26)) 0
+      (loop ((i (the u64 0)) (m (the u64 0)))
+        (if (>= i 12) m
+          (let ((c (bit-or (pr8 (+% u (+% 53250 (*% 2 i)))) 32)))
+            (if (and (>= c 48) (<= c 57)) (recur (+ i 1) (bit-or (shl m 4) (- c 48))) (if (and (>= c 97) (<= c 102)) (recur (+ i 1) (bit-or (shl m 4) (- c 87))) 0)))))))))
+(publish (defn rndis :doc "The message of RNDIS of kind ty and n bytes, whose words from the third on are in page 13; its answer comes there. Did the device agree?" :in ((u u64) (ty u64) (n u64)) :out (ok bool) :eff (dev div)
+  :body (let ((d (+% u 53248)))
+    (do (pw32 d ty) (pw32 (+% d 4) n) (pw32 (+% d 8) 1)
+      (if (not (usb-tell u (usb-q 33 0 0 (nw u 14) n) n)) false
+        (loop ((left (the u64 100)))
+          (do (pw64 d 0) (pw64 (+% d 8) 0)
+            (let ((ok (usb-ask u (usb-q 161 1 0 (nw u 14) 1024) 1024)))
+              (if (and ok (= (pr32 d) (bit-or ty 2147483648))) (= (pr32 (+% d 12)) 0)
+                (if (= left 0) false (do (dev-wait 10) (recur (- left 1)))))))))))))
+(publish (defn net-start :doc "The card, its pipes set, begins to carry frames: did it, and has it a MAC?" :in ((u u64)) :out (ok bool) :eff (dev div)
+  :body (let ((d (+% u 53248)) (k (nw u 0)))
+    (if (= k 3)
+      (do (mem-zero d 128) (pw32 (+% d 12) 1) (pw32 (+% d 20) 16384)
+        (if (not (rndis u 2 24)) false
+          (do (mem-zero d 128) (pw32 (+% d 12) 16843009) (pw32 (+% d 16) 48) (pw32 (+% d 20) 20)     ; its MAC
+            (if (not (rndis u 4 76)) false
+              (let ((a (+% d (+% 8 (bit-and (pr32 (+% d 20)) 255)))))
+                (do (nw! u 1 (loop ((i (the u64 0)) (m (the u64 0))) (if (>= i 6) m (recur (+ i 1) (bit-or (shl m 8) (pr8 (+% a i)))))))
+                    (mem-zero d 128) (pw32 (+% d 12) 65806) (pw32 (+% d 16) 4) (pw32 (+% d 20) 20) (pw32 (+% d 28) 15)      ; what it is to let through
+                    (and (rndis u 5 32) (!= (nw u 1) 0))))))))
+      (do (nw! u 1 (net-mac u))
+          (if (= k 2) (do (pw32 d 16384) (let ((z (usb-tell u (usb-q 33 134 0 (nw u 14) 4) 4))) ())) ())      ; no more than a buffer at a time
+          (let ((s (usb-ask u (usb-q 1 11 (nw u 13) (nw u 12) 0) 0)))
+            (do (let ((z (usb-ask u (usb-q 33 67 14 (nw u 14) 0) 0))) ())
+                (and (or s (= (nw u 13) 0)) (!= (nw u 1) 0)))))))))
+(publish (defn net-ready :doc "The buffer at the real address a waits for what comes." :in ((u u64) (a u64)) :out (x unit) :eff (dev) :body (let ((z (ring-put u 2 a 16384 1060))) (pw32 (+% (uw u 1) (*% 4 (uw u 13))) (uw u 15)))))
+(publish (defn net-port :doc "Is there a network card at port i (from 0)? It is set going, with its buffers at ram (as those of igb.ki)." :in ((u u64) (i u64) (ram u64)) :out (ok bool) :eff (dev div)
+  :body (if (not (usb-slot u i)) false
+    (if (not (usb-ask u (usb-q 128 6 256 0 18) 18)) false
+      (let ((nc (min2 8 (pr8 (+% u 53265)))))
+        (loop ((c (the u64 0)))
+          (if (>= c nc) false
+            (if (not (usb-ask u (usb-q 128 6 (bit-or 512 c) 0 9) 9)) false
+              (let ((n (min2 4096 (pr16 (+% u 53250)))) (cf (pr8 (+% u 53253))))
+                (if (not (usb-ask u (usb-q 128 6 (bit-or 512 c) 0 n) n)) false
+                  (if (= (net-shape u n) 0) (recur (+ c 1))
+                    (if (not (and (usb-pipes u i cf 0) (net-start u))) false
+                      (do (nw! u 2 0) (nw! u 6 0) (nw! u 7 0) (nw! u 8 0) (nw! u 9 ram) (nw! u 11 0)
+                          (loop ((j (the u64 0))) (if (>= j 32) true (do (net-ready u (+% ram (+% 65536 (*% 16384 j)))) (recur (+ j 1)))))))))))))))))) 
+(publish (defn net-seek
+  :doc "Look at the ports of a controller for what was put in since the last time (or, nw 11, for all that is there): is there a network card now? What is none is let go. The next controller, if there is another, has its turn after 3 s."
+  :in ((u u64) (ram u64)) :out (ok bool) :eff (dev div)
+  :body (if (= (uw u 0) 0)
+    (let ((r (usb-find (nw u 18))))
+      (do (if (= r 0) (nw! u 18 0)
+            (let ((np (usb-on u r)))
+              (do (nw! u 19 np) (nw! u 20 (hw-time)) (nw! u 11 1) (if (= np 0) (nw! u 18 (+% (nw u 18) 1)) ())
+                  (loop ((i (the u64 0))) (if (>= i np) () (let ((p (+% (uw u 0) (+% 1024 (*% 16 i))))) (do (if (= (bit-and (pr32 p) 512) 0) (pw32 p 512) ()) (recur (+ i 1)))))) (dev-wait 100)))) false))
+    (let ((all (!= (nw u 11) 0)) (np (nw u 19)))
+      (do (nw! u 11 0)
+        (if (loop ((i (the u64 0)))
+              (if (>= i np) false
+                (let ((s (pr32 (+% (uw u 0) (+% 1024 (*% 16 i))))))
+                  (if (or (= (bit-and s 1) 0) (and (not all) (= (bit-and s 131072) 0))) (recur (+ i 1))
+                    (if (net-port u i ram) true (do (usb-drop u) (recur (+ i 1)))))))) true
+          (do (if (and (> (-% (hw-time) (nw u 20)) 30000000) (or (!= (nw u 18) 0) (!= (usb-find 1) 0))) (do (usb-off u) (nw! u 18 (+% (nw u 18) 1))) ())
+              false)))))))
+(publish (defn net-lost? :doc "Is the card gone, or does it carry nothing any more?" :in ((u u64)) :out (y bool) :eff (dev) :body (or (!= (nw u 11) 0) (!= (bit-and (pr32 (uw u 19)) 131073) 1))))
+
+; ---- the frames
+
+(publish (defn net-event :doc "Look at the next event of the controller: was there one? A buffer that came is read from now on (nw 2)." :in ((u u64)) :out (y bool) :eff (dev)
+  :body (let ((i (uw u 3)) (cy (uw u 4)))
+    (let ((e (+% (+% u 12288) (*% 16 i))))
+      (let ((c (pr32 (+% e 12))))
+        (if (!= (bit-and c 1) cy) false
+          (let ((p (pr64 e)) (st (pr32 (+% e 8))) (nx (if (= i 255) 0 (+% i 1))) (d (bit-and (shr c 16) 31)) (r (ring-at u 2)))
+            (do (uw! u 3 nx) (if (= nx 0) (uw! u 4 (bit-xor cy 1)) ())
+                (pwq (+% (uw u 2) 56) (bit-or (+% (+% u 12288) (*% 16 nx)) 8))
+                (if (or (!= (bit-and (shr c 10) 63) 32) (!= (shr c 24) (uw u 13))) ()
+                  (let ((ok (or (= (shr st 24) 1) (= (shr st 24) 13))))
+                    (if (= d (uw u 16)) (do (nw! u 6 (-% (nw u 6) 1)) (if ok () (nw! u 11 1)))
+                      (if (!= d (uw u 15)) ()
+                        (if (or (not ok) (or (< p r) (>= p (+% r 4080)))) (nw! u 11 1)
+                          (let ((a (pr64 p)) (n (-% 16384 (bit-and st 16777215))))
+                            (do (nw! u 2 a) (nw! u 3 (if (> n 16384) 0 n)) (nw! u 4 0)
+                                (nw! u 5 (if (= (nw u 0) 2) (if (= (pr32 a) 1213023054) (pr16 (+% a 10)) 0) 0)))))))))
+                true))))))))
+(publish (defn net-frame :doc "The real address of the next frame of the buffer that is being read, its bytes in nw 10; 0 if there is no more, 1: ask again." :in ((u u64)) :out (a u64) :eff (dev)
+  :body (let ((k (nw u 0)) (b (nw u 2)) (end (nw u 3)) (at (nw u 4)))
+    (if (= k 1) (if (or (!= at 0) (< end 14)) 0 (do (nw! u 4 1) (nw! u 10 end) b))
+      (if (= k 3)
+        (if (> (+% at 44) end) 0
+          (let ((h (+% b at)))
+            (let ((l (pr32 (+% h 4))) (off (pr32 (+% h 8))) (n (pr32 (+% h 12))))
+              (if (or (!= (pr32 h) 1) (or (< l 44) (or (> (+% at l) end) (> (+% 8 (+% off n)) l)))) 0
+                (do (nw! u 4 (+% at l)) (nw! u 10 n) (+% h (+% 8 off)))))))
+        (if (= at 0)
+          (let ((t (nw u 5))) (if (or (= t 0) (> (+% t 16) end)) 0 (do (nw! u 4 (+% t 8)) (nw! u 5 (pr16 (+% b (+% t 6)))) 1)))
+          (if (> (+% at 4) end) 0
+            (let ((x (pr16 (+% b at))) (n (pr16 (+% b (+% at 2)))))
+              (if (or (= x 0) (= n 0)) (do (nw! u 4 0) 1)
+                (if (> (+% x n) end) 0 (do (nw! u 4 (+% at 4)) (nw! u 10 n) (+% b x))))))))))))
+(publish (defn net-next :doc "The real address of the next frame that came, its bytes in nw 10; 0 if none did. It stays until the next is asked for." :in ((u u64)) :out (a u64) :eff (dev div)
+  :body (loop ((left (the u64 4096)))
+    (if (= left 0) (do (nw! u 11 1) 0)
+      (if (= (nw u 2) 0) (if (net-event u) (recur (- left 1)) 0)
+        (let ((a (net-frame u)))
+          (if (= a 1) (recur (- left 1))
+            (if (!= a 0) a (do (net-ready u (nw u 2)) (nw! u 2 0) (recur (- left 1)))))))))))
+(publish (defn net-place :doc "Where a frame of n bytes to send is to be written (the real address); 0 if there is no room." :in ((u u64) (n u64)) :out (a u64) :eff (dev) :total true
+  :body (if (or (>= (nw u 6) 200) (> n 1990)) 0 (+% (+% (nw u 9) (+% 589824 (*% 2048 (bit-and (nw u 7) 255)))) (if (= (nw u 0) 1) 0 (if (= (nw u 0) 2) 28 44))))))
+(publish (defn net-go :doc "The frame of n bytes at net-place goes. One byte more goes with it where the end of a packet would not be seen otherwise." :in ((u u64) (n u64)) :out (x unit) :eff (dev) :total true
+  :body (let ((k (nw u 0)) (b (+% (nw u 9) (+% 589824 (*% 2048 (bit-and (nw u 7) 255))))) (mp (uw u 24)))
+    (let ((l (+% n (if (= k 1) 0 (if (= k 2) 28 44)))))
+      (do (if (= k 3) (do (pw32 b 1) (pw32 (+% b 4) l) (pw32 (+% b 8) 36) (pw32 (+% b 12) n) (pw64 (+% b 16) 0) (pw64 (+% b 24) 0) (pw64 (+% b 32) 0) (pw32 (+% b 40) 0))
+            (if (= k 2) (do (pw32 b 1213023054) (pw16 (+% b 4) 12) (pw16 (+% b 6) (nw u 8)) (pw16 (+% b 8) l) (pw16 (+% b 10) 12) (nw! u 8 (+% (nw u 8) 1))
+                            (pw32 (+% b 12) 810369870) (pw16 (+% b 16) 16) (pw16 (+% b 18) 0) (pw16 (+% b 20) 28) (pw16 (+% b 22) n) (pw32 (+% b 24) 0)) ()))
+          (pw8 (+% b l) 0)
+          (nw! u 7 (+% (nw u 7) 1)) (nw! u 6 (+% (nw u 6) 1))
+          (let ((z (ring-put u 3 b (if (= (bit-and l (-% mp 1)) 0) (+% l 1) l) 1056))) (pw32 (+% (uw u 1) (*% 4 (uw u 13))) (uw u 16))))))))

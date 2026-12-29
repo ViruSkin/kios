@@ -1,0 +1,62 @@
+; dhcp.ki: our address on a local network, asked of its router (DHCP, RFC 2131) over a card (nic.ki).
+(import pc nic)
+
+(publish (defn be :doc "Write the n lowest bytes of v, the highest first, into a at at: where they end." :rgn (g) :in ((a (&! g (arr u8))) (at u64) (n u64) (v u64)) :out (e u64) :eff (div)
+  :body (loop ((i (the u64 0))) (if (>= i n) (+ at n) (do (set-at a (+ at i) (cast% u8 (shr v (* 8 (- (- n 1) i))))) (recur (+ i 1)))))))
+(publish (defn rbe :doc "The n bytes of a from at as a number, the highest first." :rgn (g) :in ((a (& g (arr u8))) (at u64) (n u64)) :out (v u64) :eff (div)
+  :body (loop ((i (the u64 0)) (v (the u64 0))) (if (>= i n) v (recur (+ i 1) (bit-or (shl v 8) (cast u64 (get a (+ at i)))))))))
+(publish (defn ip-sum :doc "The checksum of the header of 20 bytes at at." :rgn (g) :in ((a (& g (arr u8))) (at u64) (n u64)) :out (c u64) :eff (div)
+  :body (loop ((i (the u64 0)) (s (the u64 0))) (if (>= i n) (- 65535 (let ((t (+ (bit-and s 65535) (shr s 16)))) (+ (bit-and t 65535) (shr t 16)))) (recur (+ i 2) (+ s (rbe a (+ at i) 2)))))))
+
+(publish (defn dhcp-put :doc "Write the message of DHCP kind (1 discover, 3 request the address ip of the server srv) of mac into a: its length." :rgn (g) :in ((a (&! g (arr u8))) (kind u64) (mac u64) (ip u64) (srv u64)) :out (n u64) :eff (div)
+  :body (do
+    (loop ((i (the u64 0))) (if (>= i 600) () (do (set-at a i 0) (recur (+ i 1)))))
+    (let ((z (be a 0 6 281474976710655)))
+    (let ((z (be a 12 2 (do (let ((z (be a 6 6 mac))) ()) 2048))))
+    (let ((z (be a (be a (be a 14 2 17664) 2 328) 4 0)))                              ; 20 + 8 + 300 bytes
+    (let ((z (be a (be a (be a 22 2 16401) 2 0) 4 0)))                                ; time to live 64, UDP
+    (let ((z (be a 30 4 4294967295)))
+    (let ((z (be a (be a (be a 34 2 68) 2 67) 2 308)))
+    (let ((z (be a (be a 42 4 16844288) 4 (bit-and mac 4294967295))))                 ; a request over Ethernet; its number
+    (let ((z (be a 52 2 32768)))                                                      ; answer to all
+    (let ((z (be a 70 6 mac)))
+    (let ((z (be a 278 4 1669485411)))
+    (let ((e (be a 282 3 (+ 3473664 kind))))
+      (let ((e2 (if (= kind 3) (be a (be a (be a (be a e 2 12804) 4 ip) 2 13828) 4 srv) e)))
+        (let ((e3 (be a e2 6 60486041405183)))                                           ; wanted: 1 the mask, 3 the router, 6 the server of names; the end
+          (let ((c (ip-sum a 14 20))) (let ((z (be a 24 2 c))) 342)))))))))))))))))) 
+
+(publish (defn dhcp-again :doc "Write into a the request to keep the address ip we have: its length." :rgn (g) :in ((a (&! g (arr u8))) (mac u64) (ip u64)) :out (n u64) :eff (div)
+  :body (let ((n (dhcp-put a 3 mac 0 0)))
+    (let ((e (be a 282 4 889259007)))                                                 ; only its kind (3)
+    (let ((z (do (loop ((i e)) (if (>= i n) () (do (set-at a i 0) (recur (+ i 1))))) (be a 54 4 ip))))
+    (let ((z (be a 24 2 0)))
+    (let ((z (be a 26 4 ip)))
+      (let ((c (ip-sum a 14 20))) (let ((z (be a 24 2 c))) n)))))))))
+
+(publish (defn dhcp-opt :doc "The value (4 bytes at most) of option op of the message a[0..n); 0 if it has none." :rgn (g) :in ((a (& g (arr u8))) (n u64) (op u64)) :out (v u64) :eff (div)
+  :body (loop ((i (the u64 282)))
+    (if (>= (+ i 1) n) 0
+      (let ((c (cast u64 (get a i))) (l (cast u64 (get a (+ i 1)))))
+        (if (= c 255) 0 (if (= c 0) (recur (+ i 1))
+          (if (and (= c op) (<= (+ i (+ 2 l)) n)) (rbe a (+ i 2) (min2 l 4)) (recur (+ i (+ 2 l)))))))))))
+
+(publish (defn dhcp-wait :doc "Wait up to ms milliseconds for a message of DHCP of kind for mac into a: its length, 0 if none came." :rgn (g b) :in ((nic (&! g (arr u64))) (a (&! b (arr u8))) (kind u64) (mac u64) (ms u64)) :out (n u64) :eff (dev io div)
+  :body (let ((t (os-clock)))
+    (loop () (let ((n (nic-recv nic a)))
+      (if (and (> n 286) (= (rbe a 12 2) 2048) (= (rbe a 23 1) 17) (= (rbe a 36 2) 68) (= (rbe a 46 4) (bit-and mac 4294967295)) (= (rbe a 278 4) 1669485411) (= (dhcp-opt a n 53) kind)) n
+        (if (> (- (os-clock) t) (* ms 1000000)) 0 (recur))))))))
+
+(publish (defn dhcp :doc "Get an address: our address, the mask, the router, the server of names and that of DHCP into o (and for how many seconds, if o has a sixth word). Did the network give one (tries times asked, 2 s each)?" :rgn (g o) :in ((nic (&! g (arr u64))) (o (&! o (arr u64))) (tries u64)) :out (ok bool) :eff (dev io div heap (err oom))
+  :body (region h (let ((a (new-arr h 2048 (the u8 0))) (mac (get nic 4)))
+    (loop ((k (the u64 0)))
+      (if (>= k tries) false
+        (do (nic-send nic a (dhcp-put a 1 mac 0 0))
+          (let ((n (dhcp-wait nic a 2 mac 2000)))
+            (if (= n 0) (recur (+ k 1))
+              (let ((ip (rbe a 58 4)) (srv (dhcp-opt a n 54)))
+                (do (nic-send nic a (dhcp-put a 3 mac ip srv))
+                  (let ((n (dhcp-wait nic a 5 mac 2000)))
+                    (if (= n 0) (recur (+ k 1))
+                      (do (set-at o 0 ip) (set-at o 1 (dhcp-opt a n 1)) (set-at o 2 (dhcp-opt a n 3)) (set-at o 3 (dhcp-opt a n 6)) (set-at o 4 srv) (if (> (len o) 5) (set-at o 5 (dhcp-opt a n 51)) ()) true))))))))))))))
+(publish (defn say-ip :in ((ip u64)) :out (u unit) :eff (io div) :body (do (say-num (bit-and (shr ip 24) 255)) (os-put 46) (say-num (bit-and (shr ip 16) 255)) (os-put 46) (say-num (bit-and (shr ip 8) 255)) (os-put 46) (say-num (bit-and ip 255)))))

@@ -1,0 +1,105 @@
+; pc.ki: the machine x86-64 as the loader leaves it (examples/x86/boot.s of Ki): what it says of the machine, the physical
+; memory (at 0x8000000000 + its address), the tables of ACPI, the devices of PCI Express.
+
+(publish (extern os-put :in ((c u64)) :out (u unit) :eff (io)))
+(publish (extern os-clock :in () :out (ns u64) :eff (io)))
+(publish (extern hw-time :in () :out (t u64) :eff (dev)))
+(publish (extern hw-call :in ((n u64) (a u64) (b u64)) :out (v u64) :eff (dev)))
+
+(publish (defn pr8 :doc "The byte at the physical address a." :in ((a u64)) :out (r u64) :eff (dev) :total true :body (device d (u u8 (+% 549755813888 a)) (cast u64 (mmio-load u)))))
+(publish (defn pr16 :in ((a u64)) :out (r u64) :eff (dev) :total true :body (device d (u u16 (+% 549755813888 a)) (cast u64 (mmio-load u)))))
+(publish (defn pr32 :in ((a u64)) :out (r u64) :eff (dev) :total true :body (device d (u u32 (+% 549755813888 a)) (cast u64 (mmio-load u)))))
+(publish (defn pr64 :in ((a u64)) :out (r u64) :eff (dev) :total true :body (device d (u u64 (+% 549755813888 a)) (mmio-load u))))
+(publish (defn pw8 :doc "Write the byte v at the physical address a." :in ((a u64) (v u64)) :out (r unit) :eff (dev) :total true :body (device d (u u8 (+% 549755813888 a)) (mmio-store u (cast% u8 v)))))
+(publish (defn pw16 :in ((a u64) (v u64)) :out (r unit) :eff (dev) :total true :body (device d (u u16 (+% 549755813888 a)) (mmio-store u (cast% u16 v)))))
+(publish (defn pw32 :in ((a u64) (v u64)) :out (r unit) :eff (dev) :total true :body (device d (u u32 (+% 549755813888 a)) (mmio-store u (cast% u32 v)))))
+(publish (defn pw64 :in ((a u64) (v u64)) :out (r unit) :eff (dev) :total true :body (device d (u u64 (+% 549755813888 a)) (mmio-store u v))))
+(publish (defn pwq :doc "8 bytes into a register, the lower 4 first: not every device takes them at once." :in ((a u64) (v u64)) :out (r unit) :eff (dev) :total true :body (do (pw32 a (bit-and v 4294967295)) (pw32 (+% a 4) (shr v 32)))))
+
+(publish (defn say :doc "Write s to the serial ports." :rgn (a) :in ((s (& a str))) :out (u unit) :eff (io) :total true
+  :body (loop ((i (the u64 0))) :dec ((- (len s) i)) (if (>= i (len s)) () (do (os-put (cast u64 (get s i))) (recur (+ i 1)))))))
+(publish (defn say-num :doc "Print n in decimal." :in ((n u64)) :out (r unit) :eff (io) :total true
+  :dec (n) :body (if (< n 10) (os-put (+ 48 n)) (do (say-num (/ n 10)) (os-put (+ 48 (mod n 10)))))))
+(publish (defn say-digits :doc "Write the lowest d hexadecimal digits of v." :in ((v u64) (d u64)) :out (u unit) :eff (io) :total true :pre (<= d 16)
+  :body (loop ((i d)) :inv (<= i 16) :dec (i) (if (= i 0) () (let ((x (bit-and (shr v (* 4 (- i 1))) 15))) (do (os-put (+ x (the u64 (if (< x 10) 48 87)))) (recur (- i 1))))))))
+
+(publish (defn min2 :in ((a u64) (b u64)) :out (v u64) :eff () :total true :post (and (<= v a) (<= v b)) :body (if (< a b) a b)))
+(publish (defn max2 :in ((a u64) (b u64)) :out (v u64) :eff () :total true :post (and (>= v a) (>= v b)) :body (if (> a b) a b)))
+(publish (defn info :doc "Word i of what the loader tells: 1 ACPI's RSDP, 2 where the program's memory lies, 3 the bytes of the map of memory, 4 those of one of its entries, 5 the counter of the processor a second, 6 to 9 the screen: its first pixel (0: none), width, height, pixels a line." :in ((i u64)) :out (v u64) :eff (dev) :total true
+  :body (device d (u u64 (+% 1107300352 (*% 8 i))) (mmio-load u))))
+(publish (defn map-word :doc "Word i of the map of memory of UEFI." :in ((i u64)) :out (v u64) :eff (dev) :total true
+  :body (device d (u u64 (+% 1107304448 (*% 8 i))) (mmio-load u))))
+
+(publish (defn ram-free :doc "The largest piece of memory no one uses (what the firmware had for its services too): its first byte into o[0], its bytes into o[1]. How much is free in all."
+  :rgn (r) :in ((o (&! r (arr u64)))) :out (all u64) :eff (dev div) :pre (>= (len o) 2)
+  :body (let ((ds (info 4)) (n (info 3)))
+    (if (or (< ds 40) (> n 32768)) 0
+      (loop ((at (the u64 0)) (all (the u64 0)))
+        (if (>= at n) all
+          (if (> at 32768) all
+          (let ((w (/ at 8)))
+            (let ((t (bit-and (map-word w) 4294967295)) (a (map-word (+ w 1))) (b (shl (map-word (+ w 3)) 12)))
+              ; 7 free; 3 and 4 were the firmware's until ExitBootServices
+              (if (or (= t 7) (= t 3) (= t 4))
+                (do (if (!= t 7) ()
+                      ; without the image of this system, if another one put it there (info 16, 17)
+                      (let ((im (info 16)) (ie (+% (info 16) (info 17))) (e (+% a b)))
+                        (let ((b1 (if (and (!= im 0) (>= im a) (< im e)) (-% im a) b)))
+                          (do (if (> b1 (get o 1)) (do (set-at o 0 a) (set-at o 1 b1)) ())
+                              (if (and (< b1 b) (< ie e) (> (-% e ie) (get o 1))) (do (set-at o 0 ie) (set-at o 1 (-% e ie))) ())))))
+                    (recur (+ at ds) (+% all b)))
+                (recur (+ at ds) all))))))))))) 
+
+; ---- ACPI
+
+(publish (defn acpi-find :doc "Where the table of ACPI with the signature sig (4 bytes, the lowest first) lies; 0 if there is none." :in ((sig u64)) :out (a u64) :eff (dev div)
+  :body (let ((r (info 1)))
+    (if (= r 0) 0
+      (let ((x (pr64 (+% r 24))))      ; the XSDT: addresses of 8 bytes from 36
+        (let ((n (bit-and (pr32 (+% x 4)) 65535)))
+          (loop ((i (the u64 36)))
+            (if (or (>= i n) (> i 65000)) 0
+              (let ((t (bit-or (pr32 (+% x i)) (shl (pr32 (+% x (+ i 4))) 32))))
+                (if (= (pr32 t) sig) t (recur (+ i 8))))))))))))
+
+; ---- PCI Express: the registers of function f of device d of bus b are 4 KiB at ecam + (b << 20 | d << 15 | f << 12)
+
+(publish (defn pci-ecam :doc "Where the registers of PCI are (the table MCFG); 0 if it is not there." :in () :out (a u64) :eff (dev div)
+  :body (let ((t (acpi-find 1195787085))) (if (= t 0) 0 (bit-or (pr32 (+% t 44)) (shl (pr32 (+% t 48)) 32)))))) 
+(publish (defn pci-find
+  :doc "The registers of the k-th device of PCI (from 0) whose class is cl (its class, subclass: 0x0200 Ethernet, 0x0106 SATA, 0x0108 NVMe) and vendor ven (0: any); 0 if there is none."
+  :in ((cl u64) (ven u64) (k u64)) :out (a u64) :eff (dev div)
+  :body (let ((e (pci-ecam)))
+    (if (= e 0) 0
+      (loop ((i (the u64 0)) (k k))
+        (if (>= i 65536) 0
+          (let ((r (+% e (shl i 12))))
+            (let ((id (pr32 r)))
+              (if (or (= id 4294967295) (= id 0)) 
+                ; no function 0: the other 7 are not there
+                (recur (if (= (bit-and i 7) 0) (min2 65536 (+ i 8)) (+ i 1)) k)
+                (if (and (= (shr (pr32 (+% r 8)) 16) cl) (or (= ven 0) (= (bit-and id 65535) ven)))
+                  (if (= k 0) r (recur (+ i 1) (- k 1)))
+                  ; a device of one function: past the others
+                  (recur (if (and (= (bit-and i 7) 0) (= (bit-and (pr8 (+% r 14)) 128) 0)) (min2 65536 (+ i 8)) (+ i 1)) k))))))))))) 
+(publish (defn pci-real :doc "The address in BAR i of the device whose registers are at r (of memory; 64 bits if it says so), as it is there." :in ((r u64) (i u64)) :out (a u64) :eff (dev div)
+  :body (let ((b (pr32 (+% r (+% 16 (*% 4 i))))))
+    (if (= (bit-and b 7) 4) (bit-or (bit-and b 4294967280) (shl (pr32 (+% r (+% 20 (*% 4 i)))) 32)) (bit-and b 4294967280)))))
+(publish (defn pci-bar :doc "The address in BAR i of the device whose registers are at r, as pr32 and its kin take it (they add 512 GiB); 0 if it has none, or it is out of sight. New firmware puts some above 512 GiB: boot.s shows them (hw-call 9)." :in ((r u64) (i u64)) :out (a u64) :eff (dev div)
+  :body (let ((a (pci-real r i))) (if (< a 549755813888) a (let ((v (hw-call 9 a 0))) (if (= v 0) 0 (-% v 549755813888)))))))
+(publish (defn pci-on :doc "Let the device answer at its BARs and reach memory by itself (bus master); no INTx." :in ((r u64)) :out (u unit) :eff (dev div)
+  :body (pw16 (+% r 4) (bit-or (pr16 (+% r 4)) 1030))))
+(publish (defn pci-cap :doc "Where the capability id of the device at r is (its first byte), 0 if it has none." :in ((r u64) (id u64)) :out (a u64) :eff (dev div)
+  :body (loop ((p (bit-and (pr8 (+% r 52)) 252)) (n (the u64 48))) (if (or (= p 0) (= n 0)) 0 (if (= (pr8 (+% r p)) id) (+% r p) (recur (bit-and (pr8 (+% r (+ p 1))) 252) (- n 1))))))) 
+(publish (defn pci-msi :doc "Let the device at r interrupt the processor whose APIC is ap with the vector v (MSI). Can it?" :in ((r u64) (ap u64) (v u64)) :out (ok bool) :eff (dev div)
+  :body (let ((c (pci-cap r 5)))
+    (if (= c 0) false
+      (let ((ct (pr16 (+% c 2))))
+        (do (pw32 (+% c 4) (bit-or 4276092928 (shl ap 12)))
+            (if (= (bit-and ct 128) 0) (pw16 (+% c 8) v) (do (pw32 (+% c 8) 0) (pw16 (+% c 12) v)))
+            (pw16 (+% c 2) (bit-or (bit-and ct 65423) 1)) true))))))
+
+(publish (defn pci-wake :doc "The device at r is fully on (D0), and its link does not doze (no ASPM)." :in ((r u64)) :out (u unit) :eff (dev div)
+  :body (let ((p (pci-cap r 1)) (e (pci-cap r 16)))
+    (do (if (or (= p 0) (= (bit-and (pr16 (+% p 4)) 3) 0)) () (do (pw16 (+% p 4) (bit-and (pr16 (+% p 4)) 32508)) (let ((t (hw-time))) (loop () (if (< (-% (hw-time) t) 200000) (recur) ())))))
+        (if (= e 0) () (pw16 (+% e 16) (bit-and (pr16 (+% e 16)) 65532)))))))

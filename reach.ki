@@ -1,0 +1,34 @@
+;; reach.ki: a kios that nobody can call (behind a telephone, a router that lets no one in) calls instead: it asks a machine of its owner, again and
+;; again, for forms of Ki to do, and brings what came of them. The other side is x86/serve.py with TOKEN; there it is as if kios's door were (POST /ki).
+;;   (service reach (reach "192.168.1.10:8070" "KEY"))        ; KEY: the SHA-256 of the owner's token, in hexadecimal digits
+;; POST /next has NONCE (32 digits) SIGN (64), the NONCE the last form came for and what came of it; the answer is SIGN and the next form, or 204: none for 20 s.
+;; SIGN is the HMAC-SHA-256, with KEY, of NONCE, a letter (k from kios, o from the owner) and what follows. So nobody on the way can have kios do
+;; anything, or do it twice; what is said can be read on the way: over https:// it cannot.
+
+(publish (defn hex-out :doc "The n bytes of b in 2 n hexadecimal digits into o from at: where they end." :rgn (b o) :in ((b (& b (arr u8))) (n u64) (o (&! o (arr u8))) (at u64)) :out (e u64) :eff (div)
+  :body (loop ((i (the u64 0))) (if (>= i (* 2 n)) (+ at i) (let ((v (cast u64 (get b (/ i 2))))) (let ((d (if (= (bit-and i 1) 0) (shr v 4) (bit-and v 15)))) (do (set-at o (+ at i) (cast% u8 (+ d (if (> d 9) 87 48)))) (recur (+ i 1)))))))))
+(publish (defn reach-sign :doc "Write the sign of nonce[0..32), the letter w and b[at..at+n) into o: 64 digits." :rgn (k g b o) :in ((key (& k str)) (nonce (& g (arr u8))) (w u64) (b (& b (arr u8))) (at u64) (n u64) (o (&! o (arr u8)))) :out (u unit) :eff (div heap (err oom))
+  :body (region r (let ((m (new-arr r (+ n 33) (the u8 0))) (h (new-arr r 32 (the u8 0))) (kb (new-arr r (len key) (the u8 0))))
+    (do (let ((z (put-s kb 0 key))) ()) (let ((z (tls-cp m (put-b m (tls-cp m 0 nonce 0 32) w) b at n))) ())
+        (hmac 256 kb m 0 (+ n 33) h 0) (let ((z (hex-out h 32 o 0))) ()))))))
+(publish (defn reach-one :doc "Bring o[96..96+n), and take the next form into b from 64 on: its bytes; 0: there is none now, 2^63: nobody answered as they should. The nonce it came for is o[0..32)." :rgn (a k b o) :in ((url (& a str)) (key (& k str)) (b (&! b (arr u8))) (o (&! o (arr u8))) (n u64)) :out (m u64) :eff (fs io div heap (err oom))
+  :body (region r (let ((rn (new-arr r 16 (the u8 0))) (nonce (new-arr r 32 (the u8 0))) (s (new-arr r 64 (the u8 0))) (res (new-arr r 4 (the u64 0))))
+    (if (not (random-fill rn)) 9223372036854775808
+      (do (let ((z (hex-out rn 16 nonce 0))) ()) (let ((z (tls-cp o 0 nonce 0 32))) ())
+          (reach-sign key nonce 107 o 96 n s) (let ((z (tls-cp o 32 s 0 64))) ())
+          (let ((st (fetch 40 "" "POST" url "Content-Type: application/octet-stream\r\n" (text-part r o 0 (+ 96 n)) b res)))
+            (if (= st 204) 0
+              (if (or (!= st 200) (or (<= (get res 1) 64) (= (get res 2) 1))) 9223372036854775808
+                (let ((m (- (get res 1) 64)))
+                  (do (reach-sign key nonce 111 b 64 m s) (if (tls-same b 0 s 0 64) m 9223372036854775808))))))))))))
+(publish (defn reach :doc "Ask HOST:PORT (or https://NAME) for forms to do, for ever: see above. KEY has 64 digits." :rgn (a k) :in ((at (& a str)) (key (& k str))) :out (n u64) :eff (div io fs heap (err oom))
+  :body (region r (let ((b (new-arr r 1048640 (the u8 0))) (o (new-arr r 1048704 (the u8 0))) (a (new-arr r 1048576 (the u8 0))) (ub (new-arr r (+ (len at) 16) (the u8 0))))
+    (let ((url (text-part r ub 0 (put-s ub (put-s ub (if (text-is-at at 0 "http") (the u64 0) (put-s ub 0 "http://")) at) "/next"))))
+      (do (let ((z (loop ((i (the u64 96))) (if (>= i 128) (the u64 0) (do (set-at o i 48) (recur (+ i 1))))))) ())
+        (loop ((n (the u64 32)))
+          (let ((m (reach-one url key b o n)))
+            (if (= m 0) (recur 32)
+              (if (>= m 9223372036854775808) (do (sleep-ms 2000) (recur n))                          ; what came of a form is brought until someone has it
+                (do (let ((z (tls-cp a 0 b 64 (min2 m 1048576)))) ())
+                    (loop ((i (the u64 0))) (if (>= i 32) () (do (set-at o (+ 96 i) (get o i)) (recur (+ i 1)))))
+                    (let ((k (ki-run a (min2 m 1048576) b))) (recur (- (tls-cp o 128 b 0 (min2 k 1048576)) 96))))))))))))))

@@ -1,0 +1,201 @@
+; usb.ki: a disk on USB: the controller (xHCI), a stick or a disk at one of its own ports (not behind a hub), of 480 Mbit/s or faster, that speaks
+; the "bulk only" protocol with the commands of SCSI. Everything is polled, one thing at a time.
+; All of it lies in usb-room bytes at the real address u (from a page, all zero at the start). The words of the first page: 0 the operational
+; registers (0: no controller), 1 the doorbells, 2 the runtime registers, 3 and 4 the next event and its cycle bit, from 5 on for each ring r (0 the
+; commands, 1 the control pipe, 2 in, 3 out) the next place and its cycle bit, 13 the slot, 14 the bytes of a context, 15 and 16 the numbers of the
+; pipes in and out, 17 the tag of the last command, 18 the sectors of the disk, 19 its port (PORTSC), 20 and 21 the addresses of the pipes, 22 the
+; interface, 23 and 24 the bytes of a packet in and out, 25 what the last event left over, 26 its slot, 27 1 if less came than was asked for.
+; The pages after it: 1 the slots, 2 the commands, 3 the events, 4 where the events are, 5 the context we write, 6 the one it writes, 7 to 9 the rings
+; 1 to 3, 10 and 11 the pages it wants for itself, 12 a command to the disk and its answer (+64), 13 what comes of a small question; from 1 MiB on those pages.
+(import pc)
+
+(publish (defn usb-room :doc "Bytes of memory the driver needs." :in () :out (n u64) :eff () :total true :body 5242880))
+(publish (defn uw :in ((u u64) (i u64)) :out (v u64) :eff (dev) :total true :body (pr64 (+% u (*% 8 i)))))
+(publish (defn uw! :in ((u u64) (i u64) (v u64)) :out (r unit) :eff (dev) :total true :body (pw64 (+% u (*% 8 i)) v)))
+(publish (defn dev-wait :doc "Wait ms milliseconds." :in ((ms u64)) :out (u unit) :eff (dev div) :body (let ((t (hw-time))) (loop () (if (< (-% (hw-time) t) (*% ms 10000)) (recur) ())))))
+(publish (defn reg-wait :doc "Wait until the bits m of the register at a are v, ms milliseconds at most: are they?" :in ((a u64) (m u64) (v u64) (ms u64)) :out (ok bool) :eff (dev div)
+  :body (let ((t (hw-time))) (loop () (if (= (bit-and (pr32 a) m) v) true (if (< (-% (hw-time) t) (*% ms 10000)) (recur) false))))))
+(publish (defn mem-zero :doc "n bytes from the real address a are 0 (n a multiple of 8)." :in ((a u64) (n u64)) :out (u unit) :eff (dev div) :body (loop ((i (the u64 0))) (if (>= i n) () (do (pw64 (+% a i) 0) (recur (+ i 8)))))))
+
+; ---- the rings: 255 places of 16 bytes, the last leads back to the first
+
+(publish (defn ring-at :in ((u u64) (r u64)) :out (a u64) :eff () :total true :body (+% u (if (= r 0) 8192 (+% 24576 (*% 4096 r))))))
+(publish (defn ring-new :in ((u u64) (r u64)) :out (x unit) :eff (dev div) :body (do (mem-zero (ring-at u r) 4096) (uw! u (+% 5 (*% 2 r)) 0) (uw! u (+% 6 (*% 2 r)) 1))))
+(publish (defn ring-put :doc "Put (p, st, c) on the ring r: where it lies." :in ((u u64) (r u64) (p u64) (st u64) (c u64)) :out (at u64) :eff (dev) :total true
+  :body (let ((i (uw u (+% 5 (*% 2 r)))) (cy (uw u (+% 6 (*% 2 r)))) (b (ring-at u r)))
+    (let ((a (+% b (*% 16 i))))
+      (do (pw64 a p) (pw32 (+% a 8) st) (pw32 (+% a 12) (bit-or c cy))
+          (if (< i 254) (uw! u (+% 5 (*% 2 r)) (+% i 1))
+            (do (pw64 (+% b 4080) b) (pw32 (+% b 4088) 0) (pw32 (+% b 4092) (bit-or (bit-or 6146 (bit-and c 16)) cy))      ; the way back; the cycle bit turns
+                (uw! u (+% 5 (*% 2 r)) 0) (uw! u (+% 6 (*% 2 r)) (bit-xor cy 1))))
+          a)))))
+(publish (defn usb-wait :doc "Wait for the event that tells of the place a or b of a ring, ms milliseconds at most: its code (1 done, 13 less came, 6 refused, ...), 0 if there was none." :in ((u u64) (a u64) (b u64) (ms u64)) :out (code u64) :eff (dev div)
+  :body (let ((t (hw-time)))
+    (loop ()
+      (let ((i (uw u 3)) (cy (uw u 4)))
+        (let ((e (+% (+% u 12288) (*% 16 i))))
+          (let ((c (pr32 (+% e 12))))
+            (if (!= (bit-and c 1) cy) (if (< (-% (hw-time) t) (*% ms 10000)) (recur) 0)
+              (let ((p (pr64 e)) (st (pr32 (+% e 8))) (ty (bit-and (shr c 10) 63)) (nx (if (= i 255) 0 (+% i 1))))
+                (do (uw! u 3 nx) (if (= nx 0) (uw! u 4 (bit-xor cy 1)) ())
+                    (pwq (+% (uw u 2) 56) (bit-or (+% (+% u 12288) (*% 16 nx)) 8))
+                    (if (and (or (= ty 32) (= ty 33)) (or (= p a) (= p b)))
+                      (do (uw! u 25 (bit-and st 16777215)) (uw! u 26 (shr c 24)) (shr st 24))
+                      (recur))))))))))))
+(publish (defn usb-do :doc "A command to the controller: its code." :in ((u u64) (p u64) (c u64)) :out (code u64) :eff (dev div)
+  :body (let ((a (ring-put u 0 p 0 c))) (do (pw32 (uw u 1) 0) (usb-wait u a a 5000)))))
+(publish (defn usb-again :doc "The pipe number d of the ring r after an error: it is stopped, and goes on at the next place." :in ((u u64) (r u64) (d u64)) :out (x unit) :eff (dev div)
+  :body (let ((c (bit-or (shl (uw u 13) 24) (shl d 16))))
+    (let ((a (usb-do u 0 (bit-or c 15360))))
+    (let ((b (usb-do u 0 (bit-or c 14336))))
+    (let ((e (usb-do u (bit-or (+% (ring-at u r) (*% 16 (uw u (+% 5 (*% 2 r))))) (uw u (+% 6 (*% 2 r)))) (bit-or c 16384)))) ()))))))
+(publish (defn usb-ask :doc "A question on the control pipe: the 8 bytes q of the request; the n bytes after it come into page 13 (in every one used here). Was it answered?" :in ((u u64) (q u64) (n u64)) :out (ok bool) :eff (dev div)
+  :body (let ((s (ring-put u 1 q 8 (if (= n 0) 2112 198720))))                                       ; the request itself, type 2; 3 << 16: bytes come
+    (let ((d (if (= n 0) s (ring-put u 1 (+% u 53248) n 68608))))                                    ; type 3, in
+      (let ((e (ring-put u 1 0 0 (if (= n 0) 69664 4128))))                                          ; type 4, the other way, an event
+        (do (pw32 (+% (uw u 1) (*% 4 (uw u 13))) 1)
+            (let ((c (usb-wait u d e 3000))) (if (= c 1) true (do (usb-again u 1 1) false))))))))) 
+
+; ---- the disk: a command of 31 bytes goes out, its bytes go or come, 13 bytes tell how it went
+
+(publish (defn pipe-clear :doc "The pipe r (2 in, 3 out) after it was refused: both sides forget it." :in ((u u64) (r u64)) :out (x unit) :eff (dev div)
+  :body (do (usb-again u r (uw u (+% 13 r))) (let ((z (usb-ask u (bit-or 258 (shl (uw u (+% 18 r)) 32)) 0))) ()))))
+(publish (defn pipe-do :doc "n bytes (64 KiB at most) at the real address a through the pipe r: the code. A piece does not cross 64 KiB." :in ((u u64) (r u64) (a u64) (n u64)) :out (code u64) :eff (dev div)
+  :body (let ((z (min2 n (- 65536 (bit-and a 65535)))) (mp (max2 1 (uw u (+% 21 r)))))
+    (let ((x (if (= z n) (ring-put u r a n 1060) (ring-put u r a (bit-or z (shl (min2 31 (/ (+ (- n z) (- mp 1)) mp)) 17)) 1044))))      ; type 1; 4: tell if less came; 32 when done; 16: more of it follows
+      (let ((y (if (= z n) x (ring-put u r (+% a z) (- n z) 1060))))
+        (do (pw32 (+% (uw u 1) (*% 4 (uw u 13))) (uw u (+% 13 r)))
+            (usb-wait u x y 20000)))))))
+(publish (defn cdb! :doc "Byte i of the next command to the disk." :in ((u u64) (i u64) (v u64)) :out (x unit) :eff (dev) :body (pw8 (+% u (+% 49167 i)) v)))
+(publish (defn cdb-be :doc "n bytes of v from byte i on of the next command, the highest first." :in ((u u64) (i u64) (n u64) (v u64)) :out (x unit) :eff (dev div) :body (loop ((j (the u64 0))) (if (>= j n) () (do (cdb! u (+ i j) (shr v (* 8 (- (- n 1) j)))) (recur (+ j 1)))))))
+(publish (defn cdb-new :in ((u u64) (op u64)) :out (x unit) :eff (dev) :body (do (pw64 (+% u 49152) 0) (pw64 (+% u 49160) 0) (pw64 (+% u 49168) 0) (pw64 (+% u 49176) 0) (cdb! u 0 op))))
+(publish (defn scsi :doc "Do the command (cdb!) of l bytes with the n bytes at the real address a: 0 done, 1 the disk says no, 2 it was not understood." :in ((u u64) (l u64) (a u64) (n u64) (write bool)) :out (st u64) :eff (dev div)
+  :body (let ((t (+% u 49152)) (tag (bit-and (+% (uw u 17) 1) 4294967295)))
+    (do (uw! u 17 tag) (uw! u 27 0)
+        (pw32 t 1128420181) (pw32 (+% t 4) tag) (pw32 (+% t 8) n) (pw8 (+% t 12) (if write 0 128)) (pw8 (+% t 13) 0) (pw8 (+% t 14) l)
+        (if (!= (pipe-do u 3 t 31) 1) 2
+          (let ((r (the u64 (if write 3 2))))
+            (let ((c (if (= n 0) 1 (pipe-do u r a n))))
+              (do (if (= c 13) (uw! u 27 1) ()) (if (= c 6) (do (uw! u 27 1) (pipe-clear u r)) ())
+                (if (not (or (= c 1) (or (= c 13) (= c 6)))) 2
+                  (do (pw64 (+% t 64) 0) (pw64 (+% t 72) 0)
+                    (let ((c1 (pipe-do u 2 (+% t 64) 13)))
+                      (let ((c2 (if (= c1 6) (do (pipe-clear u 2) (pipe-do u 2 (+% t 64) 13)) c1)))
+                        (if (or (!= c2 1) (or (!= (pr32 (+% t 64)) 1396855637) (!= (pr32 (+% t 68)) tag))) 2
+                          (let ((s (pr8 (+% t 76)))) (if (< s 2) s 2)))))))))))))))
+(publish (defn scsi-reset :doc "The disk forgets what it was doing." :in ((u u64)) :out (x unit) :eff (dev div)
+  :body (do (let ((z (usb-ask u (bit-or 65313 (shl (uw u 22) 32)) 0))) ()) (pipe-clear u 2) (pipe-clear u 3))))
+(publish (defn scsi-why :doc "Why the disk said no: its key * 256 + the code; this also lets it go on." :in ((u u64)) :out (w u64) :eff (dev div)
+  :body (do (cdb-new u 3) (cdb! u 4 18) (pw64 (+% u 53248) 0) (pw64 (+% u 53256) 0)
+    (if (= (scsi u 6 (+% u 53248) 18 false) 0) (bit-or (shl (bit-and (pr8 (+% u 53250)) 15) 8) (pr8 (+% u 53260))) (do (scsi-reset u) 65535)))))
+(publish (defn usb-rw :doc "cnt sectors (128 at most) from lba, from or to the real address a, up to 3 times." :in ((u u64) (write bool) (lba u64) (cnt u64) (a u64)) :out (ok bool) :eff (dev div)
+  :body (loop ((left (the u64 2)))
+    (do (if (< (+% lba cnt) 4294967296) (do (cdb-new u (if write 42 40)) (cdb-be u 2 4 lba) (cdb-be u 7 2 cnt)) (do (cdb-new u (if write 138 136)) (cdb-be u 2 8 lba) (cdb-be u 10 4 cnt)))
+      (let ((st (scsi u (if (< (+% lba cnt) 4294967296) 10 16) a (* 512 cnt) write)))
+        (if (and (= st 0) (= (uw u 27) 0)) true
+          (if (= (bit-and (pr32 (uw u 19)) 1) 0) false                                               ; it was pulled out
+            (do (if (= st 2) (scsi-reset u) (let ((w (scsi-why u))) ())) (if (= left 0) false (recur (- left 1)))))))))))
+(publish (defn usb-disk :doc "What ahci-cmd does, for the disk of the driver at u: cmd 37 reads, 53 writes cnt sectors from lba at the real address a, 234: what was written is on the disk for good." :in ((u u64) (cmd u64) (lba u64) (cnt u64) (a u64)) :out (ok bool) :eff (dev div)
+  :body (if (or (= (uw u 18) 0) (= (bit-and (pr32 (uw u 19)) 1) 0)) false
+    (if (= cmd 234) (do (cdb-new u 53) (let ((st (scsi u 10 0 0 true))) (if (= st 0) true (if (= st 2) (do (scsi-reset u) false) (= (shr (scsi-why u) 8) 5)))))      ; 5: it knows no such command: it has no cache
+      (loop ((i (the u64 0))) (if (>= i cnt) true (let ((m (min2 128 (- cnt i)))) (if (usb-rw u (= cmd 53) (+ lba i) m (+% a (* 512 i))) (recur (+ i m)) false))))))))
+
+; ---- finding it
+
+(publish (defn ctx-in :doc "Word j of context i of the ones we write (0 what is asked for, 1 the slot, 2 the control pipe, ...)." :in ((u u64) (i u64) (j u64) (v u64)) :out (x unit) :eff (dev) :body (pw32 (+% (+% u 20480) (+% (*% i (uw u 14)) (*% 4 j))) v)))
+(publish (defn usb-pipe :doc "The pipe of the ring r in what is asked for." :in ((u u64) (r u64) (d u64) (ty u64) (burst u64) (mp u64)) :out (x unit) :eff (dev div)
+  :body (let ((b (bit-or (ring-at u r) 1)))
+    (do (ring-new u r) (ctx-in u (+% d 1) 1 (bit-or (bit-or 6 (shl ty 3)) (bit-or (shl burst 8) (shl mp 16)))) (ctx-in u (+% d 1) 2 (bit-and b 4294967295)) (ctx-in u (+% d 1) 3 (shr b 32)) (ctx-in u (+% d 1) 4 (if (= r 1) 8 3072))))))
+(publish (defn usb-shape :doc "The n bytes of page 13 tell how the device is built: is it a disk of the kind we know? Its interface and pipes go into the words 15, 16, 20 to 24; the bursts of its pipes in * 256 + out, 65536 more; 0 if not." :in ((u u64) (n u64)) :out (v u64) :eff (dev div)
+  :body (let ((d (+% u 53248)))
+    (do (uw! u 15 0) (uw! u 16 0)
+      (loop ((i (the u64 0)) (mine false) (last (the u64 0)) (b (the u64 65536)))
+        (let ((l (if (< (+ i 2) n) (pr8 (+% d i)) 0)))
+          (if (or (< l 2) (> (+ i l) n)) (if (and (!= (uw u 15) 0) (!= (uw u 16) 0)) b 0)
+            (let ((x (+% d i)))
+              (let ((ty (pr8 (+% x 1))))
+                (if (= ty 4)
+                  (if (and (!= (uw u 15) 0) (!= (uw u 16) 0)) b
+                    (let ((y (and (= (pr8 (+% x 3)) 0) (and (= (pr8 (+% x 5)) 8) (and (= (pr8 (+% x 6)) 6) (= (pr8 (+% x 7)) 80))))))
+                      (do (if y (do (uw! u 22 (pr8 (+% x 2))) (uw! u 15 0) (uw! u 16 0)) ()) (recur (+ i l) y 0 b))))
+                  (if (and mine (and (= ty 5) (= (bit-and (pr8 (+% x 3)) 3) 2)))
+                    (let ((e (pr8 (+% x 2))) (mp (bit-and (pr16 (+% x 4)) 2047)))
+                      (if (>= e 128) (do (uw! u 15 (+ 1 (* 2 (bit-and e 15)))) (uw! u 20 e) (uw! u 23 mp) (recur (+ i l) true 1 b))
+                        (do (uw! u 16 (* 2 (bit-and e 15))) (uw! u 21 e) (uw! u 24 mp) (recur (+ i l) true 2 b))))
+                    (if (and mine (and (= ty 48) (!= last 0))) (recur (+ i l) true 0 (bit-or b (shl (bit-and (pr8 (+% x 2)) 15) (the u64 (if (= last 1) 8 0)))))
+                      (recur (+ i l) mine 0 b)))))))))))))
+(publish (defn be32 :in ((a u64)) :out (v u64) :eff (dev) :body (bit-or (bit-or (shl (pr8 a) 24) (shl (pr8 (+% a 1)) 16)) (bit-or (shl (pr8 (+% a 2)) 8) (pr8 (+% a 3))))))
+(publish (defn usb-size :doc "The sectors of the disk, once it is ready (5 s at most); 0 if it does not get so, has no medium, or its sectors are not of 512 bytes." :in ((u u64)) :out (n u64) :eff (dev div)
+  :body (let ((t (hw-time)) (d (+% u 53248)))
+    (if (not (loop ()
+          (do (cdb-new u 0)
+            (let ((st (scsi u 6 0 0 false)))
+              (if (= st 0) true
+                (let ((w (if (= st 2) (do (scsi-reset u) 0) (scsi-why u))))
+                  (if (or (= w 570) (> (-% (hw-time) t) 50000000)) false (do (dev-wait 50) (recur))))))))) 0      ; 2, 0x3a: no medium
+      (do (cdb-new u 37)
+        (if (!= (scsi u 10 d 8 false) 0) 0
+          (let ((m (be32 d)) (z (be32 (+% d 4))))
+            (if (!= z 512) 0
+              (if (< m 4294967295) (+ m 1)
+                (do (cdb-new u 158) (cdb! u 1 16) (cdb! u 13 32)
+                  (if (!= (scsi u 16 d 32 false) 0) 0 (+% (bit-or (shl (be32 d) 32) (be32 (+% d 4))) 1)))))))))))) 
+(publish (defn usb-drop :doc "The device in the slot is let go." :in ((u u64)) :out (x unit) :eff (dev div)
+  :body (let ((s (uw u 13))) (if (= s 0) () (do (let ((z (usb-do u 0 (bit-or (shl s 24) 10240)))) ()) (pw64 (+% (+% u 4096) (*% 8 s)) 0) (uw! u 13 0) (uw! u 18 0))))))
+(publish (defn usb-slot :doc "What is at port i (from 0) gets an address: does it answer?" :in ((u u64) (i u64)) :out (ok bool) :eff (dev div)
+  :body (let ((p (+% (uw u 0) (+% 1024 (*% 16 i)))))
+    (do (if (!= (bit-and (pr32 p) 2) 0) ()                                                           ; one of USB 3 is on by itself
+          (do (pw32 p (bit-or (bit-and (pr32 p) 234930688) 16)) (let ((z (reg-wait p 2097152 2097152 1000))) ())))
+        (pw32 p (bit-or (bit-and (pr32 p) 234930688) 16646144)) (dev-wait 20)
+        (let ((sp (bit-and (shr (pr32 p) 10) 15)))
+          (if (or (!= (bit-and (pr32 p) 3) 3) (or (= sp 0) (= sp 2))) false                          ; 2: 1.5 Mbit/s, a keyboard or a mouse
+            (if (!= (usb-do u 0 9216) 1) false
+              (let ((s (bit-and (uw u 26) 255)))
+                (do (uw! u 13 s) (uw! u 19 p) (mem-zero (+% u 20480) 8192) (pw64 (+% (+% u 4096) (*% 8 s)) (+% u 24576))
+                    (ctx-in u 0 1 3) (ctx-in u 1 0 (bit-or 134217728 (shl sp 20))) (ctx-in u 1 1 (shl (+% i 1) 16)) (usb-pipe u 1 1 4 0 (if (<= sp 3) 64 512))
+                    (if (!= (usb-do u (+% u 20480) (bit-or (shl s 24) 11264)) 1) false (do (dev-wait 10) true)))))))))))
+(publish (defn usb-pipes :doc "The pipes of the device at port i (words 15, 16, 23, 24; b: their bursts as usb-shape has them), then it is told to be as its description number cf says." :in ((u u64) (i u64) (cf u64) (b u64)) :out (ok bool) :eff (dev div)
+  :body (let ((di (uw u 15)) (dn (uw u 16)) (s (uw u 13)) (sp (bit-and (shr (pr32 (uw u 19)) 10) 15)))
+    (do (mem-zero (+% u 20480) 4096)
+        (ctx-in u 0 1 (bit-or 1 (bit-or (shl 1 di) (shl 1 dn)))) (ctx-in u 1 0 (bit-or (shl (if (> di dn) di dn) 27) (shl sp 20))) (ctx-in u 1 1 (shl (+% i 1) 16))
+        (usb-pipe u 2 di 6 (bit-and (shr b 8) 15) (uw u 23)) (usb-pipe u 3 dn 2 (bit-and b 15) (uw u 24))
+        (if (!= (usb-do u (+% u 20480) (bit-or (shl s 24) 12288)) 1) false (usb-ask u (bit-or 2304 (shl cf 16)) 0))))))
+(publish (defn usb-port :doc "What is at port i (from 0): the sectors of its disk, 0 if it is none we know." :in ((u u64) (i u64)) :out (n u64) :eff (dev div)
+  :body (if (not (usb-slot u i)) 0
+    (if (not (usb-ask u 2533274823952000 9)) 0                                                       ; 80 06 0200 0000 0009: how it is built
+      (let ((n (min2 1024 (pr16 (+% u 53250)))) (cf (pr8 (+% u 53253))))
+        (if (not (usb-ask u (bit-or 33556096 (shl n 48)) n)) 0
+          (let ((b (usb-shape u n)))
+            (if (= b 0) 0 (if (not (usb-pipes u i cf b)) 0 (let ((z (usb-size u))) (do (uw! u 18 z) z)))))))))))
+(publish (defn usb-off :doc "The controller stops: it writes to memory no more." :in ((u u64)) :out (x unit) :eff (dev div)
+  :body (let ((o (uw u 0))) (if (= o 0) () (do (pw32 o (bit-and (pr32 o) 4294967294)) (let ((z (reg-wait (+% o 4) 1 1 100))) ()) (uw! u 0 0) (uw! u 18 0)))))) 
+(publish (defn usb-find :doc "The registers in PCI of the k-th controller (xHCI); 0 if there is none." :in ((k u64)) :out (r u64) :eff (dev div)
+  :body (loop ((i (the u64 0)) (k k)) (let ((r (pci-find 3075 0 i))) (if (= r 0) 0 (if (= (bit-and (shr (pr32 (+% r 8)) 8) 255) 48) (if (= k 0) r (recur (+ i 1) (- k 1))) (recur (+ i 1) k)))))))
+(publish (defn usb-on :doc "Set the controller r (usb-find) going with the memory at u. Its ports; 0 if it did not." :in ((u u64) (r u64)) :out (n u64) :eff (dev div)
+  :body (let ((c (pci-bar r 0)))
+    (if (= c 0) 0
+      (do (pci-on r)
+        ; the firmware lets go of it (the capability 1), and gets no interrupts of its own from it
+        (loop ((at (*% 4 (shr (pr32 (+% c 16)) 16))) (left (the u64 64)))
+          (if (or (= at 0) (= left 0)) ()
+            (let ((v (pr32 (+% c at))))
+              (do (if (!= (bit-and v 255) 1) ()
+                    (do (pw32 (+% c at) (bit-or v 16777216)) (let ((z (reg-wait (+% c at) 65536 0 1000))) ())
+                        (pw32 (+% c (+% at 4)) (bit-or (bit-and (pr32 (+% c (+% at 4))) 925678) 3758096384))))
+                  (let ((nx (bit-and (shr v 8) 255))) (if (= nx 0) () (recur (+% at (*% 4 nx)) (- left 1))))))))
+        (let ((o (+% c (pr8 c))) (s1 (pr32 (+% c 4))) (s2 (pr32 (+% c 8))) (h1 (pr32 (+% c 16))))
+          (do (pw32 o (bit-and (pr32 o) 4294967294))
+            (if (not (reg-wait (+% o 4) 1 1 100)) 0
+              (do (pw32 o 2) (dev-wait 1)
+                (if (not (and (reg-wait o 2 0 1000) (reg-wait (+% o 4) 2048 0 1000))) 0
+                  (let ((sc (bit-or (shl (bit-and (shr s2 21) 31) 5) (shr s2 27))))
+                    (do (mem-zero u 57344) (mem-zero (+% u 1048576) (*% 4096 sc))
+                        (uw! u 1 (+% c (bit-and (pr32 (+% c 20)) 4294967292))) (uw! u 2 (+% c (bit-and (pr32 (+% c 24)) 4294967264))) (uw! u 4 1) (uw! u 14 (if (= (bit-and h1 4) 0) 32 64)) (uw! u 0 o)
+                        (loop ((i (the u64 0))) (if (>= i sc) () (do (pw64 (+% u (+% 40960 (*% 8 i))) (+% (+% u 1048576) (*% 4096 i))) (recur (+ i 1)))))
+                        (if (= sc 0) () (pw64 (+% u 4096) (+% u 40960)))
+                        (ring-new u 0)
+                        (pw64 (+% u 16384) (+% u 12288)) (pw64 (+% u 16392) 256)
+                        (pw32 (+% o 56) (bit-and s1 255)) (pwq (+% o 48) (+% u 4096)) (pwq (+% o 24) (bit-or (+% u 8192) 1))
+                        (let ((rt (uw u 2))) (do (pw32 (+% rt 40) 1) (pwq (+% rt 56) (bit-or (+% u 12288) 8)) (pwq (+% rt 48) (+% u 16384))))
+                        (pw32 o 1)
+                        (if (reg-wait (+% o 4) 1 0 100) (shr s1 24) 0)))))))))))))

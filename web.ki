@@ -1,0 +1,182 @@
+; web.ki: a server of HTTP/1.1, for a service of kios: (service web (http-serve 80 http-site)) serves the files whose names
+; begin with /www/ (put-file "/www/index.html" "<h1>Hi</h1>") from now on, after each start of the machine too. A site of
+; one's own is a function that takes a connection: it reads the request (http-request), looks at it (http-is) and answers
+; (http-text, http-send, or http-file for a file under /www):
+;   (defn site :in ((c u64)) :out (st u64) :eff (div io fs heap (err oom)) :body (region r (let ((b (new-arr r 8192 (the u8 0))))
+;     (let ((n (http-request c b))) (if (http-is b n "GET /hello") (http-text c 200 "text/plain" "hello") (http-file c b n))))))
+;   (service web (http-serve 80 site))
+; run.sh gives port 80 of kios to port 8088 of this machine (127.0.0.1).
+
+(publish (defn http-listen :doc "Listen at port (1 to 49151): the file that keeps it open, or above 2^63 (2^64 - 98: a program listens there already)." :in ((port u64)) :out (fd u64) :eff (div fs heap (err oom))
+  :body (region h (let ((p (new-arr h 64 (the u8 0)))) (let ((e (put-n p (put-s p 0 "/net/listen/") port))) (os-open p 0 0))))))
+(publish (defn http-accept :doc "Wait for the next connection that came to port and has said something: its file, or above 2^63 if nothing listens there." :in ((port u64)) :out (c u64) :eff (div fs heap (err oom))
+  :body (region h (let ((p (new-arr h 64 (the u8 0)))) (let ((e (put-n p (put-s p 0 "/net/accept/") port))) (os-open p 0 0))))))
+
+(publish (defn http-overdue :doc "Wait for a connection to port that has waited 5 s for someone to take it: its file, or above 2^63 if nothing listens there." :in ((port u64)) :out (c u64) :eff (div fs heap (err oom))
+  :body (region h (let ((p (new-arr h 64 (the u8 0)))) (let ((e (put-n p (put-s p 0 "/net/waited/") port))) (os-open p 0 0))))))
+
+(publish (defn http-line :doc "How long the first line of the request in b[0..n) is without its HTTP/1.1: the method, a blank and the target (GET /hello?x=1)." :rgn (g) :in ((b (& g (arr u8))) (n u64)) :out (e u64) :eff (div)
+  :body (let ((e (http-line-end b 0 n)))
+    (loop ((i e)) (if (= i 0) e (if (= (bt b (- i 1)) 32) (- i 1) (recur (- i 1))))))))
+(publish (defn http-body-len :doc "The Content-Length of the head b[0..h), 0 if it says none; 2^62 if it is no number below that." :rgn (g) :in ((b (& g (arr u8))) (h u64)) :out (n u64) :eff (div)
+  :body (loop ((x (the u64 0)))
+    (if (>= x h) 0
+      (let ((e (http-line-end b x h)))
+        (if (ci-is b x "content-length:")
+          (loop ((i (http-val b x e)) (v (the u64 0)))
+            (if (or (>= i e) (= (bt b i) 32)) v (let ((c (cast u64 (bt b i)))) (if (or (< c 48) (> c 57) (> v 400000000000000000)) 4611686018427387904 (recur (+ i 1) (+ (* v 10) (- c 48)))))))
+          (recur (+ e 2))))))))
+(publish (defn http-say :doc "Write a line about the connection c to the output, in one piece (others may write meanwhile): #c, then b[0..n), or the number n if b is empty." :rgn (g) :in ((c u64) (b (& g (arr u8))) (n u64)) :out (u unit) :eff (div fs heap (err oom))
+  :body (region h (let ((l (new-arr h 256 (the u8 0))))
+    (let ((e (put-b l (put-n l (put-b l 0 35) c) 32)))
+      (let ((e2 (if (= (len b) 0) (put-n l e n) (loop ((i (the u64 0)) (q e)) (if (or (>= i n) (>= q 255)) q (recur (+ i 1) (put-b l q (cast u64 (bt b i)))))))))
+        (let ((w (write-all 1 l (put-b l e2 10)))) ())))))))
+(publish (defn http-request
+  :doc "Read the request of the connection c into b, its body with it: how many bytes; 0 if it did not come whole or b is too small. Its first line goes to the output, after # and the number of c. The body begins at (reply-head-end b n)."
+  :rgn (g) :in ((c u64) (b (&! g (arr u8)))) :out (n u64) :eff (div fs heap (err oom))
+  :body (let ((n (loop ((n (the u64 0)))
+                   (let ((h (reply-head-end b n)))
+                     (if (and (> h 0) (>= n (+ h (http-body-len b h)))) n
+                       (if (>= n (len b)) 0
+                         (let ((m (os-read c b n (- (len b) n)))) (if (or (= m 0) (> m (len b))) 0 (recur (+ n m))))))))))
+    (do (if (= n 0) () (http-say c b (http-line b n))) n))))
+(publish (defn http-is :doc "Is the request in b[0..n) the one s says: a method and a path (\"GET /hello\"), whatever follows a ? in its target?" :rgn (g a) :in ((b (& g (arr u8))) (n u64) (s (& a str))) :out (y bool) :eff (div)
+  :body (let ((e (http-line b n)))
+    (if (< e (len s)) false
+      (loop ((i (the u64 0))) (if (>= i (len s)) (or (= i e) (= (bt b i) 63)) (if (= (cast u64 (bt b i)) (cast u64 (get s i))) (recur (+ i 1)) false)))))))
+
+(publish (defn http-reason :doc "The words for a status." :in ((st u64)) :out (s (& static str)) :eff ()
+  :body (if (= st 200) "OK" (if (= st 201) "Created" (if (= st 302) "Found" (if (= st 400) "Bad Request" (if (= st 401) "Unauthorized" (if (= st 403) "Forbidden" (if (= st 404) "Not Found" (if (= st 405) "Method Not Allowed" (if (= st 500) "Internal Server Error" (if (= st 503) "Service Unavailable" "Other"))))))))))))
+(publish (defn http-head :doc "Send the head of an answer on c: the status st, the type of the body and its length n. Did it all go?" :rgn (a) :in ((c u64) (st u64) (type (& a str)) (n u64)) :out (ok bool) :eff (div fs heap (err oom))
+  :body (region h (let ((b (new-arr h 512 (the u8 0))))
+    (let ((e (put-crlf b (put-s b (put-b b (put-n b (put-s b 0 "HTTP/1.1 ") st) 32) (http-reason st)))))
+      (let ((e2 (put-crlf b (put-n b (put-s b (put-crlf b (put-s b (put-s b e "Content-Type: ") type)) "Content-Length: ") n))))
+        (write-all c b (put-crlf b (put-crlf b (put-s b e2 "Connection: close"))))))))))
+(publish (defn http-send :doc "Answer on c with the status st and the body b[0..n) of the type type (\"text/html; charset=utf-8\"): st, or 0 if it did not all go." :rgn (a g) :in ((c u64) (st u64) (type (& a str)) (b (& g (arr u8))) (n u64)) :out (r u64) :eff (div fs heap (err oom))
+  :body (if (and (http-head c st type n) (write-all c b n)) st 0)))
+(publish (defn http-text :doc "Answer on c with the status st and the string s of the type type: st, or 0 if it did not all go." :rgn (a g) :in ((c u64) (st u64) (type (& a str)) (s (& g str))) :out (r u64) :eff (div fs heap (err oom))
+  :body (region h (let ((b (new-arr h (+ (len s) 1) (the u8 0)))) (let ((n (put-s b 0 s))) (http-send c st type b n))))))
+
+; An answer whose length is not known yet, sent piece by piece as it is made (what a model writes, token by token):
+;   (do (http-stream c 200 "text/event-stream") ... (http-event c b n) for each piece ... (http-stream-end c))
+; Each piece is on its way at once. One that gives false says that the client is gone: there is no use in going on.
+
+(publish (defn put-x :doc "Write n in hexadecimal into b from at; where it ends." :rgn (g) :in ((b (&! g (arr u8))) (at u64) (n u64)) :out (e u64) :eff (div)
+  :body (let ((d (bit-and n 15))) (put-b b (if (< n 16) at (put-x b at (shr n 4))) (+ d (the u64 (if (< d 10) 48 87)))))))
+(publish (defn http-stream :doc "Send the head of an answer on c that comes in pieces (http-chunk, http-event), its length not known: the status st and the type of the body (\"text/event-stream\" for http-event). Did it all go? The client must speak HTTP/1.1 (chunked)." :rgn (a) :in ((c u64) (st u64) (type (& a str))) :out (ok bool) :eff (div fs heap (err oom))
+  :body (region h (let ((b (new-arr h 512 (the u8 0))))
+    (let ((e (put-crlf b (put-s b (put-b b (put-n b (put-s b 0 "HTTP/1.1 ") st) 32) (http-reason st)))))
+      (let ((e2 (put-crlf b (put-s b (put-crlf b (put-s b (put-s b e "Content-Type: ") type)) "Transfer-Encoding: chunked"))))
+        (write-all c b (put-crlf b (put-crlf b (put-s b (put-crlf b (put-s b e2 "Cache-Control: no-cache")) "Connection: close"))))))))))
+(publish (defn http-chunk :doc "Send b[0..n), the next piece of the answer http-stream began on c (nothing if n is 0). false: the client is gone." :rgn (g) :in ((c u64) (b (& g (arr u8))) (n u64)) :out (ok bool) :eff (div fs heap (err oom))
+  :body (let ((m (min2 n (len b))))
+    (if (= m 0) true
+      ; in one write, so that it is one segment if it is small
+      (region h (let ((o (new-arr h (+ m 24) (the u8 0))))
+        (let ((e (put-crlf o (put-x o 0 m))))
+          (let ((q (loop ((i (the u64 0)) (q e)) (if (>= i m) q (recur (+ i 1) (put-b o q (cast u64 (bt b i))))))))
+            (write-all c o (put-crlf o q))))))))))
+(publish (defn http-event :doc "Send b[0..n) as an event of text/event-stream (server-sent events: data: and the bytes, each line of them so, then an empty line) on c, after http-stream. false: the client is gone." :rgn (g) :in ((c u64) (b (& g (arr u8))) (n u64)) :out (ok bool) :eff (div fs heap (err oom))
+  :body (let ((m (min2 n (len b))))
+    (let ((lines (loop ((i (the u64 0)) (l (the u64 1))) (if (>= i m) l (recur (+ i 1) (if (or (= (bt b i) 10) (= (bt b i) 13)) (+ l 1) l))))))
+      (region h (let ((o (new-arr h (+ m (+ (* 6 lines) 2)) (the u8 0))))
+        (let ((q (loop ((i (the u64 0)) (q (put-s o 0 "data: ")))
+                   (if (>= i m) q
+                     (let ((x (cast u64 (bt b i))))
+                       ; a line ends with LF, CR LF or CR
+                       (if (and (= x 13) (< (+ i 1) m) (= (bt b (+ i 1)) 10)) (recur (+ i 1) q)
+                         (if (or (= x 10) (= x 13)) (recur (+ i 1) (put-s o (put-b o q 10) "data: "))
+                           (recur (+ i 1) (put-b o q x)))))))))
+          (http-chunk c o (put-b o (put-b o q 10) 10)))))))))
+(publish (defn http-stream-end :doc "End the answer http-stream began on c. A client that does not get this knows that the answer is not whole. Did it go?" :in ((c u64)) :out (ok bool) :eff (div fs heap (err oom))
+  :body (region h (let ((b (new-arr h 8 (the u8 0)))) (write-all c b (put-crlf b (put-crlf b (put-b b 0 48))))))))
+
+(publish (defn web-ends :doc "Do the bytes b[0..e) end with s?" :rgn (g a) :in ((b (& g (arr u8))) (e u64) (s (& a str))) :out (y bool) :eff (div)
+  :body (if (< e (len s)) false (ci-is b (- e (len s)) s))))
+(publish (defn web-type :doc "The type of the file named b[0..e), by how its name ends." :rgn (g) :in ((b (& g (arr u8))) (e u64)) :out (s (& static str)) :eff (div)
+  :body (if (or (web-ends b e ".html") (web-ends b e ".htm")) "text/html; charset=utf-8" (if (web-ends b e ".css") "text/css" (if (web-ends b e ".js") "text/javascript" (if (web-ends b e ".json") "application/json"
+        (if (web-ends b e ".svg") "image/svg+xml" (if (web-ends b e ".png") "image/png" (if (or (web-ends b e ".jpg") (web-ends b e ".jpeg")) "image/jpeg" (if (web-ends b e ".gif") "image/gif" (if (web-ends b e ".wasm") "application/wasm"
+        (if (or (web-ends b e ".txt") (web-ends b e ".md") (web-ends b e ".ki")) "text/plain; charset=utf-8" "application/octet-stream"))))))))))))
+
+(publish (defn http-files
+  :doc "Go through the files under /www/: with want 0 write a list of links to them into o from at, and give where it ends; with want 1 the length of the one named p (ended by a 0 byte), 2^64 - 1 if there is none."
+  :rgn (g a) :in ((o (&! g (arr u8))) (at u64) (want u64) (p (& a (arr u8)))) :out (r u64) :eff (div fs heap (err oom))
+  :body (region h
+    (let ((d (new-arr h 2 (the u8 47))) (b (new-arr h 8192 (the u8 0))) (none (the u64 (if (= want 1) 18446744073709551615 at))))
+      (do (set-at d 1 0)
+        (let ((fd (os-open d 0 0)))
+          (if (> fd 1000000) none
+            (let ((m (os-dents fd b 0 8192)))
+              (do (os-close fd)
+                (if (> m 8192) none
+                  (loop ((x (the u64 0)) (e none))
+                    (if (>= (+ x 19) m) e
+                      (let ((rl (+ (cast u64 (get b (+ x 16))) (shl (cast u64 (get b (+ x 17))) 8))))
+                        (if (= rl 0) e
+                          (let ((ne (loop ((i (+ x 19))) (if (or (>= i (+ x rl)) (= (bt b i) 0)) i (recur (+ i 1))))) (s (+ x 19)))
+                            (if (= want 1)
+                              ; the names of getdents64 have no first /
+                              (if (loop ((i s) (j (the u64 1))) (if (>= i ne) (= (bt p j) 0) (if (= (bt b i) (bt p j)) (recur (+ i 1) (+ j 1)) false))) (le64 b x) (recur (+ x rl) e))
+                              (if (not (ci-is b s "www/")) (recur (+ x rl) e)
+                                (let ((q (loop ((i (+ s 3)) (q (put-s o e "<li><a href=\""))) (if (>= i ne) (put-s o q "\">") (recur (+ i 1) (put-b o q (cast u64 (get b i))))))))
+                                  (let ((q2 (loop ((i (+ s 4)) (q q)) (if (>= i ne) q (recur (+ i 1) (put-b o q (cast u64 (get b i))))))))
+                                    (recur (+ x rl) (put-s o (put-n o (put-s o q2 "</a> ") (le64 b x)) " bytes</li>\n")))))))))))))))))))))
+
+(publish (defn http-front :doc "Answer on c with the page of a kios that has no /www/index.html: the time and the files under /www/." :in ((c u64)) :out (st u64) :eff (div fs heap (err oom))
+  :body (region h (let ((b (new-arr h 16384 (the u8 0))) (z (new-arr h 1 (the u8 0))))
+    (let ((e (put-s b 0 "<!doctype html><meta charset=utf-8><title>kios</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:40em;margin:3em auto;padding:0 1em}</style><h1>kios</h1><p>This page is served by an operating system written in Ki. Its clock says ")))
+      (let ((e2 (put-s b (put-n b e (unix-time)) " s since 1970.</p><p>A file named <code>/www/index.html</code> would take the place of this page. Files here:</p><ul>")))
+        (let ((n (put-s b (http-files b e2 0 z) "</ul>\n"))) (http-send c 200 "text/html; charset=utf-8" b n))))))))
+
+(publish (defn http-file
+  :doc "Answer the request b[0..n) (http-request) of the connection c with the file its path names under /www (GET and HEAD; a path that ends with / means its index.html): 200, 400, 404 or 405, or 0 if it did not all go."
+  :rgn (g) :in ((c u64) (b (& g (arr u8))) (n u64)) :out (st u64) :eff (div fs heap (err oom))
+  :body (let ((e (http-line b n)) (isget (ci-is b 0 "GET /")) (ishead (ci-is b 0 "HEAD /")))
+    (if (= n 0) (http-text c 400 "text/plain" "400 Bad Request\n")
+    (if (not (or isget ishead)) (http-text c 405 "text/plain" "405 Method Not Allowed\n")
+      (region h
+        (let ((p (new-arr h 80 (the u8 0))) (o (new-arr h 65536 (the u8 0))))
+          (let ((q (loop ((i (the u64 (if isget 4 5))) (q (put-s p 0 "/www"))) (if (or (>= i e) (>= q 62) (= (bt b i) 63)) (if (= (bt p (- q 1)) 47) (put-s p q "index.html") q) (recur (+ i 1) (put-b p q (cast u64 (get b i))))))))
+            (let ((sz (if (> q 62) 18446744073709551615 (http-files o 0 1 p))))
+              (if (= sz 18446744073709551615)
+                (if (and (web-ends p q "/index.html") (= q 15)) (http-front c) (http-text c 404 "text/plain" "404 Not Found\n"))
+                (let ((f (os-open p 0 0)))
+                  (if (> f 1000000) (http-text c 404 "text/plain" "404 Not Found\n")
+                    (let ((ok (if (not (http-head c 200 (web-type p q) sz)) false
+                                (if ishead true
+                                  (loop ((left sz)) (if (= left 0) true
+                                    (let ((m (os-read f o 0 (min2 left 65536)))) (if (or (= m 0) (> m 65536)) false (if (write-all c o m) (recur (- left m)) false)))))))))
+                      (do (os-close f) (if ok 200 0)))))))))))))))
+
+(publish (defn http-site :doc "The site that is the files under /www/ (http-file), for http-serve." :in ((c u64)) :out (st u64) :eff (div io fs heap (err oom))
+  :body (region h (let ((b (new-arr h 8192 (the u8 0)))) (let ((n (http-request c b))) (http-file c b n))))))
+
+(publish (defn http-work
+  :doc "Take the connections that come to port one after another: each is given to site, its status written to the output, then closed. It ends when nothing listens at port any more."
+  :in ((port u64) (site (-> (u64) u64 (div io fs heap (err oom))))) :out (u unit) :eff (div io fs heap)
+  :body (loop ()
+    (let ((c (try (http-accept port) (catch (e oom) 18446744073709551615))))
+      (if (> c 1000000) ()
+        (do (try (let ((st (site c))) (region h (let ((z (new-arr h 0 (the u8 0)))) (http-say c z st)))) (catch (e oom) ()))
+            (os-close c)
+            (recur)))))))
+
+(publish (defn http-busy :doc "Answer 503 to the connections to port that have waited 5 s with no one free to serve them. It ends when nothing listens at port any more." :in ((port u64)) :out (u unit) :eff (div fs heap)
+  :body (loop ()
+    (let ((c (try (http-overdue port) (catch (e oom) 18446744073709551615))))
+      (if (> c 1000000) ()
+        (do (try (region h (let ((z (new-arr h 0 (the u8 0)))) (http-say c z (http-text c 503 "text/plain" "503 Service Unavailable: busy, try again\n")))) (catch (e oom) ()))
+            (os-close c)
+            (recur)))))))
+
+(publish (defn http-team :doc "2^d of http-work at the same time, each in a thread." :in ((port u64) (site (-> (u64) u64 (div io fs heap (err oom)))) (d u64)) :out (u unit) :eff (div io fs heap)
+  :body (if (= d 0) (http-work port site) (par (http-team port site (- d 1)) (http-team port site (- d 1))))))
+
+(publish (defn http-serve-n :doc "http-serve with 2^d connections served at the same time." :in ((port u64) (site (-> (u64) u64 (div io fs heap (err oom)))) (d u64)) :out (n u64) :eff (div io fs heap (err oom))
+  :body (let ((l (http-listen port)))
+    (if (> l 1000000) (do (out-s "cannot listen at port ") (out-n port) (os-put 10) (- 0 port))
+      (do (par (http-busy port) (http-team port site d)) 0)))))
+(publish (defn http-serve
+  :doc "Listen at port and give each connection to the function site, which reads the request and answers (see http-site); then close it. 8 are served at the same time, each by a thread, so that a slow one does not hold the others; more wait for their turn, and get 503 after 5 s. If site aborts, its connection is closed, the others are served to the end, and the service goes on in a new process. It does not end, but for a port that cannot be listened at: then it stops (an abort), so that a service tries again."
+  :in ((port u64) (site (-> (u64) u64 (div io fs heap (err oom))))) :out (n u64) :eff (div io fs heap (err oom))
+  :body (http-serve-n port site 3)))

@@ -1,0 +1,16 @@
+; nic.ki: the network card, whichever it is: of Intel (igb.ki, kind 0), of Realtek (rtl.ki, kinds 1 to 3) or on USB (usbnet.ki, kind 4: nic 0 is the
+; memory of usb.ki). nic is the array all have.
+(import pc igb rtl usb usbnet)
+
+(publish (defn nic-find :doc "The registers in PCI of the first card the drivers know, one of Intel before one of Realtek; 0 if there is none." :in () :out (r u64) :eff (dev div)
+  :body (let ((r (igb-find))) (if (= r 0) (rtl-find) r))))
+(publish (defn nic-init :doc "Set the card r (nic-find) going with the nic-room bytes at ram. Did it?" :rgn (g) :in ((nic (&! g (arr u64))) (r u64) (ram u64)) :out (ok bool) :eff (dev io div)
+  :body (if (= (bit-and (pr32 r) 65535) 4332) (rtl-init nic r ram) (if (= (pci-bar r 0) 0) false (do (set-at nic 8 0) (igb-init nic r ram))))))
+(publish (defn nic-link :doc "The speed of the link in Mbit/s, 0 if there is none." :rgn (g) :in ((nic (& g (arr u64)))) :out (v u64) :eff (dev)
+  :body (if (= (get nic 8) 0) (igb-link nic) (if (= (get nic 8) 4) (let ((s (bit-and (shr (pr32 (uw (get nic 0) 19)) 10) 15))) (if (= s 1) 12 (if (= s 3) 480 5000))) (rtl-link (get nic 0) (get nic 8))))))
+(publish (defn nic-send :doc "Send the frame a[0..n) (at most 1990 bytes); it is lost if 200 wait already." :rgn (g a) :in ((nic (&! g (arr u64))) (a (& a (arr u8))) (n u64)) :out (u unit) :eff (dev div)
+  :body (if (= (get nic 8) 0) (igb-send nic a n) (if (!= (get nic 8) 4) (rtl-send nic a n)
+    (let ((p (net-place (get nic 0) n))) (if (or (= p 0) (> n (len a))) () (do (loop ((j (the u64 0))) (if (>= j n) () (do (pw8 (+% p j) (cast u64 (get a j))) (recur (+ j 1))))) (net-go (get nic 0) n))))))))
+(publish (defn nic-recv :doc "The next frame that came into a: its length, 0 if none did." :rgn (g a) :in ((nic (&! g (arr u64))) (a (&! a (arr u8)))) :out (n u64) :eff (dev div)
+  :body (if (= (get nic 8) 0) (igb-recv nic a) (if (!= (get nic 8) 4) (rtl-recv nic a)
+    (let ((p (net-next (get nic 0)))) (if (= p 0) 0 (let ((n (min2 (len a) (nw (get nic 0) 10)))) (do (loop ((j (the u64 0))) (if (>= j n) () (do (set-at a j (cast% u8 (pr8 (+% p j)))) (recur (+ j 1))))) n))))))))

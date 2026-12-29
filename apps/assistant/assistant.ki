@@ -1,0 +1,23 @@
+; assistant.ki: a program on top of kios, small enough to read as an example (docs/apps.md): the resident is the assistant of one person.
+;   (assistant-new)                      its journals, who the resident is, what it is shown, the briefing of the morning. Again after an update: what is there stays
+
+(publish (defn assistant-journals :doc "The journals of a person's life, those that are not there yet." :in () :out (n u64) :eff (div io fs heap (err oom))
+  :body (do (let ((z (world-new))) ())
+    (journal-need "people" "The people the owner knows, one entry a person." "{'name':'text* the full name','relation':'text what they are to the owner, in their words: friend, neighbour, sister, dentist','born':'date the year 0001: it is not known','phone':'text','mail':'text','about':'text'}")
+    (journal-need "places" "Places, one entry a place." "{'name':'text*','kind':'symbol* home, work, cafe, shop, doctor, other','address':'text','about':'text'}")
+    (journal-need "todos" "What the owner has to do." "{'title':'text what to do','due':'date by when','status':'symbol* open, done, cancelled','every':'symbol day, week, month, year: it comes again; none: once','about':'text'}")
+    (journal-need "events" "What happened or will happen at a time." "{'title':'text','start':'time*','end':'time','every':'symbol day, week, month, year: it comes again; none: once','about':'text'}")
+    (journal-need "events-people" "Who was or will be at an event." "{'event':'ref* events','person':'ref* people','role':'symbol'}")
+    (journal-need "events-places" "Where an event was or will be." "{'event':'ref* events','place':'ref* places'}")
+    (journal-need "todos-people" "Whom a todo concerns." "{'todo':'ref* todos','person':'ref* people'}")
+    0)))
+(publish (defn assistant-persona :doc "Who the resident is here (the setting persona)." :in () :out (s (& static str)) :eff () :body "You are the owner's personal assistant. Their life is kept in the journals.
+{\"do\":\"add\",\"journal\":\"todos\",\"fields\":{\"title\":\"Pay the rent\",\"due\":\"tomorrow\",\"status\":\"open\"}}
+{\"do\":\"add\",\"journal\":\"events\",\"fields\":{\"title\":\"Dinner with Ann\",\"start\":\"2026-12-24 19:00\"}}
+{\"do\":\"add\",\"journal\":\"people\",\"fields\":{\"name\":\"Ann Smith\",\"relation\":\"friend\",\"born\":\"1990-05-17\"}}
+- Something to do: add to todos. A meeting: events. A person: people, after a search that finds none."))
+(publish (defn assistant-look :doc "What the resident is shown before each work (the setting look)." :in () :out (s (& static str)) :eff () :body "Today and tomorrow (agenda): {\"do\":\"agenda\"}
+Open todos, the first due first: {\"do\":\"find\",\"journal\":\"todos\",\"limit\":40,\"order\":\"due\",\"where\":{\"status\":\"open\"}}"))
+(publish (defn assistant-new :doc "Make this machine a personal assistant: its journals, who the resident is, what it is shown, the briefing each morning at 8." :in () :out (n u64) :eff (div io fs heap (err oom))
+  :body (do (let ((z (assistant-journals))) ()) (let ((z (setting-new "persona" (assistant-persona)))) ()) (let ((z (setting-new "look" (assistant-look)))) ())
+    (world "{'do':'add','journal':'tasks','key':'briefing','fields':{'text':'The briefing of the morning: tell the owner in a few lines what the day has: todos late and due today, events of today and tomorrow, birthdays of the week. The request agenda gives all of it. If there is nothing, say so in one line.','due':'2026-01-01 08:00','status':'open','every':1,'space':'home'}}"))))

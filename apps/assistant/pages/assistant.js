@@ -1,0 +1,12 @@
+kios.page({name:'today',title:'Today',order:2,async show(me){const d=new Date(),iso=x=>new Date(x-x.getTimezoneOffset()*6e4).toISOString().slice(0,10),t=iso(d),w=iso(new Date(+d+7*864e5));
+ const td=await rows({do:'find',journal:'todos',where:{status:'open'},order:'due',limit:200}),ag=await rows({do:'agenda',from:t,to:w});if(me!=turn)return;
+ const ev=ag.filter(o=>o.what!='todo'),more=ag.filter(o=>o.what=='todo'&&!o.entry.startsWith('todos:')),i=$('input',{placeholder:T('A new todo')}),u=$('input',{type:'date',style:'flex:0 0 10em','aria-label':T('due')});
+ const age=o=>o.born&&!o.born.startsWith('0001')?', '+(o.on.slice(0,4)-o.born.slice(0,4)):'',again=o=>o.every?$('span',{className:'dim'},' ↻ '+T(o.every)):null;
+ main.append($('h2',{},T('Events of the week')),...(ev.length?ev.map(o=>$('div',{className:'r'},$('span',{className:'dim'},o.on),$('div',{},link(o.entry,o.what=='birthday'?'🎂 '+o.name+age(o):o.title||o.entry),again(o)))):[none('Nothing.')]),$('h2',{},T('Todos')),
+ $('form',{onsubmit:async e=>{e.preventDefault();if(!i.value.trim())return;const f={title:i.value.trim(),status:'open'};if(u.value)f.due=u.value;try{await add('todos',f);go('today')}catch(x){fail(x)}}},i,u,$('button',{className:'b'},T('Add'))),
+ ...td.map(o=>$('div',{className:'r'},$('input',{type:'checkbox','aria-label':T('done'),onchange:async()=>{try{await change(o.entry,{status:'done'});go('today')}catch(e){fail(e)}}}),$('div',{},link(o.entry,o.title||o.entry),again(o)),$('span',{className:o.due<t?'late':'dim'},o.due||''))),
+ ...more.map(o=>$('div',{className:'r'},$('div',{},link(o.entry,o.title||o.entry)),$('span',{className:o.late?'late':'dim'},o.due||''))))}});
+kios.page({name:'people',title:'People',order:3,async show(me,q){const i=$('input',{placeholder:T('Name'),value:q||''});main.append($('form',{onsubmit:e=>{e.preventDefault();go('people',i.value.trim())}},i,$('button',{className:'b'},T('Search'))));
+ const l=await rows({do:'find',journal:'people',order:'name',limit:300,...(q?{where:{name:{has:q}}}:{})});if(me!=turn)return;main.append(l.length?table(l,['name','relation','phone','born']):none())}});
+kios.page({name:'places',title:'Places',order:4,async show(me){const l=await rows({do:'find',journal:'places',order:'name',limit:300});if(me!=turn)return;main.append(l.length?table(l,['name','kind','address']):none())}});
+kios.page({name:'events',title:'Events',order:5,async show(me){const l=await rows({do:'find',journal:'events',order:'start',limit:300});if(me!=turn)return;main.append(l.length?table(l.reverse(),['title','start','about']):none())}});

@@ -1,0 +1,258 @@
+; lib.ki: what kios puts into every session at its start: helpers for bytes and connections, and ask — a question to
+; Claude through proxy.py on the machine qemu runs on (10.0.2.2), which holds the key and speaks HTTPS.
+;   (ask "What is a page table?")        the answer is printed; the result is the HTTP status (200)
+
+(publish (defn put-s :doc "Write the string s into b from at; where it ends." :rgn (g a) :in ((b (&! g (arr u8))) (at u64) (s (& a str))) :out (e u64) :eff (div)
+  :body (loop ((i (the u64 0))) (if (or (>= i (len s)) (>= (+ at i) (len b))) (+ at i) (do (set-at b (+ at i) (get s i)) (recur (+ i 1)))))))
+(publish (defn put-b :doc "Write the byte c into b at at: at + 1." :rgn (g) :in ((b (&! g (arr u8))) (at u64) (c u64)) :out (e u64) :eff ()
+  :body (if (< at (len b)) (do (set-at b at (cast% u8 c)) (+ at 1)) at)))
+(publish (defn put-n :doc "Write n in decimal into b from at; where it ends." :rgn (g) :in ((b (&! g (arr u8))) (at u64) (n u64)) :out (e u64) :eff (div)
+  :body (put-b b (if (< n 10) at (put-n b at (/ n 10))) (+ 48 (mod n 10)))))
+(publish (defn put-crlf :doc "Write CR LF into b at at." :rgn (g) :in ((b (&! g (arr u8))) (at u64)) :out (e u64) :eff () :body (put-b b (put-b b at 13) 10)))
+(publish (defn try-u64
+  :doc "f of x, tried: what it gives, or d if it stops (an index, an overflow, a division), makes more than 100 million steps (calls and rounds of loops), takes more than 64 MiB or goes too deep. The program goes on either way. (try (guard steps bytes e) (catch (why u64) ...)) does it for any e and tells why: 1 a stop, 2 memory, 3 steps, 4 the stack."
+  :in ((f (-> (u64) u64 (div))) (x u64) (d u64)) :out (r u64) :eff (div)
+  :body (try (guard 100000000 67108864 (f x)) (catch (why u64) d))))
+(publish (defn min2 :in ((a u64) (b u64)) :out (v u64) :eff () :body (if (< a b) a b)))
+
+; ---- bytes: numbers in them, parts of them, the heads of HTTP
+
+(publish (defn bt :doc "The byte of b at i, 0 past its end." :rgn (g) :in ((b (& g (arr u8))) (i u64)) :out (v u64) :eff () :body (if (< i (len b)) (cast u64 (get b i)) 0)))
+(publish (defn hx1 :doc "The value of a hexadecimal digit." :in ((c u64)) :out (v u64) :eff () :body (if (<= c 57) (-% c 48) (if (<= c 70) (-% c 55) (-% c 87)))))
+(publish (defn lower :in ((c u64)) :out (d u64) :eff () :body (if (and (>= c 65) (<= c 90)) (+ c 32) c)))
+(publish (defn digits :rgn (g) :in ((b (& g (arr u8))) (p u64) (n u64)) :out (v u64) :eff (div)
+  :body (loop ((i (the u64 0)) (v (the u64 0))) (if (>= i n) v (recur (+ i 1) (+ (* v 10) (-% (bt b (+ p i)) 48)))))))
+(publish (defn hex-into :doc "Write the bytes written in hexadecimal in s into b from at: where they end." :rgn (g a) :in ((b (&! g (arr u8))) (at u64) (s (& a str))) :out (e u64) :eff (div)
+  :body (loop ((i (the u64 0)))
+    (if (or (>= (+ (* 2 i) 1) (len s)) (>= (+ at i) (len b))) (+ at i)
+      (do (set-at b (+ at i) (cast% u8 (+ (* 16 (hx1 (cast u64 (get s (* 2 i))))) (hx1 (cast u64 (get s (+ (* 2 i) 1))))))) (recur (+ i 1)))))))
+(publish (defn tls-g16 :rgn (g) :in ((b (& g (arr u8))) (i u64)) :out (v u64) :eff () :body (bit-or (shl (cast u64 (get b i)) 8) (cast u64 (get b (+ i 1))))))
+(publish (defn tls-p16 :doc "Write v as 2 bytes, the high first: at + 2." :rgn (g) :in ((b (&! g (arr u8))) (at u64) (v u64)) :out (e u64) :eff ()
+  :body (do (set-at b at (cast% u8 (shr v 8))) (set-at b (+ at 1) (cast% u8 v)) (+ at 2))))
+(publish (defn tls-cp :doc "Copy s[sa..sa+n) into d from da: da + n." :rgn (g h) :in ((d (&! g (arr u8))) (da u64) (s (& h (arr u8))) (sa u64) (n u64)) :out (e u64) :eff (div)
+  :body (loop ((i (the u64 0))) (if (>= i n) (+ da n) (do (set-at d (+ da i) (get s (+ sa i))) (recur (+ i 1)))))))
+(publish (defn tls-same :doc "Are a[ia..ia+n) and b[ib..ib+n) the same (looked at to the end)?" :rgn (g h) :in ((a (& g (arr u8))) (ia u64) (b (& h (arr u8))) (ib u64) (n u64)) :out (y bool) :eff (div)
+  :body (= 0 (loop ((i (the u64 0)) (d (the u64 0))) (if (>= i n) d (recur (+ i 1) (bit-or d (bit-xor (cast u64 (get a (+ ia i))) (cast u64 (get b (+ ib i)))))))))))
+(publish (defn ci-is :doc "Are the bytes of b from p the string s, the case of letters aside?" :rgn (g a) :in ((b (& g (arr u8))) (p u64) (s (& a str))) :out (y bool) :eff (div)
+  :body (loop ((i (the u64 0))) (if (>= i (len s)) true (if (= (lower (bt b (+ p i))) (lower (cast u64 (get s i)))) (recur (+ i 1)) false)))))
+(publish (defn str-same :rgn (a b) :in ((x (& a str)) (y (& b str))) :out (s bool) :eff (div)
+  :body (and (= (len x) (len y)) (loop ((i (the u64 0))) (if (>= i (len x)) true (if (= (get x i) (get y i)) (recur (+ i 1)) false))))))
+(publish (defn http-line-end :doc "Where the CR at or after x in b[0..e) is (e if none)." :rgn (g) :in ((b (& g (arr u8))) (x u64) (e u64)) :out (i u64) :eff (div)
+  :body (loop ((i x)) (if (or (>= i e) (= (bt b i) 13)) i (recur (+ i 1))))))
+(publish (defn reply-head-end :doc "Where the body begins in the reply b[0..n): after the first empty line; 0 if it has not come yet." :rgn (g) :in ((b (& g (arr u8))) (n u64)) :out (e u64) :eff (div)
+  :body (loop ((i (the u64 3))) (if (>= i n) 0 (if (and (= (bt b i) 10) (= (bt b (- i 1)) 13) (= (bt b (- i 2)) 10) (= (bt b (- i 3)) 13)) (+ i 1) (recur (+ i 1)))))))
+(publish (defn http-val :doc "Where the value of the header line at x begins (after its colon and spaces)." :rgn (g) :in ((b (& g (arr u8))) (x u64) (e u64)) :out (v u64) :eff (div)
+  :body (let ((c (loop ((i x)) (if (or (>= i e) (= (bt b i) 58)) (+ i 1) (recur (+ i 1))))))
+    (loop ((i c)) (if (and (< i e) (or (= (bt b i) 32) (= (bt b i) 9))) (recur (+ i 1)) i)))))
+
+(publish (defn dial :doc "A connection to port of the machine qemu runs on (10.0.2.2): its file, or above 2^63 if there is none."
+  :in ((port u64)) :out (fd u64) :eff (div fs heap (err oom))
+  :body (region h (let ((p (new-arr h 64 (the u8 0)))) (let ((e (put-n p (put-s p 0 "/net/tcp/10.0.2.2/") port))) (os-open p 0 0))))))
+(publish (defn write-all :doc "Write b[0..n) to fd, all of it: true if it all went." :rgn (g) :in ((fd u64) (b (& g (arr u8))) (n u64)) :out (ok bool) :eff (div fs)
+  :body (loop ((at (the u64 0))) (if (>= at n) true (let ((m (os-write fd b at (- n at)))) (if (or (= m 0) (> m n)) false (recur (+ at m))))))))
+(publish (defn read-all :doc "Read from fd into b until the end (or until b is full): how many bytes." :rgn (g) :in ((fd u64) (b (&! g (arr u8)))) :out (n u64) :eff (div fs)
+  :body (loop ((at (the u64 0))) (if (>= at (len b)) at (let ((m (os-read fd b at (- (len b) at)))) (if (or (= m 0) (> m (len b))) at (recur (+ at m))))))))
+
+; ---- randomness, time, names: /dev/random, /dev/time, DNS over /net/udp
+
+(publish (defn random-fill :doc "Fill b with random bytes (from the virtio-rng device of qemu, which takes them from this machine): true if it could." :rgn (g) :in ((b (&! g (arr u8)))) :out (ok bool) :eff (div fs heap (err oom))
+  :body (let ((fd (region h (let ((p (new-arr h 16 (the u8 0)))) (let ((e (put-s p 0 "/dev/random"))) (os-open p 0 0))))))
+    (if (> fd 9223372036854775807) false
+      (let ((m (os-read fd b 0 (len b)))) (do (os-close fd) (= m (len b))))))))
+(publish (defn random-u64 :doc "A random number of 64 bits (0 if there is no randomness: see random-fill)." :in () :out (v u64) :eff (div fs heap (err oom))
+  :body (region h (let ((b (new-arr h 8 (the u8 0))))
+    (if (random-fill b) (loop ((i (the u64 0)) (v (the u64 0))) (if (>= i 8) v (recur (+ i 1) (bit-or (shl v 8) (cast u64 (get b i)))))) 0)))))
+(publish (defn unix-ns :doc "Nanoseconds since 1970 (UTC), from the real-time clock of the machine (/dev/time); 0 if it cannot be read." :in () :out (ns u64) :eff (div fs heap (err oom))
+  :body (region h (let ((p (new-arr h 16 (the u8 0))) (b (new-arr h 8 (the u8 0))))
+    (let ((fd (let ((e (put-s p 0 "/dev/time"))) (os-open p 0 0))))
+      (if (> fd 9223372036854775807) 0
+        (let ((m (os-read fd b 0 8)))
+          (do (os-close fd)
+              (if (!= m 8) 0 (loop ((i (the u64 8)) (v (the u64 0))) (if (= i 0) v (recur (- i 1) (bit-or (shl v 8) (cast u64 (get b (- i 1))))))))))))))))
+(publish (defn unix-time :doc "Seconds since 1970 (UTC)." :in () :out (s u64) :eff (div fs heap (err oom)) :body (/ (unix-ns) 1000000000)))
+
+(publish (defn sleep-until :doc "Sleep until os-clock (nanoseconds, a clock that only goes forward) has come to t: the processor is free for others meanwhile." :in ((t u64)) :out (u unit) :eff (div fs heap)
+  :body (try (region h (let ((p (new-arr h 32 (the u8 0)))) (let ((e (put-n p (put-s p 0 "/dev/until/") t))) (let ((r (os-open p 0 0))) ())))) (catch (e oom) ()))))
+(publish (defn sleep-ms :doc "Sleep ms milliseconds: the processor is free for others meanwhile." :in ((ms u64)) :out (u unit) :eff (div io fs heap)
+  :body (sleep-until (+ (os-clock) (* ms 1000000)))))
+
+(publish (defn put-ip :doc "Write the IPv4 address ip (a.b.c.d) into b from at; where it ends." :rgn (g) :in ((b (&! g (arr u8))) (at u64) (ip u64)) :out (e u64) :eff (div)
+  :body (put-n b (put-b b (put-n b (put-b b (put-n b (put-b b (put-n b at (bit-and (shr ip 24) 255)) 46) (bit-and (shr ip 16) 255)) 46) (bit-and (shr ip 8) 255)) 46) (bit-and ip 255))))
+(publish (defn say-ip :doc "Print the IPv4 address ip." :in ((ip u64)) :out (u unit) :eff (div io heap (err oom))
+  :body (region h (let ((b (new-arr h 16 (the u8 0)))) (let ((e (put-ip b 0 ip))) (loop ((i (the u64 0))) (if (>= i e) () (do (os-put (cast u64 (get b i))) (recur (+ i 1))))))))))
+(publish (defn open-net :doc "Open /net/KIND/ip/port (kind is tcp or udp): its file, or above 2^63." :rgn (a) :in ((kind (& a str)) (ip u64) (port u64)) :out (fd u64) :eff (div fs heap (err oom))
+  :body (region h (let ((p (new-arr h 64 (the u8 0)))) (let ((e (put-b p (put-n p (put-b p (put-ip p (put-b p (put-s p (put-s p 0 "/net/") kind) 47) ip) 47) port) 0))) (os-open p 0 0))))))
+(publish (defn dial-ip :doc "A TCP connection to ip:port: its file, or above 2^63." :in ((ip u64) (port u64)) :out (fd u64) :eff (div fs heap (err oom))
+  :body (open-net "tcp" ip port)))
+
+(publish (defn dns-query
+  :doc "Write into b a DNS query (id, recursion desired) for the A record of the name name[0..nn): its length; 0 if a label of it is empty or longer than 63."
+  :rgn (g a) :in ((b (&! g (arr u8))) (id u64) (name (& a (arr u8))) (nn u64)) :out (n u64) :eff (div)
+  :body (let ((h (put-b b (put-b b (put-b b (put-b b (put-b b (put-b b (put-b b (put-b b (put-b b (put-b b (put-b b (put-b b 0 (shr id 8)) (bit-and id 255)) 1) 0) 0) 1) 0) 0) 0) 0) 0) 0)))
+    (loop ((i (the u64 0)) (lab h) (w (+ h 1)))
+      ; lab: where the length of the label being written goes
+      (if (or (>= i nn) (>= i (len name)) (= (get name i) 46))
+        (let ((ln (- w (+ lab 1))))
+          (if (or (= ln 0) (> ln 63)) 0
+            (let ((x (put-b b lab ln)))
+              (if (or (>= i nn) (>= i (len name))) (put-b b (put-b b (put-b b (put-b b (put-b b w 0) 0) 1) 0) 1)
+                (recur (+ i 1) w (+ w 1))))))
+        (recur (+ i 1) lab (put-b b w (cast u64 (get name i)))))))))
+(publish (defn dns-name-end :doc "Where the name at i of b[0..n) ends (its labels, or a pointer)." :rgn (g) :in ((b (& g (arr u8))) (i u64) (n u64)) :out (e u64) :eff (div)
+  :body (loop ((j i)) (if (>= j n) n (let ((c (cast u64 (get b j)))) (if (= c 0) (+ j 1) (if (>= c 192) (+ j 2) (recur (+ j (+ c 1))))))))))
+(publish (defn dns-u16 :rgn (g) :in ((b (& g (arr u8))) (i u64) (n u64)) :out (v u64) :eff ()
+  :body (if (>= (+ i 1) n) 0 (bit-or (shl (cast u64 (get b i)) 8) (cast u64 (get b (+ i 1)))))))
+(publish (defn dns-answer
+  :doc "The first IPv4 address (an A record) in the DNS reply b[0..n) to query id; 0 if it has none, is for another query or says the name is not there."
+  :rgn (g) :in ((b (& g (arr u8))) (n u64) (id u64)) :out (ip u64) :eff (div)
+  :body (if (or (< n 12) (!= (dns-u16 b 0 n) id) (= (bit-and (dns-u16 b 2 n) 32768) 0) (!= (bit-and (dns-u16 b 2 n) 15) 0)) 0
+    (let ((qd (dns-u16 b 4 n)) (an (dns-u16 b 6 n)))
+      (let ((p (loop ((q (the u64 0)) (p (the u64 12))) (if (>= q qd) p (recur (+ q 1) (+ (dns-name-end b p n) 4))))))
+        (loop ((a (the u64 0)) (p p))
+          (if (or (>= a an) (> (+ p 10) n)) 0
+            (let ((e (dns-name-end b p n)))
+              (let ((ty (dns-u16 b e n)) (cl (dns-u16 b (+ e 2) n)) (rl (dns-u16 b (+ e 8) n)))
+                (if (and (= ty 1) (= cl 1) (= rl 4) (<= (+ e 14) n))
+                  (bit-or (shl (cast u64 (get b (+ e 10))) 24) (bit-or (shl (cast u64 (get b (+ e 11))) 16) (bit-or (shl (cast u64 (get b (+ e 12))) 8) (cast u64 (get b (+ e 13))))))
+                  (recur (+ a 1) (+ e (+ 10 rl)))))))))))))
+(publish (defn resolve-at-b
+  :doc "The IPv4 address of the name name[0..nn), asked of the DNS server at ip:port (over UDP; 3 tries, a second each); 0 if there is none or no answer."
+  :rgn (a) :in ((ip u64) (port u64) (name (& a (arr u8))) (nn u64)) :out (addr u64) :eff (div fs heap (err oom))
+  :body (region h
+    (let ((q (new-arr h 300 (the u8 0))) (r (new-arr h 1500 (the u8 0))) (id (bit-and (random-u64) 65535)))
+      (let ((qn (if (> nn 255) 0 (dns-query q id name nn))))
+        (if (= qn 0) 0
+          (let ((fd (open-net "udp" ip port)))
+            (if (> fd 9223372036854775807) 0
+              (let ((got (loop ((t (the u64 0)))
+                           (if (>= t 3) 0
+                             (let ((w (os-write fd q 0 qn)))
+                               (let ((m (os-read fd r 0 1500)))
+                                 (if (> m 1500) (recur (+ t 1)) (let ((v (dns-answer r m id))) (if (= v 0) (if (= m 0) (recur (+ t 1)) 0) v)))))))))
+                (do (os-close fd) got))))))))))
+(publish (defn resolve-at :doc "The IPv4 address of name, asked of the DNS server at ip:port (resolve-at-b)." :rgn (a) :in ((ip u64) (port u64) (name (& a str))) :out (addr u64) :eff (div fs heap (err oom))
+  :body (region h (let ((b (new-arr h (len name) (the u8 0)))) (resolve-at-b ip port b (put-s b 0 name))))))
+(publish (defn resolve-b :doc "The IPv4 address of the name name[0..nn), from the server of names of the network (0.0.0.0 stands for it); 0 if there is none." :rgn (a) :in ((name (& a (arr u8))) (nn u64)) :out (addr u64) :eff (div fs heap (err oom))
+  :body (resolve-at-b 0 53 name nn)))
+(publish (defn resolve :doc "The IPv4 address of name (resolve-b)." :rgn (a) :in ((name (& a str))) :out (addr u64) :eff (div fs heap (err oom))
+  :body (region h (let ((b (new-arr h (len name) (the u8 0)))) (resolve-b b (put-s b 0 name))))))
+(publish (defn ipv4-of :doc "The IPv4 address written a.b.c.d in b[0..n) (as a number, a the highest byte); 2^32 if it is not one." :rgn (g) :in ((b (& g (arr u8))) (n u64)) :out (ip u64) :eff (div)
+  :body (loop ((i (the u64 0)) (v (the u64 0)) (part (the u64 0)) (dg (the u64 0)) (dots (the u64 0)))
+    (if (>= i n) (if (and (= dots 3) (> dg 0) (<= part 255)) (bit-or (shl v 8) part) 4294967296)
+      (let ((c (if (< i (len b)) (cast u64 (get b i)) 0)))
+        (if (and (>= c 48) (<= c 57)) (if (>= dg 3) 4294967296 (recur (+ i 1) v (+ (* part 10) (- c 48)) (+ dg 1) dots))
+          (if (and (= c 46) (> dg 0) (<= part 255) (< dots 3)) (recur (+ i 1) (bit-or (shl v 8) part) 0 0 (+ dots 1)) 4294967296)))))))
+(publish (defn hosts-find :doc "The address of name[0..nn) in the file /etc/hosts (a line A.B.C.D NAME for each, in small letters: net.ki writes it); 0 if it is not there." :rgn (a) :in ((name (& a (arr u8))) (nn u64)) :out (addr u64) :eff (div fs heap (err oom))
+  :body (region h (let ((p (new-arr h 16 (the u8 0))) (b (new-arr h 65536 (the u8 0))) (w (new-arr h 16 (the u8 0))))
+    (let ((fd (let ((e (put-s p 0 "/etc/hosts"))) (os-open p 0 0))))
+      (if (> fd 1000000) 0
+        (let ((n (read-all fd b)))
+          (do (os-close fd)
+              (loop ((i (the u64 0)))
+                (if (>= i n) 0
+                  (let ((s (loop ((j i)) (if (or (>= j n) (= (get b j) 32) (= (get b j) 10)) j (recur (+ j 1))))) (e (loop ((j i)) (if (or (>= j n) (= (get b j) 10)) j (recur (+ j 1))))))
+                    (if (and (< s e) (< (- s i) 16) (= (- e s) (+ nn 1))
+                             (loop ((j (the u64 0))) (if (>= j nn) true (let ((c (get name j))) (if (= (get b (+ (+ s 1) j)) (if (and (>= c 65) (<= c 90)) (bit-or c 32) c)) (recur (+ j 1)) false)))))
+                      (do (loop ((j i)) (if (>= j s) () (do (set-at w (- j i) (get b j)) (recur (+ j 1))))) (bit-and (ipv4-of w (- s i)) 4294967295))
+                      (recur (+ e 1))))))))))))))
+(publish (defn dial-host-b :doc "A TCP connection to name[0..nn):port (resolved by DNS, unless it is an address a.b.c.d): its file, or above 2^63." :rgn (a) :in ((name (& a (arr u8))) (nn u64) (port u64)) :out (fd u64) :eff (div fs heap (err oom))
+  :body (let ((ip (let ((a (ipv4-of name nn))) (if (< a 4294967296) a (let ((o (hosts-find name nn))) (if (!= o 0) o (resolve-b name nn))))))) (if (= ip 0) 18446744073709551614 (dial-ip ip port)))))
+(publish (defn dial-host :doc "A TCP connection to name:port (resolved by DNS): its file, or above 2^63." :rgn (a) :in ((name (& a str)) (port u64)) :out (fd u64) :eff (div fs heap (err oom))
+  :body (region h (let ((b (new-arr h (len name) (the u8 0)))) (dial-host-b b (put-s b 0 name) port)))))
+
+; ---- Ki done by kios: /ki
+
+(publish (defn ki-run
+  :doc "Have kios do the Ki form f[0..n) as the shell does (a definition checked and kept in the session, an expression compiled and run): what came of it (ok, the reports of kic, the output and = value of the program) into out; how many bytes."
+  :rgn (g o) :in ((f (& g (arr u8))) (n u64) (out (&! o (arr u8)))) :out (m u64) :eff (div fs heap (err oom))
+  :body (let ((fd (region h (let ((p (new-arr h 8 (the u8 0)))) (let ((e (put-s p 0 "/ki"))) (os-open p 0 0))))))
+    (if (> fd 9223372036854775807) 0
+      (let ((m (if (write-all fd f n) (read-all fd out) 0)))
+        (do (os-close fd) m))))))
+(publish (defn ki :doc "ki-run the form in the string s and print what came of it: how many bytes." :rgn (a) :in ((s (& a str))) :out (m u64) :eff (div io fs heap (err oom))
+  :body (region h
+    (let ((b (new-arr h 65536 (the u8 0))) (o (new-arr h 65536 (the u8 0))))
+      (let ((m (ki-run b (put-s b 0 s) o)))
+        (loop ((i (the u64 0))) (if (>= i m) m (do (os-put (cast u64 (get o i))) (recur (+ i 1))))))))))
+
+; ---- JSON, as much as ask needs
+
+(publish (defn put-json :doc "Write s into b from at as the inside of a JSON string (quote, backslash and new line escaped, other control bytes as blanks); where it ends."
+  :rgn (g a) :in ((b (&! g (arr u8))) (at u64) (s (& a str))) :out (e u64) :eff (div)
+  :body (loop ((i (the u64 0)) (e at))
+    (if (>= i (len s)) e
+      (let ((c (cast u64 (get s i))))
+        (recur (+ i 1)
+          (if (or (= c 34) (= c 92)) (put-b b (put-b b e 92) c)
+            (if (= c 10) (put-b b (put-b b e 92) 110)
+              (if (< c 32) (put-b b e 32) (put-b b e c))))))))))
+(publish (defn hexv :doc "The value of a hexadecimal digit (0 if c is none)." :in ((c u64)) :out (v u64) :eff ()
+  :body (if (and (>= c 48) (<= c 57)) (- c 48) (if (and (>= c 97) (<= c 102)) (- c 87) (if (and (>= c 65) (<= c 70)) (- c 55) 0)))))
+(publish (defn hex4 :doc "The 4 hexadecimal digits of b from i as a number." :rgn (g) :in ((b (& g (arr u8))) (i u64)) :out (v u64) :eff (div)
+  :body (loop ((j (the u64 0)) (v (the u64 0))) (if (>= j 4) v (recur (+ j 1) (+ (* v 16) (hexv (if (< (+ i j) (len b)) (cast u64 (get b (+ i j))) 48))))))))
+(publish (defn put-utf8 :doc "Print the code point u in UTF-8." :in ((u u64)) :out (r unit) :eff (io)
+  :body (if (< u 128) (os-put u)
+          (if (< u 2048) (do (os-put (+ 192 (shr u 6))) (os-put (+ 128 (bit-and u 63))))
+            (if (< u 65536) (do (os-put (+ 224 (shr u 12))) (os-put (+ 128 (bit-and (shr u 6) 63))) (os-put (+ 128 (bit-and u 63))))
+              (do (os-put (+ 240 (bit-and (shr u 18) 7))) (os-put (+ 128 (bit-and (shr u 12) 63))) (os-put (+ 128 (bit-and (shr u 6) 63))) (os-put (+ 128 (bit-and u 63)))))))))
+(publish (defn say-json
+  :doc "Print the JSON string whose inside begins at from in b[0..n), its escapes undone (\\uXXXX as UTF-8, a pair of surrogates as one code point): where it ends (after its closing quote)."
+  :rgn (g) :in ((b (& g (arr u8))) (from u64) (n u64)) :out (e u64) :eff (div io)
+  :body (loop ((i from))
+    (if (>= i n) i
+      (let ((c (cast u64 (get b i))))
+        (if (= c 34) (+ i 1)
+          (if (and (= c 92) (< (+ i 1) n))
+            (let ((d (cast u64 (get b (+ i 1)))))
+              (if (= d 117)
+                (let ((u (hex4 b (+ i 2))))
+                  (if (and (>= u 55296) (< u 56320) (< (+ i 11) n) (= (get b (+ i 6)) 92))
+                    (let ((lo (hex4 b (+ i 8))))
+                      (do (put-utf8 (+ 65536 (+ (shl (- u 55296) 10) (bit-and (-% lo 56320) 1023)))) (recur (+ i 12))))
+                    (do (put-utf8 u) (recur (+ i 6)))))
+                (do (os-put (if (= d 110) 10 (if (= d 116) 9 (if (= d 114) 13 (if (= d 98) 8 (if (= d 102) 12 d))))))
+                    (recur (+ i 2)))))
+            (do (os-put c) (recur (+ i 1))))))))))
+(publish (defn text-at
+  :doc "Where the next value of a key \"text\" (a JSON string) in b[from..n) begins, after its quote; n if there is none."
+  :rgn (g) :in ((b (& g (arr u8))) (from u64) (n u64)) :out (p u64) :eff (div)
+  :body (loop ((i from))
+    (if (>= (+ i 7) n) n
+      (if (and (= (get b i) 34) (= (get b (+ i 1)) 116) (= (get b (+ i 2)) 101) (= (get b (+ i 3)) 120) (= (get b (+ i 4)) 116) (= (get b (+ i 5)) 34))
+        (let ((j (loop ((j (+ i 6))) (if (and (< j n) (= (get b j) 32)) (recur (+ j 1)) j))))
+          (if (and (< j n) (= (get b j) 58))
+            (let ((k (loop ((k (+ j 1))) (if (and (< k n) (= (get b k) 32)) (recur (+ k 1)) k))))
+              (if (and (< k n) (= (get b k) 34)) (+ k 1) (recur (+ i 1))))
+            (recur (+ i 1))))
+        (recur (+ i 1)))))))
+
+; ---- ask
+
+(publish (defn ask-at
+  :doc "Ask Claude (claude-opus-5-5, the Messages API) the question q through proxy.py at port of the machine qemu runs on. The text of the answer is printed — or, if the status is not 200, the reply as it came. The result: the HTTP status, 0 if there was no connection or no reply."
+  :rgn (a) :in ((port u64) (q (& a str))) :out (status u64) :eff (div io fs heap (err oom))
+  :body (region h
+    (let ((body (new-arr h 65536 (the u8 0))) (head (new-arr h 1024 (the u8 0))) (resp (new-arr h 1048576 (the u8 0))))
+      (let ((bn (put-s body (put-json body (put-s body 0 "{\"model\":\"claude-opus-5-5\",\"max_tokens\":16000,\"messages\":[{\"role\":\"user\",\"content\":\"") q) "\"}]}")))
+        (let ((h1 (put-crlf head (put-s head 0 "POST /v1/messages HTTP/1.1"))))
+          (let ((h2 (put-crlf head (put-s head h1 "Host: api.anthropic.com"))))
+            (let ((h3 (put-crlf head (put-s head h2 "Content-Type: application/json"))))
+              (let ((h4 (put-crlf head (put-s head h3 "anthropic-version: 2026-10-21"))))
+                (let ((h5 (put-crlf head (put-s head h4 "Connection: close"))))
+                  (let ((hn (put-crlf head (put-crlf head (put-n head (put-s head h5 "Content-Length: ") bn)))))
+                    (let ((fd (dial port)))
+                      (if (> fd 9223372036854775807) 0
+                        (if (not (and (write-all fd head hn) (write-all fd body bn))) (do (os-close fd) 0)
+                          (let ((n (read-all fd resp)))
+                            (do (os-close fd)
+                                (if (< n 12) 0
+                                  (let ((st (+ (* 100 (bit-and (-% (cast u64 (get resp 9)) 48) 15)) (+ (* 10 (bit-and (-% (cast u64 (get resp 10)) 48) 15)) (bit-and (-% (cast u64 (get resp 11)) 48) 15))))
+                                        (bs (loop ((i (the u64 0))) (if (>= (+ i 3) n) n (if (and (= (get resp i) 13) (= (get resp (+ i 1)) 10) (= (get resp (+ i 2)) 13) (= (get resp (+ i 3)) 10)) (+ i 4) (recur (+ i 1)))))))
+                                    (do (if (= st 200)
+                                          (loop ((p (text-at resp bs n))) (if (>= p n) () (recur (text-at resp (say-json resp p n) n))))
+                                          (loop ((i bs)) (if (>= i n) () (do (os-put (cast u64 (get resp i))) (recur (+ i 1))))))
+                                        (os-put 10)
+                                        st)))))))))))))))))))
+
+(publish (defn ask :doc "ask-at the port proxy.py listens on by default (8080)." :rgn (a) :in ((q (& a str))) :out (status u64) :eff (div io fs heap (err oom))
+  :body (ask-at 8080 q)))

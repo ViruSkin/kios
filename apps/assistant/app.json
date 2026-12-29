@@ -1,0 +1,2 @@
+{"name": "assistant", "about": "A personal assistant: people, places, todos and events, a briefing each morning, the page Today.",
+ "modules": ["assistant"], "pages": ["assistant.js"], "services": ["(service resident (resident))"]}

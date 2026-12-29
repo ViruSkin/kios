@@ -1,0 +1,66 @@
+;; update.ki: kios takes a new version of itself from the network: the image is checked (signed with the key of the one
+;; that runs, newer than it), then the kernel starts it in place of itself, without the firmware (some seconds; the world
+;; is kept on the disk, the model in memory). Once the new one has looked for updates itself, the machine starts with it
+;; from then on (keep); until then switching it off and on brings the old one back. On x86-64 the kernel does so itself: a new one
+;; that faults, hangs or is not kept within 180 s has the old one started again from memory (x86/boot.py). What was tried and
+;; not kept is not taken again (/kios.try: its version). The owner can bring an update too: POST /next at the door (tools/update.py).
+;;   (update "http://192.168.1.10:8070/kios.up")                             ; now
+;;   (service update :every 60 (update "http://192.168.1.10:8070/kios.up"))  ; look every minute
+;; What the URL gives: "kiupdat1", the version, the bytes of the image, its SHA-256 (32 bytes), the length of the
+;; signature, the signature (ECDSA on P-256 with SHA-256, in DER, of the first 56 bytes), zeros to 256, the image
+;; (x86/serve.py makes and serves it). Numbers are 8 bytes, the lowest first.
+
+(publish (defn version :doc "The version of this kios (the file /version; seconds since 1970 when it was built), 0 if it has none." :in () :out (v u64) :eff (div fs heap (err oom))
+  :body (region r (let ((b (new-arr r 32 (the u8 0)))) (let ((n (read-file "/version" b)))
+    (loop ((i (the u64 0)) (v (the u64 0))) (if (or (>= i (min2 n 19)) (< (bt b i) 48) (> (bt b i) 57)) v (recur (+ i 1) (+ (* v 10) (- (bt b i) 48))))))))))
+
+(publish (defn tried :doc "The version that was started last by an update and was not kept (the file /kios.try); 0 if there is none." :in () :out (v u64) :eff (div fs heap (err oom))
+  :body (region r (let ((b (new-arr r 32 (the u8 0)))) (let ((n (read-file "/kios.try" b))) (if (!= n 8) 0 (le64 b 0)))))))
+(publish (defn update-put :doc "The image b[at..at+n) of version v is to be the next system (/kios.next, for (restart)). Did it fit?" :rgn (a) :in ((b (& a (arr u8))) (v u64)) :out (ok bool) :eff (div fs heap (err oom))
+  :body (region r (let ((t (new-arr r 8 (the u8 0))))
+    (do (loop ((i (the u64 0))) (if (>= i 8) () (do (set-at t i (cast% u8 (shr v (* 8 i)))) (recur (+ i 1)))))
+        (try (do (file-write "/kios.try" t) (file-write "/kios.next" b) true) (catch (e file-fail) (do (let ((z (rm "/kios.next"))) ()) false))))))))
+
+(publish (defn update-signed :doc "Do the 256 bytes at the start of b begin an update signed with the key of this kios (/etc/update.der)?" :rgn (a) :in ((b (& a (arr u8)))) :out (ok bool) :eff (div fs heap (err oom))
+  :body (if (or (< (len b) 256) (!= (le64 b 0) 3563580289168271723) (> (le64 b 56) 192)) false
+    (region r (let ((key (new-arr r 4096 (the u8 0))) (h (new-arr r 32 (the u8 0))))
+      (if (< (read-file "/etc/update.der" key) 64) false
+        (do (sha2 256 b 0 56 h 0) (pk-verify-at 4 key 0 h b 64 (le64 b 56)))))))))
+
+(publish (defn update
+  :doc "Take the update at the URL url if it is signed and newer than this kios, and start it. 0 it starts, 1 nothing newer there, 2 no reply, 3 not signed with the key of this kios, 4 the image is not whole, 5 no room for it. Says what it does, but not that there is nothing newer."
+  :rgn (a) :in ((url (& a str))) :out (why u64) :eff (div io fs heap (err oom))
+  :body
+  (try
+    (region r
+      (let t (https-open r 60 "" (fetch-roots r) "GET" url "" ""))
+      ; what stands before the image is enough to know whether there is anything new: the rest is read only then
+      (let why (try
+        (do
+          (let a (https-head r t false))
+          (if (!= (deref (. a status)) 200) (do (out-s "update: no reply\n") (the u64 2))
+            (do
+              (let hd (new-arr r 256 (the u8 0)))
+              (if (or (!= (fetch-part t a hd 0 256) 256) (not (update-signed hd))) (do (out-s "update: not signed with the key of this kios\n") (the u64 3))
+                (do
+                  (let v (le64 hd 8))
+                  (let n (le64 hd 16))
+                  (cond
+                    ((<= v (version))
+                      ; this kios came by an update, and all it takes to get the next one works: the machine may start with it
+                      (do (if (region y (= (read-file "/kios.keep" (new-arr y 8 (the u8 0))) 0)) () (let ((z (ki "(keep)")) (y (rm "/kios.try"))) ())) (the u64 1)))
+                    ((= v (tried)) (do (out-s "update: version ") (out-n v) (out-s " was tried and not kept\n") (the u64 1)))
+                    ((> n 60000000) (do (out-s "update: too large\n") (the u64 5)))
+                    (else
+                      (let b (new-arr r n (the u8 0)))
+                      (when (!= (fetch-part t a b 0 n) n) (raise (https-fail 5 0)))
+                      (let h (new-arr r 32 (the u8 0)))
+                      (sha2 256 b 0 n h 0)
+                      (cond
+                        ((not (tls-same h 0 hd 24 32)) (do (out-s "update: the image is not the one signed\n") (the u64 4)))
+                        ((not (update-put b v)) (do (out-s "update: no room for the file\n") (the u64 5)))
+                        (else (out-s "update: version ") (out-n v) (os-put 10) (let ((z (ki "(restart)"))) (the u64 0)))))))))))
+        (catch (e https-fail) (do (out-s "update: it did not come whole\n") (the u64 4)))))
+      (tls-close t)
+      why)
+    (catch (e https-fail) (do (out-s "update: no reply\n") 2)))))

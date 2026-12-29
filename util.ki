@@ -1,0 +1,416 @@
+; util.ki: the utilities of the world, for the shell and for the agent. Each is a function of the library, called as
+; a form: (ls), (cat "/note"), (rm "/note"), (cp "/a" "/b"), (put-file "/a" "text"), (wget "https://..." "/page"),
+; (doc "https-get"), (apropos "dns"), (modules), (funs "tls"), (uses "tls-start"), (used-by "sha256-k"). Files are a flat table of names in memory, kept on the disk with the world (the
+; snapshot); there are no directories: / lists them all (getdents64 of kios: the length of each file in d_ino, its kind
+; in d_off over 2^32: 1 a file of programs, 2 frozen with the system, 3 kept by the kernel).
+
+(publish (extern os-dents :rgn (b) :in ((fd u64) (buf (&! b (arr u8))) (at u64) (n u64)) :out (r u64) :eff (fs)))
+(publish (extern os-rm :rgn (p) :in ((path (& p (arr u8)))) :out (r u64) :eff (fs)))
+
+(publish (defn out-s :doc "Print the string s." :rgn (a) :in ((s (& a str))) :out (u unit) :eff (div io)
+  :body (loop ((i (the u64 0))) (if (>= i (len s)) () (do (os-put (cast u64 (get s i))) (recur (+ i 1)))))))
+
+(publish (defn out-n :doc "Print x in decimal." :in ((x u64)) :out (u unit) :eff (div io)
+  :body (do (if (>= x 10) (out-n (/ x 10)) ()) (os-put (+ 48 (mod x 10))))))
+
+(publish (defn out-b :doc "Print the bytes b[from..to)." :rgn (a) :in ((b (& a (arr u8))) (from u64) (to u64)) :out (u unit) :eff (div io)
+  :body (loop ((i from)) (if (or (>= i to) (>= i (len b))) () (do (os-put (cast u64 (get b i))) (recur (+ i 1)))))))
+
+(publish (defn ndigits :doc "How many digits x has in decimal." :in ((x u64)) :out (n u64) :eff (div)
+  :body (if (< x 10) 1 (+ 1 (ndigits (/ x 10))))))
+
+(publish (defn le64 :doc "The 8 bytes of b from at, the lowest first." :rgn (a) :in ((b (& a (arr u8))) (at u64)) :out (v u64) :eff (div)
+  :body (loop ((j (the u64 8)) (v (the u64 0))) (if (= j 0) v (recur (- j 1) (bit-or (shl v 8) (if (< (+ at (- j 1)) (len b)) (cast u64 (get b (+ at (- j 1)))) 0)))))))
+
+(publish (defn path-z :doc "The string s into p from 0, ended by a 0 byte." :rgn (a b) :in ((p (&! a (arr u8))) (s (& b str))) :out (u unit) :eff (div)
+  :body (let ((e (put-s p 0 s))) (if (< e (len p)) (set-at p e 0) ()))))
+
+(publish (defn ls
+  :doc "List the files: the length of each, its kind (sys: frozen with the system, read only; ker: kept by the kernel, read only; else a file of programs) and its name. How many there are."
+  :in () :out (n u64) :eff (div io fs heap (err oom))
+  :body (region h
+    (let ((p (new-arr h 2 (the u8 47))) (b (new-arr h 8192 (the u8 0))))
+      (do (set-at p 1 0)
+        (let ((fd (os-open p 0 0)))
+          (if (> fd 1000000) 0
+            (let ((m (os-dents fd b 0 8192)))
+              (do (os-close fd)
+                (if (> m 8192) 0
+                  (loop ((at (the u64 0)) (c (the u64 0)))
+                    (if (>= (+ at 19) m) c
+                      (let ((rl (+ (cast u64 (get b (+ at 16))) (shl (cast u64 (get b (+ at 17))) 8))) (size (le64 b at)) (kind (shr (le64 b (+ at 8)) 32)))
+                        (if (= rl 0) c
+                          (do (loop ((i (ndigits size))) (if (>= i 10) () (do (os-put 32) (recur (+ i 1)))))
+                              (out-n size)
+                              (out-s (if (= kind 2) "  sys  /" (if (= kind 3) "  ker  /" "       /")))
+                              (loop ((i (+ at 19))) (if (or (>= i (+ at rl)) (= (get b i) 0)) () (do (os-put (cast u64 (get b i))) (recur (+ i 1)))))
+                              (os-put 10)
+                              (recur (+ at rl) (+ c 1)))))))))))))))))
+
+(publish (defn cat
+  :doc "Print the file named path. How many bytes it has (0 if there is no such file)."
+  :rgn (a) :in ((path (& a str))) :out (n u64) :eff (div io fs heap (err oom))
+  :body (region h
+    (let ((p (new-arr h 256 (the u8 0))) (b (new-arr h 65536 (the u8 0))))
+      (do (path-z p path)
+        (let ((fd (os-open p 0 0)))
+          (if (> fd 1000000) 0
+            (let ((n (loop ((t (the u64 0)))
+                       (let ((m (os-read fd b 0 65536)))
+                         (if (or (= m 0) (> m 65536)) t (do (out-b b 0 m) (recur (+ t m))))))))
+              (do (os-close fd) n)))))))))
+
+(publish (defn rm
+  :doc "Remove the file named path: 0, else the error (2 there is none, 30 it is of the system or the kernel)."
+  :rgn (a) :in ((path (& a str))) :out (e u64) :eff (div fs heap (err oom))
+  :body (region h
+    (let ((p (new-arr h 256 (the u8 0))))
+      (do (path-z p path)
+        (let ((r (os-rm p))) (if (= r 0) 0 (-% 0 r))))))))
+
+(publish (defn put-file
+  :doc "Make the file named path hold the string s (and nothing more): how many bytes were written (0 if it cannot be written)."
+  :rgn (a b) :in ((path (& a str)) (s (& b str))) :out (n u64) :eff (div fs heap (err oom))
+  :body (region h
+    (let ((p (new-arr h 256 (the u8 0))) (b (new-arr h (+ (len s) 1) (the u8 0))))
+      (let ((e (put-s b 0 s))) (do (path-z p path)
+        (let ((fd (os-open p 577 420)))
+          (if (> fd 1000000) 0
+            (let ((w (if (write-all fd b (len s)) (len s) 0))) (do (os-close fd) w))))))))))
+
+(publish (defn cp
+  :doc "Copy the file named from to the one named to (made, or emptied first): how many bytes (0 if from cannot be read or to written)."
+  :rgn (a b) :in ((from (& a str)) (to (& b str))) :out (n u64) :eff (div fs heap (err oom))
+  :body (region h
+    (let ((p (new-arr h 256 (the u8 0))) (q (new-arr h 256 (the u8 0))) (b (new-arr h 65536 (the u8 0))))
+      (do (path-z p from) (path-z q to)
+        (let ((fi (os-open p 0 0)))
+          (if (> fi 1000000) 0
+            (let ((fo (os-open q 577 420)))
+              (if (> fo 1000000) (do (os-close fi) 0)
+                (let ((n (loop ((t (the u64 0)))
+                           (let ((m (os-read fi b 0 65536)))
+                             (if (or (= m 0) (> m 65536)) t
+                               (if (not (write-all fo b m)) t (recur (+ t m))))))))
+                  (do (os-close fi) (os-close fo) n)))))))))))
+
+(publish (defn read-world
+  :doc "The library of the world into b (/world.kil, or /lib.kil while the session has no definitions): how many bytes, 0 if there is none."
+  :rgn (a) :in ((b (&! a (arr u8)))) :out (n u64) :eff (div fs heap (err oom))
+  :body (region h
+    (let ((p (new-arr h 16 (the u8 0))))
+      (let ((fd (let ((fw (do (path-z p "/world.kil") (os-open p 0 0)))) (if (< fw 1000000) fw (do (path-z p "/lib.kil") (os-open p 0 0))))))
+        (if (> fd 1000000) 0
+          (let ((n (loop ((t (the u64 0))) (let ((m (os-read fd b t (- (len b) t)))) (if (or (= m 0) (> m (len b)) (>= (+ t m) (len b))) (if (> m (len b)) t (+ t m)) (recur (+ t m)))))))
+            (do (os-close fd) n))))))))
+
+(publish (defn at-word
+  :doc "Is the text of b at i the string s, and, if s ends with a letter, is what follows it no part of the word (a blank or a parenthesis)?"
+  :rgn (a c) :in ((b (& a (arr u8))) (i u64) (s (& c str))) :out (y bool) :eff (div)
+  :body (if (> (+ i (len s)) (len b)) false
+    (if (not (loop ((j (the u64 0))) (if (>= j (len s)) true (if (= (get b (+ i j)) (get s j)) (recur (+ j 1)) false)))) false
+      (or (< (get s (- (len s) 1)) 97) (> (get s (- (len s) 1)) 122) (>= (+ i (len s)) (len b))
+          (let ((c (get b (+ i (len s))))) (or (= c 32) (= c 10) (= c 41) (= c 40))))))))
+
+(publish (defn def-at
+  :doc "Where the name of a definition begins if one begins at i of b ((defn , (extern , (deftype , (defmacro , (deflive ), else 0."
+  :rgn (a) :in ((b (& a (arr u8))) (i u64)) :out (p u64) :eff (div)
+  :body (if (at-word b i "(defn ") (+ i 6) (if (at-word b i "(extern ") (+ i 8) (if (at-word b i "(deftype ") (+ i 9) (if (at-word b i "(defmacro ") (+ i 10) (if (at-word b i "(deflive ") (+ i 9) 0)))))))
+
+(publish (defn name-end :doc "Where the name at i of b ends." :rgn (a) :in ((b (& a (arr u8))) (i u64)) :out (e u64) :eff (div)
+  :body (loop ((j i)) (if (>= j (len b)) j (let ((c (get b j))) (if (or (= c 32) (= c 10) (= c 40) (= c 41)) j (recur (+ j 1))))))))
+
+(publish (defn head-end
+  :doc "Where what doc prints of the definition at i of b ends: at its :body (%decl (the heads of a library hold no more), or where its parentheses close (strings passed over)."
+  :rgn (a) :in ((b (& a (arr u8))) (i u64) (n u64)) :out (e u64) :eff (div)
+  :body (loop ((j i) (d (the u64 0)) (st (the u64 0)))
+    (if (>= j n) n
+      (let ((c (get b j)))
+        (if (= st 1) (recur (+ j 1) d (if (= c 92) 2 (if (= c 34) 0 1)))
+        (if (= st 2) (recur (+ j 1) d 1)
+        (if (= c 34) (recur (+ j 1) d 1)
+        (if (at-word b j ":body (%decl ") j
+        (if (= c 40) (recur (+ j 1) (+ d 1) 0)
+        (if (= c 41) (if (<= d 1) (+ j 1) (recur (+ j 1) (- d 1) 0))
+          (recur (+ j 1) d 0))))))))))))
+
+(publish (defn doc
+  :doc "Print the definition named name as the world has it (the last of that name: the session's before the library's): its head, with :doc, :in, :out, :eff (the body of a function of the library is not kept). 1 if there is one, else 0."
+  :rgn (a) :in ((name (& a str))) :out (found u64) :eff (div io fs heap (err oom))
+  :body (region h
+    (let ((b (new-arr h 8388608 (the u8 0))))
+      (let ((n (read-world b)))
+        (if (< n 64) 0
+          (let ((ho (le64 b 24)) (hl (le64 b 32)))
+            (let ((at (loop ((i ho) (last (the u64 0)))
+                        (if (>= i (min2 (+ ho hl) n)) last
+                          (let ((p (def-at b i)))
+                            (if (and (!= p 0) (= (- (name-end b p) p) (len name))
+                                     (loop ((j (the u64 0))) (if (>= j (len name)) true (if (= (get b (+ p j)) (get name j)) (recur (+ j 1)) false))))
+                              (recur (+ i 1) (+ i 1))
+                              (recur (+ i 1) last)))))))
+              (if (= at 0) 0
+                (let ((e (loop ((e (head-end b (- at 1) (min2 (+ ho hl) n)))) (if (and (> e at) (let ((c (get b (- e 1)))) (or (= c 32) (= c 10)))) (recur (- e 1)) e))))
+                  (do (out-b b (- at 1) e) (os-put 10) 1)))))))))))
+
+(publish (defn lib-heads
+  :doc "How many bytes the heads of /lib.kil take (the world's heads are those, then the session's); 0 if it cannot be read."
+  :in () :out (n u64) :eff (div fs heap (err oom))
+  :body (region h
+    (let ((p (new-arr h 16 (the u8 0))) (b (new-arr h 40 (the u8 0))))
+      (let ((fd (do (path-z p "/lib.kil") (os-open p 0 0))))
+        (if (> fd 1000000) 0
+          (let ((m (os-read fd b 0 40)) (c (os-close fd)))
+            (if (= m 40) (le64 b 32) 0))))))))
+
+(publish (defn form-name
+  :doc "If a definition begins at i of b (also in (publish ...)): where its name begins, else 0."
+  :rgn (a) :in ((b (& a (arr u8))) (i u64)) :out (p u64) :eff (div)
+  :body (if (at-word b i "(publish ") (def-at b (+ i 9)) (def-at b i))))
+
+(publish (defn is-mod
+  :doc "Is the name at p of b that of the beginning of a module (module-NAME)?"
+  :rgn (a) :in ((b (& a (arr u8))) (p u64)) :out (y bool) :eff (div)
+  :body (at-word b p "module-")))
+
+(publish (defn say-doc
+  :doc "Print the start of the :doc of the head whose name ends at ne (up to e): two blanks, then up to its first full stop, or 72 bytes and ..."
+  :rgn (a) :in ((b (& a (arr u8))) (ne u64) (e u64)) :out (u unit) :eff (div io)
+  :body (let ((d (loop ((j ne)) (if (or (>= j (min2 e (+ ne 400))) (at-word b j ":body") (at-word b j ":in")) 0 (if (at-word b j ":doc \"") (+ j 6) (recur (+ j 1)))))))
+    (if (= d 0) ()
+      (do (out-s "  ")
+          ; a backslash: the byte after it is printed (n as a blank); cut at 72, it ends with ...
+          (loop ((j d))
+            (if (or (>= j e) (= (get b j) 34) (and (= (get b j) 46) (< (+ j 1) e) (= (get b (+ j 1)) 32))) ()
+              (if (>= j (+ d 72)) (out-s "...")
+                (if (and (= (get b j) 92) (< (+ j 1) e))
+                  (do (os-put (if (= (get b (+ j 1)) 110) 32 (cast u64 (get b (+ j 1))))) (recur (+ j 2)))
+                  (do (os-put (cast u64 (get b j))) (recur (+ j 1))))))))))))
+
+(publish (defn field-end :doc "Where the field of a line of d at i ends (a blank, the new line or the end)." :rgn (c) :in ((d (& c str)) (i u64)) :out (r u64) :eff (div)
+  :body (loop ((j i)) (if (or (>= j (len d)) (= (get d j) 10) (= (get d j) 32)) j (recur (+ j 1))))))
+
+(publish (defn dep-next :doc "Where the next field of the line of d after the one at i begins, or where the line ends (its new line)." :rgn (c) :in ((d (& c str)) (i u64)) :out (r u64) :eff (div)
+  :body (let ((e (field-end d i))) (if (and (< e (len d)) (= (get d e) 32)) (+ e 1) e))))
+
+(publish (defn out-field :doc "Print the field of the line of d at i." :rgn (c) :in ((d (& c str)) (i u64)) :out (u unit) :eff (div io)
+  :body (loop ((j i)) (if (>= j (field-end d i)) () (do (os-put (cast u64 (get d j))) (recur (+ j 1)))))))
+
+(publish (defn dep-find-b
+  :doc "Where the line of the world-deps d whose first field is b[p..q) begins, or (len d) if it has none."
+  :rgn (a c) :in ((d (& c str)) (b (& a (arr u8))) (p u64) (q u64)) :out (r u64) :eff (div)
+  :body (loop ((i (the u64 0)))
+    (if (>= i (len d)) (len d)
+      (if (and (<= (+ i (- q p)) (len d)) (or (= (+ i (- q p)) (len d)) (= (get d (+ i (- q p))) 32) (= (get d (+ i (- q p))) 10))
+               (loop ((j (the u64 0))) (if (>= j (- q p)) true (if (= (get d (+ i j)) (get b (+ p j))) (recur (+ j 1)) false))))
+        i
+        (recur (loop ((j i)) (if (>= j (len d)) j (if (= (get d j) 10) (+ j 1) (recur (+ j 1)))))))))))
+
+(publish (defn say-mod
+  :doc "Print a line of (modules): the name of the module whose mark is at pm of b (1: the session), padded, how many definitions it has, the start of its :doc, and the modules it uses."
+  :rgn (a) :in ((b (& a (arr u8))) (pm u64) (cnt u64) (e u64)) :out (u unit) :eff (div io)
+  :body (let ((w (if (= pm 1) 7 (- (name-end b pm) (+ pm 7)))))
+    (do (if (= pm 1) (out-s "session") (out-b b (+ pm 7) (name-end b pm)))
+        (loop ((i w)) (if (>= i 8) () (do (os-put 32) (recur (+ i 1)))))
+        (loop ((i (ndigits cnt))) (if (>= i 4) () (do (os-put 32) (recur (+ i 1))))) (out-n cnt)
+        (if (= pm 1) (out-s "  the definitions of this session (:w)") (say-doc b (name-end b pm) e))
+        ; the modules it uses (world-deps: module-NAME NAME, then they)
+        (if (= pm 1) ()
+          (let ((d (world-deps)))
+            (let ((li (dep-find-b d b pm (name-end b pm))))
+              (if (>= li (len d)) ()
+                (let ((u (dep-next d (dep-next d li))))
+                  (if (or (>= u (len d)) (= (get d u) 10)) ()
+                    (do (out-s "  (uses") (loop ((i u)) (if (or (>= i (len d)) (= (get d i) 10)) () (do (os-put 32) (out-field d i) (recur (dep-next d i))))) (out-s ")"))))))))
+        (os-put 10)))))
+
+(publish (defn same-at
+  :doc "Are the bytes of b from p to q those of the string s? (\"\" for any)"
+  :rgn (a c) :in ((b (& a (arr u8))) (p u64) (q u64) (s (& c str))) :out (y bool) :eff (div)
+  :body (or (= (len s) 0) (and (= (- q p) (len s)) (loop ((j (the u64 0))) (if (>= j (len s)) true (if (= (get b (+ p j)) (get s j)) (recur (+ j 1)) false)))))))
+
+(publish (defn str-eq :doc "Are the strings s and t the same?" :rgn (a c) :in ((s (& a str)) (t (& c str))) :out (y bool) :eff (div)
+  :body (and (= (len s) (len t)) (loop ((j (the u64 0))) (if (>= j (len s)) true (if (= (get s j) (get t j)) (recur (+ j 1)) false))))))
+
+(publish (defn holds
+  :doc "Do the bytes of b from p to q hold the string s?"
+  :rgn (a c) :in ((b (& a (arr u8))) (p u64) (q u64) (s (& c str))) :out (y bool) :eff (div)
+  :body (loop ((t p)) (if (> (+ t (len s)) q) false (if (loop ((j (the u64 0))) (if (>= j (len s)) true (if (= (get b (+ t j)) (get s j)) (recur (+ j 1)) false))) true (recur (+ t 1)))))))
+
+(publish (defn world-list
+  :doc "Walk the heads of the world, a definition (a line that begins with a parenthesis) at a time, each in its module (from its mark module-NAME on; after the heads of /lib.kil, the session). how 0: the definitions whose names hold word, with their module; 1: those of the module named word; 2: the modules, with how many definitions each has. How many lines."
+  :rgn (a) :in ((word (& a str)) (how u64)) :out (c u64) :eff (div io fs heap (err oom))
+  :body (region h
+    (let ((b (new-arr h 8388608 (the u8 0))))
+      (let ((n (read-world b)))
+        (if (< n 64) 0
+          (let ((ho (le64 b 24)) (e (min2 (+ (le64 b 24) (le64 b 32)) n)))
+            (let ((sb (let ((l (lib-heads))) (if (or (= l 0) (> (+ ho l) e)) e (+ ho l)))))
+              ; pm: where the name of the mark of the module at hand begins (1: the session, 0: none yet); cnt: its definitions so far
+              (loop ((i ho) (pm (the u64 0)) (cnt (the u64 0)) (c (the u64 0)))
+                (if (or (>= i e) (and (>= i sb) (!= pm 1)))
+                  (if (and (= how 2) (!= pm 0)) (do (say-mod b pm cnt e) (if (< i e) (recur i 1 0 (+ c 1)) (+ c 1)))
+                    (if (< i e) (recur i 1 0 c) c))
+                  (if (and (or (= i ho) (= (get b (- i 1)) 10)) (= (get b i) 40))
+                    (let ((p (form-name b i)))
+                      (if (= p 0) (recur (+ i 1) pm cnt c)
+                        (let ((ne (name-end b p)))
+                          (if (and (< i sb) (is-mod b p))
+                            (if (and (= how 2) (!= pm 0)) (do (say-mod b pm cnt e) (recur ne p 0 (+ c 1))) (recur ne p 0 c))
+                            (let ((mine (if (= how 0) (holds b p ne word)
+                                          (if (= how 1) (if (= pm 1) (str-eq word "session") (and (> pm 1) (same-at b (+ pm 7) (name-end b pm) word))) false))))
+                              (if (not mine) (recur ne pm (+ cnt 1) c)
+                                (do (if (= how 0) (do (if (= pm 1) (out-s "session") (if (> pm 1) (out-b b (+ pm 7) (name-end b pm)) ())) (out-s "  ")) ())
+                                    (out-b b p ne) (say-doc b ne e) (os-put 10)
+                                    (recur ne pm (+ cnt 1) (+ c 1)))))))))
+                    (recur (+ i 1) pm cnt c))))))))))))
+
+(publish (defn apropos
+  :doc "List the definitions of the world whose names hold word (\"\" all): the module, the name and the start of its :doc. How many."
+  :rgn (a) :in ((word (& a str))) :out (c u64) :eff (div io fs heap (err oom))
+  :body (world-list word 0)))
+
+(publish (defn funs
+  :doc "List the definitions of the module named m (as (modules) names them; \"session\" for those of this session): the name and the start of its :doc. How many."
+  :rgn (a) :in ((m (& a str))) :out (c u64) :eff (div io fs heap (err oom))
+  :body (world-list m 1)))
+
+(publish (defn modules
+  :doc "List the modules of the world (the library is made of them, in this order, each on those before it; then the session): the name, how many definitions, the start of its :doc. How many."
+  :in () :out (c u64) :eff (div io fs heap (err oom))
+  :body (world-list "" 2)))
+
+; ---- what uses what: world-deps (made by build.sh) for the library, the forms of /session.ki for the session
+
+(publish (defn read-file
+  :doc "The file named path into b: how many bytes (0 if there is none)."
+  :rgn (a c) :in ((path (& c str)) (b (&! a (arr u8)))) :out (n u64) :eff (div fs heap (err oom))
+  :body (region h
+    (let ((p (new-arr h (+ (len path) 1) (the u8 0))))
+      (let ((fd (do (path-z p path) (os-open p 0 0))))
+        (if (> fd 1000000) 0
+          (let ((n (loop ((t (the u64 0))) (let ((m (os-read fd b t (- (len b) t)))) (if (or (= m 0) (> m (len b)) (>= (+ t m) (len b))) (if (> m (len b)) t (+ t m)) (recur (+ t m)))))))
+            (do (os-close fd) n))))))))
+
+(publish (defn form-close
+  :doc "Where the form that begins with ( at i of b[0..e) ends (just after its parenthesis), strings and comments passed over."
+  :rgn (a) :in ((b (& a (arr u8))) (i u64) (e u64)) :out (r u64) :eff (div)
+  :body (loop ((j i) (d (the u64 0)) (st (the u64 0)))
+    ; st: 0 code, 1 in a string, 2 after a backslash in it, 3 in a comment
+    (if (>= j e) e
+      (let ((c (get b j)))
+        (if (= st 1) (recur (+ j 1) d (if (= c 92) 2 (if (= c 34) 0 1)))
+        (if (= st 2) (recur (+ j 1) d 1)
+        (if (= st 3) (recur (+ j 1) d (if (= c 10) 0 3))
+        (if (= c 34) (recur (+ j 1) d 1)
+        (if (= c 59) (recur (+ j 1) d 3)
+        (if (= c 40) (recur (+ j 1) (+ d 1) 0)
+        (if (= c 41) (if (<= d 1) (+ j 1) (recur (+ j 1) (- d 1) 0))
+          (recur (+ j 1) d 0)))))))))))))
+
+(publish (defn wch :doc "Is c a byte of a word (not a blank, a parenthesis, a quote or ;)?" :in ((c u8)) :out (y bool) :eff ()
+  :body (not (or (= c 32) (= c 10) (= c 9) (= c 13) (= c 40) (= c 41) (= c 34) (= c 59)))))
+
+(publish (defn next-word
+  :doc "Where the next word of b from i (up to e) begins, strings and comments passed over; e if there is none."
+  :rgn (a) :in ((b (& a (arr u8))) (i u64) (e u64)) :out (r u64) :eff (div)
+  :body (loop ((j i) (st (the u64 0)))
+    (if (>= j e) e
+      (let ((c (get b j)))
+        (if (= st 1) (recur (+ j 1) (if (= c 92) 2 (if (= c 34) 0 1)))
+        (if (= st 2) (recur (+ j 1) 1)
+        (if (= st 3) (recur (+ j 1) (if (= c 10) 0 3))
+        (if (= c 34) (recur (+ j 1) 1)
+        (if (= c 59) (recur (+ j 1) 3)
+        (if (wch c) j (recur (+ j 1) 0))))))))))))
+
+(publish (defn word-stop :doc "Where the word at i of b (up to e) ends." :rgn (a) :in ((b (& a (arr u8))) (i u64) (e u64)) :out (r u64) :eff (div)
+  :body (loop ((j i)) (if (or (>= j e) (not (wch (get b j)))) j (recur (+ j 1))))))
+
+(publish (defn same-range :doc "Are b[p..q) and c[r..s) the same bytes?" :rgn (a d) :in ((b (& a (arr u8))) (p u64) (q u64) (c (& d (arr u8))) (r u64) (s u64)) :out (y bool) :eff (div)
+  :body (and (= (- q p) (- s r)) (loop ((j (the u64 0))) (if (>= j (- q p)) true (if (= (get b (+ p j)) (get c (+ r j))) (recur (+ j 1)) false))))))
+
+(publish (defn has-word
+  :doc "Do the words of b[p..e) (strings and comments passed over) hold the word c[r..s)?"
+  :rgn (a d) :in ((b (& a (arr u8))) (p u64) (e u64) (c (& d (arr u8))) (r u64) (s u64)) :out (y bool) :eff (div)
+  :body (loop ((i (next-word b p e))) (if (>= i e) false (let ((we (word-stop b i e))) (if (same-range b i we c r s) true (recur (next-word b we e)))))))
+)
+(publish (defn next-form :doc "Where the next form of b from i (up to e) begins: its parenthesis, blanks and comments passed over; e if none." :rgn (a) :in ((b (& a (arr u8))) (i u64) (e u64)) :out (r u64) :eff (div)
+  :body (loop ((j i) (cm false)) (if (>= j e) e (let ((c (get b j))) (if cm (recur (+ j 1) (!= c 10)) (if (= c 59) (recur (+ j 1) true) (if (= c 40) j (recur (+ j 1) false)))))))))
+
+(publish (defn sess-def
+  :doc "Where the definition named nm[p..q) begins in the session sb[0..n), or n if it has none there."
+  :rgn (a c) :in ((sb (& a (arr u8))) (n u64) (nm (& c (arr u8))) (p u64) (q u64)) :out (r u64) :eff (div)
+  :body (loop ((i (next-form sb 0 n)))
+    (if (>= i n) n
+      (let ((np (form-name sb i)))
+        (if (and (!= np 0) (same-range sb np (name-end sb np) nm p q)) i (recur (next-form sb (form-close sb i n) n))))))))
+
+(publish (defn field-is :doc "Is the field of d at i the bytes b[p..q)?" :rgn (a c) :in ((d (& c str)) (i u64) (b (& a (arr u8))) (p u64) (q u64)) :out (y bool) :eff (div)
+  :body (and (= (- (field-end d i) i) (- q p)) (loop ((j (the u64 0))) (if (>= j (- q p)) true (if (= (get d (+ i j)) (get b (+ p j))) (recur (+ j 1)) false))))))
+
+(publish (defn dep-find
+  :doc "Where the line of the world-deps d for the name b[p..q) begins, or (len d) if it has none."
+  :rgn (a c) :in ((d (& c str)) (b (& a (arr u8))) (p u64) (q u64)) :out (r u64) :eff (div)
+  :body (loop ((i (the u64 0)))
+    (if (>= i (len d)) (len d)
+      (if (field-is d i b p q) i
+        (recur (loop ((j i)) (if (>= j (len d)) j (if (= (get d j) 10) (+ j 1) (recur (+ j 1)))))))))))
+
+(publish (defn uses-list
+  :doc "List what the definition of the world named name uses of the world: each definition it names, with its module (session: one of yours). For one of the session from its form; for one of the library from world-deps (what the library's own code calls: a definition of the session does not change that). How many; 2^64 - 1 if the world has no definition of that name."
+  :rgn (a) :in ((name (& a str))) :out (c u64) :eff (div io fs heap (err oom))
+  :body (region h
+    (let ((nb (new-arr h (+ (len name) 1) (the u8 0))) (sb (new-arr h 1048576 (the u8 0))) (d (world-deps)))
+      (let ((nl (put-s nb 0 name)) (sn (read-file "/session.ki" sb)))
+        (let ((sf (sess-def sb sn nb 0 nl)))
+          (if (< sf sn)
+            ; the words of its form, each once (not its own name), that are definitions of the session or the library
+            (let ((fe (form-close sb sf sn)))
+              (loop ((i (next-word sb sf fe)) (c (the u64 0)))
+                (if (>= i fe) c
+                  (let ((we (word-stop sb i fe)))
+                    (if (or (same-range sb i we nb 0 nl) (has-word sb sf i sb i we)) (recur (next-word sb we fe) c)
+                      (if (< (sess-def sb sn sb i we) sn) (do (out-b sb i we) (out-s "  session") (os-put 10) (recur (next-word sb we fe) (+ c 1)))
+                        (let ((li (dep-find d sb i we)))
+                          (if (>= li (len d)) (recur (next-word sb we fe) c)
+                            (do (out-b sb i we) (out-s "  ") (out-field d (dep-next d li)) (os-put 10) (recur (next-word sb we fe) (+ c 1)))))))))))
+            (let ((li (dep-find d nb 0 nl)))
+              (if (>= li (len d)) 18446744073709551615
+                ; the fields after its name and module, each with its module
+                (loop ((i (dep-next d (dep-next d li))) (c (the u64 0)))
+                  (if (or (>= i (len d)) (= (get d i) 10)) c
+                    (let ((lj (loop ((j (the u64 0))) (if (>= j (len d)) j (if (and (or (= j 0) (= (get d (- j 1)) 10)) (= (- (field-end d j) j) (- (field-end d i) i)) (loop ((t (the u64 0))) (if (>= t (- (field-end d i) i)) true (if (= (get d (+ j t)) (get d (+ i t))) (recur (+ t 1)) false)))) j (recur (+ j 1)))))))
+                      (do (out-field d i) (out-s "  ") (if (< lj (len d)) (out-field d (dep-next d lj)) ()) (os-put 10)
+                          (recur (dep-next d i) (+ c 1)))))))))))))))
+
+(publish (defn uses
+  :doc "List what the definition of the world named name uses of the world (uses-list; NAME uses:, then a line each): each definition it names, with its module (session: one of yours). How many; said if it is none, or if the world has no definition of that name."
+  :rgn (a) :in ((name (& a str))) :out (c u64) :eff (div io fs heap (err oom))
+  :body (do (out-s name) (out-s " uses:") (os-put 10)
+    (let ((c (uses-list name)))
+      (if (= c 18446744073709551615) (do (out-s "no definition of that name in the world") (os-put 10) 0)
+        (do (if (= c 0) (do (out-s "nothing of the world") (os-put 10)) ()) c))))))
+
+(publish (defn used-by
+  :doc "List what uses the definition of the world named name (NAME is used by:, then a line each): the definitions of the library whose code names it (world-deps), with their module, then those of the session whose forms name it. How many; said if nothing does, or if the world has no definition of that name."
+  :rgn (a) :in ((name (& a str))) :out (c u64) :eff (div io fs heap (err oom))
+  :body (region h
+    (let ((nb (new-arr h (+ (len name) 1) (the u8 0))) (sb (new-arr h 1048576 (the u8 0))) (d (world-deps)))
+      (let ((nl (put-s nb 0 name)) (sn (read-file "/session.ki" sb)))
+        (if (and (>= (sess-def sb sn nb 0 nl) sn) (>= (dep-find d nb 0 nl) (len d))) (do (out-s name) (out-s " is used by:") (os-put 10) (out-s "no definition of that name in the world") (os-put 10) 0)
+          (do (out-s name) (out-s " is used by:") (os-put 10)
+          (let ((c1 (loop ((li (the u64 0)) (c (the u64 0)))
+                      (if (>= li (len d)) c
+                        (let ((le (loop ((j li)) (if (or (>= j (len d)) (= (get d j) 10)) j (recur (+ j 1))))))
+                          (let ((hit (and (not (and (< (+ li 7) le) (= (get d li) 109) (= (get d (+ li 6)) 45)))
+                                          (loop ((i (dep-next d (dep-next d li)))) (if (>= i le) false (if (field-is d i nb 0 nl) true (recur (dep-next d i))))))))
+                            (do (if hit (do (out-field d li) (out-s "  ") (out-field d (dep-next d li)) (os-put 10)) ())
+                                (recur (+ le 1) (if hit (+ c 1) c)))))))))
+            (let ((c2 (loop ((i (next-form sb 0 sn)) (c (the u64 0)))
+                        (if (>= i sn) c
+                          (let ((e (form-close sb i sn)) (np (form-name sb i)))
+                            (if (and (!= np 0) (not (same-range sb np (name-end sb np) nb 0 nl)) (has-word sb i e nb 0 nl))
+                              (do (out-b sb np (name-end sb np)) (out-s "  session") (os-put 10) (recur (next-form sb e sn) (+ c 1)))
+                              (recur (next-form sb e sn) c)))))))
+              (do (if (= (+ c1 c2) 0) (do (out-s "nothing of the world") (os-put 10)) ()) (+ c1 c2)))))))))))

@@ -1,0 +1,55 @@
+;; fetch.ki: asking the web from arrays of bytes, on https.ki of Ki, which has the rest (https-get, https-ask; https-open, https-head, https-read for answers in parts).
+;;   (web-get "https://example.com/")                       ; the page, printed
+;;   (fetch 60 "" "POST" url "Content-Type: application/json\r\n" body out res)       ; the status; the body in out, its length in (get res 1)
+;; via, where it is not "": the address A.B.C.D:PORT the host of the URL is reached at; it is checked by its name as ever.
+
+(publish (defn fetch-roots :doc "The roots of trust of this system; \"\" if they cannot be read (then https-open raises https-fail 7 for https, and http goes on)." :rgn (r) :in () :out (d (& r str)) :eff (fs div heap (alloc r) (err oom))
+  :body (try (cert-roots r) (catch (e file-fail) "") (catch (e pk-bad) ""))))
+
+(publish (defn fetch-part
+  :doc "The next n bytes of the body of the answer s on t (https-open, https-head) into b from at: how many, less only if it ends before."
+  :rgn (q r b) :in ((t (&! q tls)) (s (&! r (https-stream r))) (b (&! b (arr u8))) (at u64) (n u64)) :out (k u64) :eff (fs io div heap (err oom) (err https-fail))
+  :body (loop ((k (the u64 0))) (let m (if (>= k n) 0 (https-read t s b (+ at k) (- n k)))) (if (= m 0) k (recur (+ k m))))))
+
+(publish (defn fetch
+  :doc "Ask url with the method, headers (lines that each end with \r\n) and the body: the status, 0 if there was no answer; its body into out, its length into res 1; res 2 is 1 if out was too small, res 3 why there was no answer: 1000 * why + more of https-fail (4502: the certificate is for another name). No wait is longer than s seconds; redirects are not followed; via: see above."
+  :rgn (v m u h b o f) :in ((s u64) (via (& v str)) (method (& m str)) (url (& u str)) (headers (& h str)) (body (& b str)) (out (&! o (arr u8))) (res (&! f (arr u64)))) :out (st u64) :eff (fs io div heap (err oom))
+  :body
+  (do (set-at res 1 0) (set-at res 2 0) (set-at res 3 0)
+    (try
+      (region g
+        (let t (https-open g s via (fetch-roots g) method url headers body))
+        (let st (try
+          (do
+            (let a (https-head g t (text-eq method "HEAD")))
+            (let n (fetch-part t a out 0 (len out)))
+            (set-at res 1 n)
+            (when (= n (len out)) (set-at res 2 (fetch-part t a (new-arr g 1 (the u8 0)) 0 1)))
+            (deref (. a status)))
+          (catch (e https-fail) (do (tls-close t) (raise e)))))
+        (tls-close t)
+        st)
+      (catch (e https-fail) (match e ((https-fail why more) (do (set-at res 1 0) (set-at res 3 (+ (* 1000 why) more)) 0))))))))
+
+(publish (defn web-get :doc "GET the URL url and print the body of the answer (64 KiB at most): the status, 0 if there was none." :rgn (a) :in ((url (& a str))) :out (st u64) :eff (fs io div heap (err oom))
+  :body
+  (try
+    (region g
+      (let p (https-get g url))
+      (let d (deref (. p body)))
+      (out-b d 0 (min2 (len d) 65536))
+      (deref (. p status)))
+    (catch (e https-fail) (match e ((https-fail why more) (do (out-s "no answer: ") (out-n (+ (* 1000 why) more)) (os-put 10) 0)))))))
+(publish (defn wget
+  :doc "GET the URL url (https:// or http://, https-get: the server's certificate checked, redirects followed) into the file named path. Says the status and how many bytes; the status (0 if there was no reply)."
+  :rgn (a b) :in ((url (& a str)) (path (& b str))) :out (status u64) :eff (div io fs heap (err oom))
+  :body (try
+    (region h
+      (let p (https-get h url))
+      (let d (deref (. p body)))
+      (let st (deref (. p status)))
+      (if (try (do (file-write path d) true) (catch (e file-fail) false))
+        (do (out-n st) (out-s ", ") (out-n (len d)) (out-s " bytes\n"))
+        (out-s "cannot write the file\n"))
+      st)
+    (catch (e https-fail) (match e ((https-fail why more) (do (out-s "no reply (error ") (out-n (+ (* 1000 why) more)) (out-s ")\n") 0)))))))

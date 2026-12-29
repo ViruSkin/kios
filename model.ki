@@ -1,0 +1,2041 @@
+; model.ki: the engine of llama (lib/model.ki there), taken as it is but for these lines and its line of imports: a language model from the
+; bytes of a GGUF file: the tokenizer, the transformer, answers token by token. llama.ki uses it. A change goes there first, then here.
+
+; model.ki: a llama-family language model from a GGUF file, in Ki: loading (F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q4_K,
+; Q5_K, Q6_K), the byte-level BPE tokenizer (GGUF "gpt2"), the transformer step, and answers token by token.
+;
+;   model-make BYTES NAME CTX TOPK -> md   the model from the bytes of its GGUF file (no files, no clock: nothing
+;                                        of the system is used), with a cache of CTX positions, in a region
+;   tok-map md MAP                      the map of the tokenizer (tokens and merges); MAP as tok-map says
+;   model-begin md map TEXT temp top-p seed -> gen   the prompt run through the model (what the cache has is kept)
+;   model-step md gen OUT -> more       the next token: its text pushed onto OUT
+;   model-check md map REC N make -> res  the self-check: answers to fixed prompts, recorded or compared
+;
+; Weights F32, F16 and BF16 are kept in f32; Q8_0 and Q4_0 as i8 and the scale of each block of 32; Q4_1 and the K-quants
+; are turned into Q8_0 blocks. A Q8_0 matrix is multiplied with its input quantized the same way, by i8 dots.
+; Used by lib/model-file.ki (the model from a file, on Linux), src/llama.ki (the command line) and src/serve.ki (the server).
+
+
+
+; ---------------------------------------------------------------- meta: what the GGUF header says
+; m[0..64): numbers of the model; m[64 + 4 s ..]: for the tensor of slot s: its first element in W, GGUF type,
+; elements, offset in the data. Slots: 0 token_embd, 1 output_norm, 2 output, 3 + 50 l + k: layer l (of 64), k as in
+; g-part; then (gslot 0-3) output_hc_down, output_hc_norm, output_hc_up, per_layer_token_embd (Qwen4).
+; m: 0 layers, 1 dim, 2 ff, 3 heads, 4 kv heads, 5 rope base (f32 bits), 6 eps (f32 bits), 7 vocab, 8-11 tokens, merges,
+; types, 12 eos, 13 bos, 14 tensors, 15 data start, 16 alignment, 17 context, 18 head dim, 19 cache positions, 20 i8
+; weights, 21 packed Q4_0 weights, 22 RoPE of NEOX (halves, as Qwen), 23 pre-tokenizer of qwen2, 24-26 YaRN: factor
+; (f32 bits), original context, on; 27-29 mixture of experts (MoE): experts, experts used for a token, ff of one
+; expert; 30 dimensions turned by RoPE (0: the head dim); 31 the router's function (0, 1 softmax, 2 sigmoid); 32 the
+; weights of the chosen experts made to sum to 1 (0 as the architecture says, 1 no, 2 yes); 33 their scale (f32 bits, 0
+; none); 34, 35 groups of experts, groups chosen; 36 ff of the shared expert (from its tensor); 37-40 MLA (DeepSeek):
+; rank of the compressed KV, of the compressed q (0: none), the head dims of K and of V; 41 YaRN's log multiplier (f32
+; bits); 42 the architecture: 0 another, 1 qwen3moe, 2 qwen2moe, 3 deepseek2; 43 the chat template: 0 ChatML, 1 GigaChat.
+(publish (defn chunk :doc "How many tokens of a prompt Qwen4 runs at once (fwd4c)." :in () :out (n u64) :eff () :body 256))
+
+(publish (defn m-slots :in () :out (n u64) :eff () :body 3207))
+(publish (defn lparts :doc "Tensors a layer may have (see g-part)." :in () :out (n u64) :eff () :body 50))
+(publish (defn gslot :doc "The slot of the model's tensor k after the layers (see m)." :in ((k u64)) :out (s u64) :eff () :body (+ 3203 k)))
+
+(publish (defn sc-at :doc "Where in m the first scale of slot s (a Q8_0 tensor) is in W." :in ((s u64)) :out (i u64) :eff ()
+  :body (+ 64 (+ (* 4 (m-slots)) s))))
+
+(publish (defn g-size :doc "Bytes of one scalar of GGUF type t; 0 for a string or an array."
+  :in ((t u64)) :out (n u64) :eff ()
+  :body (if (or (= t 0) (= t 1) (= t 7)) 1 (if (or (= t 2) (= t 3)) 2
+          (if (or (= t 4) (= t 5) (= t 6)) 4 (if (or (= t 10) (= t 11) (= t 12)) 8 0))))))
+
+(publish (defn g-skip :doc "Where the GGUF value of type t at p ends."
+  :rgn (s) :in ((f (& s (arr u8))) (p u64) (t u64)) :out (e u64) :eff (div)
+  :body (if (= t 8) (+ (+ p 8) (float-le f p 8))
+          (if (= t 9)
+            (let ((et (float-le f p 4)) (n (float-le f (+ p 4) 8)))
+              (if (= et 8)
+                (loop ((i (the u64 0)) (q (+ p 12))) (if (>= i n) q (recur (+ i 1) (+ (+ q 8) (float-le f q 8)))))
+                (+ (+ p 12) (* n (g-size et)))))
+            (+ p (g-size t))))))
+
+(publish (defn g-ends :doc "Does the key f[a..e) end with s?"
+  :rgn (r t) :in ((f (& r (arr u8))) (a u64) (e u64) (s (& t str))) :out (b bool) :eff (div)
+  :body (and (>= (- e a) (len s)) (bytes-eq-str f (- e (len s)) e s))))
+
+(publish (defn g-key4 :doc "g-key for the keys of Qwen4 (qwen4exp): m[44] full_attention_interval, 45-48 the Gated DeltaNet
+(ssm.conv_kernel, state_size, group_count = key heads, time_step_rank = value heads), 49-50 the hyper-connections (count,
+low rank), 51 the layer of PLE + 1 (0: none), 52-55 PLE (ngram_size, heads_per_ngram, conv_kernel, eos_token_id), 56 the
+layers of multi-token prediction at the end (not used), 57-59 where the arrays layer_multipliers, head_offsets,
+head_vocab_sizes are in f, 60-62 the bytes of a number of each, 63 the indexer's top_k."
+  :rgn (s r) :in ((f (& s (arr u8))) (a u64) (e u64) (t u64) (v u64) (m (&! r (arr u64)))) :out (u unit) :eff (div)
+  :body (let ((n (float-le f v (g-size t))) (et (if (= t 9) (float-le f v 4) 0)))
+    (if (g-ends f a e ".full_attention_interval") (set-at m 44 n)
+    (if (g-ends f a e ".ssm.conv_kernel") (set-at m 45 n)
+    (if (g-ends f a e ".ssm.state_size") (set-at m 46 n)
+    (if (g-ends f a e ".ssm.group_count") (set-at m 47 n)
+    (if (g-ends f a e ".ssm.time_step_rank") (set-at m 48 n)
+    (if (g-ends f a e ".hyper_connection.count") (set-at m 49 n)
+    (if (g-ends f a e ".hyper_connection.low_rank") (set-at m 50 n)
+    (if (and (g-ends f a e ".ple.layers") (= t 9)) (set-at m 51 (+ (float-le f (+ v 12) (g-size et)) 1))
+    (if (g-ends f a e ".ple.ngram_size") (set-at m 52 n)
+    (if (g-ends f a e ".ple.heads_per_ngram") (set-at m 53 n)
+    (if (g-ends f a e ".ple.conv_kernel") (set-at m 54 n)
+    (if (g-ends f a e ".ple.eos_token_id") (set-at m 55 n)
+    (if (g-ends f a e ".nextn_predict_layers") (set-at m 56 n)
+    (if (and (g-ends f a e ".ple.layer_multipliers") (= t 9)) (do (set-at m 57 (+ v 12)) (set-at m 60 (g-size et)))
+    (if (and (g-ends f a e ".ple.head_offsets") (= t 9)) (do (set-at m 58 (+ v 12)) (set-at m 61 (g-size et)))
+    (if (and (g-ends f a e ".ple.head_vocab_sizes") (= t 9)) (do (set-at m 59 (+ v 12)) (set-at m 62 (g-size et)))
+    (if (g-ends f a e ".attention.indexer.top_k") (set-at m 63 n)
+    ()))))))))))))))))))))
+
+(publish (defn g-key :doc "Keep in m what the key f[a..e) of type t with its value at v says, if it is one we need."
+  :rgn (s r) :in ((f (& s (arr u8))) (a u64) (e u64) (t u64) (v u64) (m (&! r (arr u64)))) :out (u unit) :eff (div)
+  :body (let ((n (float-le f v (g-size t))))
+    (if (g-ends f a e ".block_count") (set-at m 0 n)
+    (if (g-ends f a e ".embedding_length") (set-at m 1 n)
+    (if (g-ends f a e ".expert_feed_forward_length") (set-at m 29 n)
+    (if (g-ends f a e ".rope.dimension_count") (set-at m 30 n)
+    (if (g-ends f a e ".expert_gating_func") (set-at m 31 n)
+    (if (g-ends f a e ".expert_weights_norm") (set-at m 32 (+ n 1))
+    (if (g-ends f a e ".expert_weights_scale") (set-at m 33 n)
+    (if (g-ends f a e ".expert_group_count") (set-at m 34 n)
+    (if (g-ends f a e ".expert_group_used_count") (set-at m 35 n)
+    (if (g-ends f a e ".attention.kv_lora_rank") (set-at m 37 n)
+    (if (g-ends f a e ".attention.q_lora_rank") (set-at m 38 n)
+    (if (g-ends f a e ".attention.key_length_mla") (set-at m 39 n)
+    (if (g-ends f a e ".attention.value_length_mla") (set-at m 40 n)
+    (if (g-ends f a e ".rope.scaling.yarn_log_multiplier") (set-at m 41 n)
+    (if (g-ends f a e ".expert_count") (set-at m 27 n)
+    (if (g-ends f a e ".expert_used_count") (set-at m 28 n)
+    (if (g-ends f a e ".feed_forward_length") (set-at m 2 n)
+    (if (g-ends f a e ".attention.head_count") (set-at m 3 n)
+    (if (g-ends f a e ".attention.head_count_kv") (set-at m 4 n)
+    (if (g-ends f a e ".rope.freq_base") (set-at m 5 n)
+    (if (g-ends f a e ".attention.layer_norm_rms_epsilon") (set-at m 6 n)
+    (if (g-ends f a e ".context_length") (set-at m 17 n)
+    (if (bytes-eq-str f a e "tokenizer.ggml.tokens") (do (set-at m 7 (float-le f (+ v 4) 8)) (set-at m 8 (+ v 12)))
+    (if (bytes-eq-str f a e "tokenizer.ggml.merges") (do (set-at m 9 (float-le f (+ v 4) 8)) (set-at m 10 (+ v 12)))
+    (if (bytes-eq-str f a e "tokenizer.ggml.token_type") (set-at m 11 (+ v 12))
+    (if (bytes-eq-str f a e "tokenizer.ggml.eos_token_id") (set-at m 12 n)
+    (if (bytes-eq-str f a e "tokenizer.ggml.bos_token_id") (set-at m 13 n)
+    (if (bytes-eq-str f a e "general.alignment") (set-at m 16 n)
+    (if (g-ends f a e ".attention.key_length") (set-at m 18 n)
+    (if (g-ends f a e ".rope.scaling.factor") (set-at m 24 n)
+    (if (g-ends f a e ".rope.scaling.original_context_length") (set-at m 25 n)
+    (if (g-ends f a e ".rope.scaling.type") (set-at m 26 (if (bytes-eq-str f (+ v 8) (+ (+ v 8) (float-le f v 8)) "yarn") 1 0))
+    (if (bytes-eq-str f a e "general.architecture")
+      (let ((sa (+ v 8)) (se (+ (+ v 8) (float-le f v 8))))
+        (do (set-at m 22 (if (or (bytes-eq-str f sa se "qwen2") (bytes-eq-str f sa se "qwen3") (bytes-eq-str f sa se "qwen3moe") (bytes-eq-str f sa se "qwen2moe") (bytes-eq-str f sa se "qwen4exp")) 1 0))
+            (set-at m 42 (if (bytes-eq-str f sa se "qwen3moe") 1 (if (bytes-eq-str f sa se "qwen2moe") 2 (if (bytes-eq-str f sa se "deepseek2") 3 (if (bytes-eq-str f sa se "qwen4exp") 4 0)))))))
+    (if (bytes-eq-str f a e "tokenizer.ggml.pre")
+      (let ((sa (+ v 8)) (se (+ (+ v 8) (float-le f v 8))))
+        (do (set-at m 23 (if (or (bytes-eq-str f sa se "qwen2") (bytes-eq-str f sa se "qwen35")) 1 (if (bytes-eq-str f sa se "qwen4") 3 (if (or (bytes-eq-str f sa se "gpt-2") (bytes-eq-str f sa se "gigachat")) 2 0))))
+            (set-at m 43 (if (bytes-eq-str f sa se "gigachat") 1 (if (bytes-eq-str f sa se "qwen4") 2 0)))))
+    (g-key4 f a e t v m))))))))))))))))))))))))))))))))))))))
+
+(publish (defn g-part3 :doc "g-part for the tensors 27 on (Qwen4): 27 attn_qkv_gate (q k v and z of Gated DeltaNet), 28 ssm_a,
+29 ssm_beta_alpha, 30 ssm_conv1d, 31 ssm_dt.bias, 32 ssm_norm, 33 ssm_out; the hyper-connections of the attention and of
+the feed-forward: 34, 37 down_inject, 35, 38 norm, 36, 39 up; PLE: 40 conv1d, 41 key, 42-44 the norms of conv, key,
+query, 45 value; the indexer: 46 q_proj, 47 k_proj, 48 q_norm, 49 k_norm."
+  :rgn (s) :in ((f (& s (arr u8))) (a u64) (e u64)) :out (k u64) :eff (div)
+  :body (if (bytes-eq-str f a e "attn_qkv_gate.weight") 27 (if (bytes-eq-str f a e "ssm_a") 28
+        (if (bytes-eq-str f a e "ssm_beta_alpha.weight") 29 (if (bytes-eq-str f a e "ssm_conv1d.weight") 30
+        (if (bytes-eq-str f a e "ssm_dt.bias") 31 (if (bytes-eq-str f a e "ssm_norm.weight") 32
+        (if (bytes-eq-str f a e "ssm_out.weight") 33 (if (bytes-eq-str f a e "hc_attn_down_inject.weight") 34
+        (if (bytes-eq-str f a e "hc_attn_norm.weight") 35 (if (bytes-eq-str f a e "hc_attn_up.weight") 36
+        (if (bytes-eq-str f a e "hc_ffn_down_inject.weight") 37 (if (bytes-eq-str f a e "hc_ffn_norm.weight") 38
+        (if (bytes-eq-str f a e "hc_ffn_up.weight") 39 (if (bytes-eq-str f a e "ple_conv1d.weight") 40
+        (if (bytes-eq-str f a e "ple_key.weight") 41 (if (bytes-eq-str f a e "ple_norm_conv.weight") 42
+        (if (bytes-eq-str f a e "ple_norm_key.weight") 43 (if (bytes-eq-str f a e "ple_norm_query.weight") 44
+        (if (bytes-eq-str f a e "ple_value.weight") 45 (if (bytes-eq-str f a e "indexer.q_proj.weight") 46
+        (if (bytes-eq-str f a e "indexer.k_proj.weight") 47 (if (bytes-eq-str f a e "indexer.q_norm.weight") 48
+        (if (bytes-eq-str f a e "indexer.k_norm.weight") 49 (lparts))))))))))))))))))))))))))
+
+(publish (defn g-part2 :doc "g-part for the tensors 12 on." :rgn (s) :in ((f (& s (arr u8))) (a u64) (e u64)) :out (k u64) :eff (div)
+  :body (if (bytes-eq-str f a e "ffn_gate_shexp.weight") 12 (if (bytes-eq-str f a e "ffn_up_shexp.weight") 13
+        (if (bytes-eq-str f a e "ffn_down_shexp.weight") 14 (if (bytes-eq-str f a e "ffn_gate_inp_shexp.weight") 15
+        (if (or (bytes-eq-str f a e "exp_probs_b.bias") (bytes-eq-str f a e "ffn_exp_probs_b.bias")) 16
+        (if (bytes-eq-str f a e "attn_q.bias") 17 (if (bytes-eq-str f a e "attn_k.bias") 18 (if (bytes-eq-str f a e "attn_v.bias") 19
+        (if (bytes-eq-str f a e "attn_q_a.weight") 20 (if (bytes-eq-str f a e "attn_q_a_norm.weight") 21
+        (if (bytes-eq-str f a e "attn_q_b.weight") 22 (if (bytes-eq-str f a e "attn_kv_a_mqa.weight") 23
+        (if (bytes-eq-str f a e "attn_kv_a_norm.weight") 24 (if (bytes-eq-str f a e "attn_k_b.weight") 25
+        (if (bytes-eq-str f a e "attn_v_b.weight") 26 (g-part3 f a e))))))))))))))))))
+
+(publish (defn g-part :doc "Which of the tensors of a layer the name f[a..e) is; lparts if none. 0 attn_norm, 1-3 q k v, 4 attn
+output, 5 ffn_norm, 6-8 gate up down, 9-10 q and k norms (Qwen3); MoE: experts' gate, up and down (each one tensor of all
+experts, one after another) as 6-8, 11 the router, 12-14 the shared expert's gate up down, 15 its gate (Qwen2-MoE), 16 the
+router's bias for choosing (DeepSeek V3); 17-19 biases of q k v (Qwen2); MLA (DeepSeek): 20 q_a, 21 its norm, 22 q_b,
+23 kv_a_mqa, 24 its norm, 25 k_b, 26 v_b."
+  :rgn (s) :in ((f (& s (arr u8))) (a u64) (e u64)) :out (k u64) :eff (div)
+  :body (if (bytes-eq-str f a e "attn_norm.weight") 0 (if (bytes-eq-str f a e "attn_q.weight") 1
+        (if (bytes-eq-str f a e "attn_k.weight") 2 (if (bytes-eq-str f a e "attn_v.weight") 3
+        (if (bytes-eq-str f a e "attn_output.weight") 4 (if (bytes-eq-str f a e "ffn_norm.weight") 5
+        (if (bytes-eq-str f a e "ffn_gate.weight") 6 (if (bytes-eq-str f a e "ffn_up.weight") 7
+        (if (bytes-eq-str f a e "ffn_down.weight") 8 (if (bytes-eq-str f a e "attn_q_norm.weight") 9
+        (if (bytes-eq-str f a e "attn_k_norm.weight") 10 (if (bytes-eq-str f a e "ffn_gate_inp.weight") 11
+        (if (bytes-eq-str f a e "ffn_gate_exps.weight") 6 (if (bytes-eq-str f a e "ffn_up_exps.weight") 7
+        (if (bytes-eq-str f a e "ffn_down_exps.weight") 8 (g-part2 f a e))))))))))))))))))
+
+(publish (defn g-slot :doc "The slot of the tensor named f[a..e); m-slots if it is not one we use."
+  :rgn (s) :in ((f (& s (arr u8))) (a u64) (e u64)) :out (k u64) :eff (div)
+  :body (if (bytes-eq-str f a e "token_embd.weight") 0
+          (if (bytes-eq-str f a e "output_norm.weight") 1
+            (if (bytes-eq-str f a e "output.weight") 2
+            (if (bytes-eq-str f a e "output_hc_down.weight") (gslot 0) (if (bytes-eq-str f a e "output_hc_norm.weight") (gslot 1)
+            (if (bytes-eq-str f a e "output_hc_up.weight") (gslot 2) (if (bytes-eq-str f a e "per_layer_token_embd.weight") (gslot 3)
+              (if (and (> (- e a) 4) (bytes-eq-str f a (+ a 4) "blk."))
+                (loop ((i (+ a 4)) (l (the u64 0)))
+                  (if (>= i e) (m-slots)
+                    (let ((c (cast u64 (get f i))))
+                      (if (bytes-is-digit c) (if (> l 1000) (m-slots) (recur (+ i 1) (+ (* l 10) (- c 48))))
+                        (let ((k (g-part f (+ i 1) e)))
+                          (if (or (= k (lparts)) (>= l 64)) (m-slots) (+ 3 (+ (* l (lparts)) k))))))))
+                (m-slots)))))))))))
+
+(publish (defn g-read :doc "Read the GGUF header of f into m; false if f is not a GGUF file of version 2 or 3."
+  :rgn (s r) :in ((f (& s (arr u8))) (m (&! r (arr u64)))) :out (ok bool) :eff (div)
+  :body
+  (if (or (< (len f) 24) (!= (float-le f 0 4) 1179993927)) false
+    (let ((nt (float-le f 8 8)) (nk (float-le f 16 8)))
+      (do
+        (set-at m 16 32) (set-at m 5 (cast u64 (f32-bits (the f32 10000.0)))) (set-at m 6 (cast u64 (f32-bits (the f32 0.00001))))
+        (set-at m 17 2048) (set-at m 14 nt)
+        (let ((p (loop ((i (the u64 0)) (p (the u64 24)))
+                   (if (>= i nk) p
+                     (let ((a (+ p 8)) (kl (float-le f p 8)))
+                       (let ((e (+ a kl)))
+                         (let ((t (float-le f e 4)))
+                           (do (g-key f a e t (+ e 4) m) (recur (+ i 1) (g-skip f (+ e 4) t))))))))))
+          (let ((p (loop ((i (the u64 0)) (p (do (if (= (get m 42) 4) (set-at m 0 (- (get m 0) (get m 56))) ()) p)))
+                     (if (>= i nt) p
+                       (let ((a (+ p 8)) (nl (float-le f p 8)))
+                         (let ((e (+ a nl)))
+                           (let ((nd (float-le f e 4)))
+                             (let ((n (loop ((j (the u64 0)) (n (the u64 1))) (if (>= j nd) n (recur (+ j 1) (* n (float-le f (+ (+ e 4) (* 8 j)) 8))))))
+                                   (q (+ (+ e 4) (* 8 nd))))
+                               (let ((s (g-slot f a e)))
+                                 (do (if (< s (m-slots))
+                                       (do (set-at m (+ 65 (* 4 s)) (float-le f q 4)) (set-at m (+ 66 (* 4 s)) n)
+                                           (set-at m (+ 67 (* 4 s)) (float-le f (+ q 4) 8)))
+                                       ())
+                                     (recur (+ i 1) (+ q 12))))))))))))
+            (let ((al (get m 16)))
+              (do (set-at m 15 (* (/ (+ p (- al 1)) al) al))
+                  true)))))))))
+
+(publish (defn q-kind :doc "Is GGUF type t kept as i8 in blocks of 32 with a scale each (Q8_0 and Q4_0 exactly; Q4_1, Q4_K,
+Q5_K, Q6_K unpacked and quantized again as Q8_0; Q5_0 exactly (-16..15); Q1_0 exactly: +-1 with the scale of its group of 128)?" :in ((t u64)) :out (b bool) :eff ()
+  :body (or (= t 8) (= t 2) (= t 6) (= t 3) (= t 12) (= t 13) (= t 14) (= t 41))))
+
+(publish (defn q-block :doc "Numbers and bytes of a block of GGUF type t (one of q-kind), as numbers * 1000 + bytes."
+  :in ((t u64)) :out (k u64) :eff ()
+  :body (if (= t 8) 32034 (if (= t 2) 32018 (if (= t 6) 32022 (if (= t 3) 32020 (if (= t 12) 256144 (if (= t 13) 256176 (if (= t 41) 128018 256210)))))))))
+
+(publish (defn g-inplace :doc "The tensors of Q4_0, Q4_1 and Q8_0 stay in the file (in place): their type t becomes 100 + t, and
+they are read from f when used, by the dot of Ki 0.19 over the blocks of GGUF (matmul4, mme-x, embed2). A model of those
+types takes no more memory than its file, and only the parts a token uses (the experts it chooses) need be in memory: the
+system may keep the rest out (a file mapped), or they are where the model already is (KiOS)."
+  :rgn (r) :in ((m (&! r (arr u64)))) :out (u unit) :eff (div)
+  :body
+  (loop ((s (the u64 0)))
+    (if (>= s (m-slots)) ()
+      (let ((t (get m (+ 65 (* 4 s)))))
+        (do (if (and (> (get m (+ 66 (* 4 s))) 0) (or (= t 2) (= t 3) (= t 8))) (set-at m (+ 65 (* 4 s)) (+ t 100)) ())
+            (recur (+ s 1))))))))
+
+(publish (defn g-layout :doc "Give each tensor its place: Q4_0 ones in WP (two weights a byte, as in the file; m[21] weights)
+and the other quantized ones in WQ (i8, m[20] of them), with their scales in W; the rest in W. The number of f32 in W."
+  :rgn (r) :in ((m (&! r (arr u64)))) :out (n u64) :eff (div)
+  :body (loop ((s (the u64 0)) (acc (the u64 0)) (aq (the u64 0)) (ap (the u64 0)))
+          (if (>= s (m-slots)) (do (set-at m 20 aq) (set-at m 21 ap) acc)
+            (let ((n (get m (+ 66 (* 4 s)))) (t (get m (+ 65 (* 4 s)))))
+              (if (>= t 100) (do (set-at m (+ 64 (* 4 s)) 0) (recur (+ s 1) acc aq ap))
+              (if (= t 2)
+                (do (set-at m (+ 64 (* 4 s)) ap) (set-at m (sc-at s) acc) (recur (+ s 1) (+ acc (/ n 32)) aq (+ ap n)))
+                (if (q-kind t)
+                  (do (set-at m (+ 64 (* 4 s)) aq) (set-at m (sc-at s) acc) (recur (+ s 1) (+ acc (/ n 32)) (+ aq n) ap))
+                  (do (set-at m (+ 64 (* 4 s)) acc) (recur (+ s 1) (+ acc n) aq ap))))))))))
+
+(publish (defn g-load-q :doc "Q8_0 at byte d of f, n numbers: the i8 into WQ from o, the scales into W from so."
+  :rgn (s r t) :in ((f (& s (arr u8))) (wq (&! t (arr i8))) (w (&! r (arr f32))) (o u64) (so u64) (d u64) (n u64)) :out (u unit) :eff (div)
+  :body (loop ((b (the u64 0)))
+    (if (>= (* b 32) n) ()
+      (let ((base (+ d (* b 34))))
+        (do (set-at w (+ so b) (float-f16-at f base))
+            (loop ((j (the u64 0)))
+              (if (>= j 32) () (do (set-at wq (+ o (+ (* b 32) j)) (cast% i8 (get f (+ (+ base 2) j)))) (recur (+ j 1)))))
+            (recur (+ b 1))))))))
+
+(publish (defn g-load :doc "Fill W[o..o+n) with the n numbers of GGUF type t at byte d of f; false if t is a type we do not read."
+  :rgn (s r) :in ((f (& s (arr u8))) (w (&! r (arr f32))) (o u64) (d u64) (n u64) (t u64)) :out (ok bool) :eff (div)
+  :body
+  (if (= t 0) (do (loop ((i (the u64 0))) (if (>= i n) () (do (set-at w (+ o i) (float-f32-at f (+ d (* 4 i)))) (recur (+ i 1))))) true)
+  (if (= t 1) (do (loop ((i (the u64 0))) (if (>= i n) () (do (set-at w (+ o i) (float-f16-at f (+ d (* 2 i)))) (recur (+ i 1))))) true)
+  (if (= t 30) (do (loop ((i (the u64 0))) (if (>= i n) () (do (set-at w (+ o i) (float-bf16-at f (+ d (* 2 i)))) (recur (+ i 1))))) true)
+  (if (= t 8)
+    (do (loop ((b (the u64 0)))
+          (if (>= (* b 32) n) ()
+            (let ((base (+ d (* b 34))))
+              (let ((sc (float-f16-at f base)))
+                (do (loop ((j (the u64 0)))
+                      (if (>= j 32) ()
+                        (do (set-at w (+ o (+ (* b 32) j)) (* (cast f32 (cast% i8 (get f (+ (+ base 2) j)))) sc))
+                            (recur (+ j 1)))))
+                    (recur (+ b 1)))))))
+        true)
+    false))))))
+
+(publish (defn k-sc :doc "Scale j (0-7) of a Q4_K/Q5_K block, its 12 bytes of scales at sp." :rgn (s) :in ((f (& s (arr u8))) (sp u64) (j u64)) :out (r u64) :eff ()
+  :body (if (< j 4) (bit-and (cast u64 (get f (+ sp j))) 63)
+          (bit-or (bit-and (cast u64 (get f (+ sp (+ j 4)))) 15) (shl (shr (cast u64 (get f (+ sp (- j 4)))) 6) 4)))))
+(publish (defn k-mn :doc "Minimum j (0-7) of a Q4_K/Q5_K block." :rgn (s) :in ((f (& s (arr u8))) (sp u64) (j u64)) :out (r u64) :eff ()
+  :body (if (< j 4) (bit-and (cast u64 (get f (+ sp (+ j 4)))) 63)
+          (bit-or (shr (cast u64 (get f (+ sp (+ j 4)))) 4) (shl (shr (cast u64 (get f (+ sp j))) 6) 4)))))
+
+(publish (defn deq :doc "Unpack the block of GGUF type t (Q4_1, Q4_K, Q5_K or Q6_K) at byte p of f into y[0..)."
+  :rgn (s r) :in ((f (& s (arr u8))) (p u64) (t u64) (y (&! r (arr f32)))) :out (u unit) :eff (div)
+  :body
+  (if (= t 3)
+    (let ((d (float-f16-at f p)) (mn (float-f16-at f (+ p 2))))
+      (loop ((j (the u64 0)))
+        (if (>= j 16) ()
+          (let ((q (cast u64 (get f (+ (+ p 4) j)))))
+            (do (set-at y j (+ (* (cast f32 (bit-and q 15)) d) mn)) (set-at y (+ j 16) (+ (* (cast f32 (shr q 4)) d) mn)) (recur (+ j 1)))))))
+  (if (or (= t 12) (= t 13))
+    (let ((d (float-f16-at f p)) (dm (float-f16-at f (+ p 2))) (sp (+ p 4)) (qh (+ p 16)) (qs (if (= t 12) (+ p 16) (+ p 48))))
+      (loop ((c (the u64 0)))
+        (if (>= c 4) ()
+          (let ((d1 (* d (cast f32 (k-sc f sp (* 2 c))))) (m1 (* dm (cast f32 (k-mn f sp (* 2 c)))))
+                (d2 (* d (cast f32 (k-sc f sp (+ (* 2 c) 1))))) (m2 (* dm (cast f32 (k-mn f sp (+ (* 2 c) 1))))))
+            (do (loop ((l (the u64 0)))
+                  (if (>= l 32) ()
+                    (let ((q (cast u64 (get f (+ qs (+ (* 32 c) l)))))
+                          (h (if (= t 13) (cast u64 (get f (+ qh l))) 0)))
+                      (let ((h1 (if (= (bit-and h (shl (the u64 1) (* 2 c))) 0) (the u64 0) 16)) (h2 (if (= (bit-and h (shl (the u64 2) (* 2 c))) 0) (the u64 0) 16)))
+                        (do (set-at y (+ (* 64 c) l) (- (* d1 (cast f32 (+ (bit-and q 15) h1))) m1))
+                            (set-at y (+ (+ (* 64 c) 32) l) (- (* d2 (cast f32 (+ (shr q 4) h2))) m2))
+                            (recur (+ l 1)))))))
+                (recur (+ c 1)))))))
+    ; Q6_K: ql[128] qh[64] scales[16] d
+    (let ((d (float-f16-at f (+ p 208))))
+      (loop ((n (the u64 0)))
+        (if (>= n 2) ()
+          (let ((ql (+ p (* 64 n))) (qh (+ (+ p 128) (* 32 n))) (sc (+ (+ p 192) (* 8 n))) (yo (* 128 n)))
+            (do (loop ((l (the u64 0)))
+                  (if (>= l 32) ()
+                    (let ((a (cast u64 (get f (+ ql l)))) (b (cast u64 (get f (+ ql (+ l 32))))) (h (cast u64 (get f (+ qh l)))) (is (/ l 16)))
+                      (let ((q1 (- (cast i64 (bit-or (bit-and a 15) (shl (bit-and h 3) 4))) 32))
+                            (q2 (- (cast i64 (bit-or (bit-and b 15) (shl (bit-and (shr h 2) 3) 4))) 32))
+                            (q3 (- (cast i64 (bit-or (shr a 4) (shl (bit-and (shr h 4) 3) 4))) 32))
+                            (q4 (- (cast i64 (bit-or (shr b 4) (shl (bit-and (shr h 6) 3) 4))) 32)))
+                        (do (set-at y (+ yo l) (* (* d (cast f32 (cast% i8 (get f (+ sc is))))) (cast f32 q1)))
+                            (set-at y (+ yo (+ l 32)) (* (* d (cast f32 (cast% i8 (get f (+ sc (+ is 2)))))) (cast f32 q2)))
+                            (set-at y (+ yo (+ l 64)) (* (* d (cast f32 (cast% i8 (get f (+ sc (+ is 4)))))) (cast f32 q3)))
+                            (set-at y (+ yo (+ l 96)) (* (* d (cast f32 (cast% i8 (get f (+ sc (+ is 6)))))) (cast f32 q4)))
+                            (recur (+ l 1)))))))
+                (recur (+ n 1)))))))))))
+
+(publish (defn requant :doc "y[0..k) as i8 blocks of 32 into WQ from o, the scales (largest |y| / 127) into W from so."
+  :rgn (a b c) :in ((y (& a (arr f32))) (k u64) (wq (&! b (arr i8))) (w (&! c (arr f32))) (o u64) (so u64)) :out (u unit) :eff (div)
+  :body (loop ((b (the u64 0)))
+    (if (>= (* b 32) k) ()
+      (let ((amax (loop ((j (the u64 0)) (a (the f32 0.0)))
+                    (if (>= j 32) a
+                      (let ((v (get y (+ (* b 32) j))))
+                        (let ((av (if (< v (the f32 0.0)) (- (the f32 0.0) v) v))) (recur (+ j 1) (if (> av a) av a))))))))
+        (let ((d (/ amax (the f32 127.0))))
+          (let ((id (if (= d (the f32 0.0)) (the f32 0.0) (/ (the f32 1.0) d))))
+            (do (set-at w (+ so b) d)
+                (loop ((j (the u64 0)))
+                  (if (>= j 32) ()
+                    (let ((v (* (get y (+ (* b 32) j)) id)))
+                      (do (set-at wq (+ o (+ (* b 32) j)) (cast i8 (if (< v (the f32 0.0)) (- v (the f32 0.5)) (+ v (the f32 0.5))))) (recur (+ j 1))))))
+                (recur (+ b 1))))))))))
+
+(publish (defn g-load-q50 :doc "Q5_0 at byte d of f, n numbers, as it is: blocks of 32 of 22 bytes (f16 scale, 4 bytes of fifth
+bits, bit j for number j, 16 bytes of nibbles as Q4_0); the number is the five bits - 16; into WQ from o, scales into W from so."
+  :rgn (s r q) :in ((f (& s (arr u8))) (wq (&! q (arr i8))) (w (&! r (arr f32))) (o u64) (so u64) (d u64) (n u64)) :out (u unit) :eff (div)
+  :body (loop ((b (the u64 0)))
+    (if (>= (* b 32) n) ()
+      (let ((base (+ d (* b 22))) (oo (+ o (* b 32))))
+        (let ((qh (float-le f (+ base 2) 4)))
+          (do (set-at w (+ so b) (float-f16-at f base))
+              (loop ((j (the u64 0)))
+                (if (>= j 16) ()
+                  (let ((q (cast i64 (get f (+ (+ base 6) j))))
+                        (h0 (cast i64 (shl (bit-and (shr qh j) 1) 4))) (h1 (cast i64 (shl (bit-and (shr qh (+ j 16)) 1) 4))))
+                    (do (set-at wq (+ oo j) (cast i8 (- (bit-or (bit-and q 15) h0) 16)))
+                        (set-at wq (+ oo (+ j 16)) (cast i8 (- (bit-or (shr q 4) h1) 16))) (recur (+ j 1))))))
+              (recur (+ b 1)))))))))
+
+(publish (defn g-load-q40 :doc "Q4_0 at byte d of f, n numbers, as it is: q - 8 into WQ from o, the block scales into W from so."
+  :rgn (s r q) :in ((f (& s (arr u8))) (wq (&! q (arr i8))) (w (&! r (arr f32))) (o u64) (so u64) (d u64) (n u64)) :out (u unit) :eff (div)
+  :body (loop ((b (the u64 0)))
+    (if (>= (* b 32) n) ()
+      (let ((base (+ d (* b 18))) (oo (+ o (* b 32))))
+        (do (set-at w (+ so b) (float-f16-at f base))
+            (loop ((j (the u64 0)))
+              (if (>= j 16) ()
+                (let ((q (cast i64 (get f (+ (+ base 2) j)))))
+                  (do (set-at wq (+ oo j) (cast i8 (- (bit-and q 15) 8))) (set-at wq (+ oo (+ j 16)) (cast i8 (- (shr q 4) 8))) (recur (+ j 1))))))
+            (recur (+ b 1))))))))
+
+(publish (defn g-load-q1 :doc "Q1_0 (Bonsai: blocks of 128 one-bit weights, the least significant bit first, 1 for +scale and
+0 for -scale) at byte d of f, n numbers, exactly: +-1 into WQ from o, the scale of the block for each of its 4 blocks of 32
+into W from so."
+  :rgn (s r q) :in ((f (& s (arr u8))) (wq (&! q (arr i8))) (w (&! r (arr f32))) (o u64) (so u64) (d u64) (n u64)) :out (u unit) :eff (div)
+  :body (loop ((b (the u64 0)))
+    (if (>= (* b 128) n) ()
+      (let ((base (+ d (* b 18))) (oo (+ o (* b 128))) (sc (float-f16-at f (+ d (* b 18)))))
+        (do (set-at w (+ so (* 4 b)) sc) (set-at w (+ so (+ (* 4 b) 1)) sc) (set-at w (+ so (+ (* 4 b) 2)) sc) (set-at w (+ so (+ (* 4 b) 3)) sc)
+            (loop ((j (the u64 0)))
+              (if (>= j 128) ()
+                (let ((bit (bit-and (shr (cast u64 (get f (+ (+ base 2) (/ j 8)))) (mod j 8)) 1)))
+                  (do (set-at wq (+ oo j) (if (= bit 1) (the i8 1) (the i8 -1))) (recur (+ j 1))))))
+            (recur (+ b 1))))))))
+
+(publish (defn ld-part :doc "A tensor of GGUF type t (one of q-kind) at byte d of f, as many numbers as wq holds: the i8 into wq,
+the block scales into w; Q8_0 and Q4_0 as they are, the others unpacked into y (256 long) and quantized again."
+  :rgn (s q r yr) :in ((f (& s (arr u8))) (wq (&! q (arr i8))) (w (&! r (arr f32))) (y (&! yr (arr f32))) (d u64) (t u64)) :out (u unit) :eff (div)
+  :body
+  (let ((n (len wq)) (bk (q-block t)))
+    (if (= t 8) (g-load-q f wq w 0 0 d n)
+      (if (= t 2) (g-load-q40 f wq w 0 0 d n)
+      (if (= t 6) (g-load-q50 f wq w 0 0 d n)
+       (if (= t 41) (g-load-q1 f wq w 0 0 d n)
+        (let ((ne (/ bk 1000)) (nb (mod bk 1000)))
+          (loop ((b (the u64 0)))
+            (if (>= (* b ne) n) ()
+              (do (deq f (+ d (* b nb)) t y)
+                  (requant y ne wq w (* b ne) (* b (/ ne 32)))
+                  (recur (+ b 1)))))))))))))
+
+(publish (defn f-bytes :doc "Bytes of one number of GGUF type t: F32 4, F16 and BF16 2." :in ((t u64)) :out (n u64) :eff () :body (if (= t 0) 4 2)))
+(publish (defn ldf-part :doc "w = the numbers of GGUF type t (F32, F16, BF16) at byte d of f, as many as w holds."
+  :rgn (s r) :in ((f (& s (arr u8))) (w (&! r (arr f32))) (d u64) (t u64)) :out (u unit) :eff (div)
+  :body (let ((ok (g-load f w 0 d (len w) t))) ())))
+(publish (defn ldf2 :rgn (s r) :in ((f (& s (arr u8))) (w (&! r (arr f32))) (d u64) (t u64)) :out (u unit) :eff (div)
+  :body (let ((k (/ (len w) 2))) (split w k w1 w2 (par (ldf-part f w1 d t) (ldf-part f w2 (+ d (* k (f-bytes t))) t))))))
+(publish (defn ldf4 :rgn (s r) :in ((f (& s (arr u8))) (w (&! r (arr f32))) (d u64) (t u64)) :out (u unit) :eff (div)
+  :body (let ((k (/ (len w) 2))) (split w k w1 w2 (par (ldf2 f w1 d t) (ldf2 f w2 (+ d (* k (f-bytes t))) t))))))
+(publish (defn ldf8 :doc "ldf-part in 8 threads." :rgn (s r) :in ((f (& s (arr u8))) (w (&! r (arr f32))) (d u64) (t u64)) :out (u unit) :eff (div)
+  :body (let ((k (/ (len w) 2))) (split w k w1 w2 (par (ldf4 f w1 d t) (ldf4 f w2 (+ d (* k (f-bytes t))) t))))))
+
+(publish (defn ld2 :rgn (s q r yr) :in ((f (& s (arr u8))) (wq (&! q (arr i8))) (w (&! r (arr f32))) (y (&! yr (arr f32))) (d u64) (t u64)) :out (u unit) :eff (div)
+  :body (let ((ne (/ (q-block t) 1000)) (nb (mod (q-block t) 1000)))
+    (let ((k (* (/ (/ (len wq) ne) 2) ne)))
+      (split wq k q1 q2 (split w (/ k 32) w1 w2 (split y (/ (len y) 2) y1 y2
+        (par (ld-part f q1 w1 y1 d t) (ld-part f q2 w2 y2 (+ d (* (/ k ne) nb)) t)))))))))
+(publish (defn ld4 :rgn (s q r yr) :in ((f (& s (arr u8))) (wq (&! q (arr i8))) (w (&! r (arr f32))) (y (&! yr (arr f32))) (d u64) (t u64)) :out (u unit) :eff (div)
+  :body (let ((ne (/ (q-block t) 1000)) (nb (mod (q-block t) 1000)))
+    (let ((k (* (/ (/ (len wq) ne) 2) ne)))
+      (split wq k q1 q2 (split w (/ k 32) w1 w2 (split y (/ (len y) 2) y1 y2
+        (par (ld2 f q1 w1 y1 d t) (ld2 f q2 w2 y2 (+ d (* (/ k ne) nb)) t)))))))))
+(publish (defn ld8 :doc "ld-part in 8 threads (y is 8 * 256 long)."
+  :rgn (s q r yr) :in ((f (& s (arr u8))) (wq (&! q (arr i8))) (w (&! r (arr f32))) (y (&! yr (arr f32))) (d u64) (t u64)) :out (u unit) :eff (div)
+  :body (let ((ne (/ (q-block t) 1000)) (nb (mod (q-block t) 1000)))
+    (let ((k (* (/ (/ (len wq) ne) 2) ne)))
+      (split wq k q1 q2 (split w (/ k 32) w1 w2 (split y (/ (len y) 2) y1 y2
+        (par (ld4 f q1 w1 y1 d t) (ld4 f q2 w2 y2 (+ d (* (/ k ne) nb)) t)))))))))
+(publish (defn ldp-part :doc "Q4_0 at byte d of f, as many blocks as wp holds (16 bytes each): the bytes of the weights into wp
+as they are, the block scales into w."
+  :rgn (s q r) :in ((f (& s (arr u8))) (wp (&! q (arr u8))) (w (&! r (arr f32))) (d u64)) :out (u unit) :eff (div)
+  :body (loop ((b (the u64 0)))
+    (if (>= (* b 16) (len wp)) ()
+      (let ((base (+ d (* b 18))))
+        (do (set-at w b (float-f16-at f base))
+            (loop ((j (the u64 0))) (if (>= j 16) () (do (set-at wp (+ (* b 16) j) (get f (+ (+ base 2) j))) (recur (+ j 1)))))
+            (recur (+ b 1))))))))
+(publish (defn ldp2 :rgn (s q r) :in ((f (& s (arr u8))) (wp (&! q (arr u8))) (w (&! r (arr f32))) (d u64)) :out (u unit) :eff (div)
+  :body (let ((k (* (/ (/ (len wp) 16) 2) 16)))
+    (split wp k p1 p2 (split w (/ k 16) w1 w2 (par (ldp-part f p1 w1 d) (ldp-part f p2 w2 (+ d (* (/ k 16) 18)))))))))
+(publish (defn ldp4 :rgn (s q r) :in ((f (& s (arr u8))) (wp (&! q (arr u8))) (w (&! r (arr f32))) (d u64)) :out (u unit) :eff (div)
+  :body (let ((k (* (/ (/ (len wp) 16) 2) 16)))
+    (split wp k p1 p2 (split w (/ k 16) w1 w2 (par (ldp2 f p1 w1 d) (ldp2 f p2 w2 (+ d (* (/ k 16) 18)))))))))
+(publish (defn ldp8 :doc "ldp-part in 8 threads." :rgn (s q r) :in ((f (& s (arr u8))) (wp (&! q (arr u8))) (w (&! r (arr f32))) (d u64)) :out (u unit) :eff (div)
+  :body (let ((k (* (/ (/ (len wp) 16) 2) 16)))
+    (split wp k p1 p2 (split w (/ k 16) w1 w2 (par (ldp4 f p1 w1 d) (ldp4 f p2 w2 (+ d (* (/ k 16) 18)))))))))
+
+; ---------------------------------------------------------------- the tokenizer (byte-level BPE)
+(publish (defn b2u :doc "The code point that the byte b is written as in a byte-level vocabulary."
+  :in ((b u64)) :out (c u64) :eff ()
+  :body (if (or (and (>= b 33) (<= b 126)) (and (>= b 161) (<= b 172)) (>= b 174)) b
+          (+ 256 (if (< b 33) b (if (<= b 160) (+ 33 (- b 127)) 67))))))
+
+(publish (defn u2b :doc "The byte that the code point c stands for (b2u back)."
+  :in ((c u64)) :out (b u64) :eff ()
+  :body (if (< c 256) c (let ((n (- c 256))) (if (< n 33) n (if (< n 67) (+ 127 (- n 33)) 173))))))
+
+(publish (defn tok-index :doc "tk[i] = where the text of token i is in f, tk[V+i] its length, tk[2V+i] its type."
+  :rgn (s r t) :in ((f (& s (arr u8))) (m (& r (arr u64))) (tk (&! t (arr u64)))) :out (u unit) :eff (div)
+  :body (let ((v (get m 7)) (tp (get m 11)))
+    (loop ((i (the u64 0)) (p (get m 8)))
+      (if (>= i v) ()
+        (let ((n (float-le f p 8)))
+          (do (set-at tk i (+ p 8)) (set-at tk (+ v i) n)
+              (set-at tk (+ (* 2 v) i) (if (= tp 0) 1 (float-le f (+ tp (* 4 i)) 4)))
+              (recur (+ i 1) (+ (+ p 8) n)))))))))
+
+(publish (defn ch-class :doc "0 a space, 1 a letter (or a byte of UTF-8 above 127), 2 a digit, 3 anything else."
+  :in ((c u64)) :out (k u64) :eff ()
+  :body (if (or (= c 32) (= c 9) (= c 10) (= c 13) (= c 11) (= c 12)) 0
+          (if (or (bytes-is-alpha c) (>= c 128)) 1 (if (bytes-is-digit c) 2 3)))))
+
+(publish (defn run-of :doc "Where the run of bytes of class k from p ends (at most e)."
+  :rgn (s) :in ((t (& s (arr u8))) (p u64) (e u64) (k u64)) :out (r u64) :eff (div)
+  :body (loop ((i p)) (if (and (< i e) (= (ch-class (cast u64 (get t i))) k)) (recur (+ i 1)) i))))
+
+(publish (defn piece-end :doc "Where the piece of text that starts at p ends: the pre-tokenizer (digits one by one, then
+the GPT-2 pattern: 's 't 're 've 'm 'll 'd, ' ?letters', ' ?other', spaces)."
+  :rgn (s) :in ((t (& s (arr u8))) (p u64) (e u64)) :out (r u64) :eff (div)
+  :body
+  (let ((c (cast u64 (get t p))) (c1 (bytes-at t (+ p 1))) (c2 (bytes-at t (+ p 2))))
+    (let ((k (ch-class c)))
+      (if (= k 2) (+ p 1)
+        (if (and (= c 39) (< (+ p 1) e) (or (= c1 115) (= c1 116) (= c1 109) (= c1 100))) (+ p 2)
+          (if (and (= c 39) (< (+ p 2) e) (or (and (= c1 114) (= c2 101)) (and (= c1 118) (= c2 101)) (and (= c1 108) (= c2 108)))) (+ p 3)
+            (if (= k 1) (run-of t p e 1)
+              (if (= k 3) (run-of t p e 3)
+                ; a space: ' ' before a letter or another byte goes with it
+                (if (and (= c 32) (< (+ p 1) e) (= (ch-class c1) 1)) (run-of t (+ p 1) e 1)
+                  (if (and (= c 32) (< (+ p 1) e) (= (ch-class c1) 3)) (run-of t (+ p 1) e 3)
+                    (let ((w (run-of t p e 0)))
+                      (if (>= w e) e (if (>= (- w p) 2) (- w 1) w))))))))))))))
+
+(publish (defn piece-end-g :doc "Where the piece of text that starts at p ends, by the pre-tokenizer of GPT-2: piece-end, but
+digits in runs (' ?digits')."
+  :rgn (s) :in ((t (& s (arr u8))) (p u64) (e u64)) :out (r u64) :eff (div)
+  :body
+  (let ((c (cast u64 (get t p))) (c1 (bytes-at t (+ p 1))))
+    (if (= (ch-class c) 2) (run-of t p e 2)
+      (if (and (= c 32) (< (+ p 1) e) (= (ch-class c1) 2)) (run-of t (+ p 1) e 2)
+        (piece-end t p e))))))
+
+(publish (defn piece-end-q :doc "Where the piece of text that starts at p ends, by the pre-tokenizer of qwen2 (bytes above 127
+taken for letters): 's 't 're 've 'm 'll 'd in either case; letters, with one byte before them that is not a newline, a
+letter or a digit; one digit; other bytes, with a space before them and newlines after; spaces up to the last newline;
+spaces but the last before a non-space; spaces."
+  :rgn (s) :in ((t (& s (arr u8))) (p u64) (e u64)) :out (r u64) :eff (div)
+  :body
+  (let ((c (cast u64 (get t p))) (c1 (bit-or (bytes-at t (+ p 1)) 32)) (c2 (bit-or (bytes-at t (+ p 2)) 32)))
+    (let ((k (ch-class c)) (k1 (if (< (+ p 1) e) (ch-class (bytes-at t (+ p 1))) 4)))
+      (if (and (= c 39) (< (+ p 1) e) (or (= c1 115) (= c1 116) (= c1 109) (= c1 100))) (+ p 2)
+        (if (and (= c 39) (< (+ p 2) e) (or (and (= c1 114) (= c2 101)) (and (= c1 118) (= c2 101)) (and (= c1 108) (= c2 108)))) (+ p 3)
+          (if (= k 1) (run-of t p e 1)
+            (if (and (!= c 10) (!= c 13) (!= k 2) (= k1 1)) (run-of t (+ p 1) e 1)
+              (if (= k 2) (+ p 1)
+                (if (or (= k 3) (and (= c 32) (= k1 3)))
+                  (let ((q (run-of t (if (= k 3) p (+ p 1)) e 3)))
+                    (loop ((i q)) (if (and (< i e) (or (= (get t i) 10) (= (get t i) 13))) (recur (+ i 1)) i)))
+                  ; spaces
+                  (let ((w (run-of t p e 0)))
+                    (let ((ln (loop ((i p) (ln e)) (if (>= i w) ln (recur (+ i 1) (if (or (= (get t i) 10) (= (get t i) 13)) (+ i 1) ln))))))
+                      (if (< ln e) ln
+                        (if (>= w e) e (if (>= (- w p) 2) (- w 1) w)))))))))))))))
+
+(publish (defn best-pair :doc "The first symbol of the pair whose merge comes first; n if no pair merges.
+Symbol j is s8[s64[j]..s64[j+1]); the key of a pair is made in s8 from h."
+  :rgn (a e g) :in ((mm (& a map)) (s8 (&! e (arr u8))) (s64 (& g (arr u64))) (n u64) (h u64)) :out (j u64) :eff (div)
+  :body
+  (loop ((j (the u64 0)) (best n) (br (the u64 18446744073709551615)))
+    (if (>= (+ j 1) n) best
+      (let ((a0 (get s64 j)) (a1 (get s64 (+ j 1))) (a2 (get s64 (+ j 2))))
+        (let ((ke (loop ((i a0) (o h))
+                    (if (>= i a2) o
+                      (if (= i a1)
+                        (do (set-at s8 o 32) (set-at s8 (+ o 1) (get s8 i)) (recur (+ i 1) (+ o 2)))
+                        (do (set-at s8 o (get s8 i)) (recur (+ i 1) (+ o 1))))))))
+          (let ((r (map-get mm s8 h ke 18446744073709551615)))
+            (if (< r br) (recur (+ j 1) j r) (recur (+ j 1) best br)))))))))
+
+(publish (defn bpe :doc "Add to ids (ids[0] is how many there are) the tokens of the piece txt[p..q); tz: tokens and merges.
+wh (ignore_merges, Qwen4): a piece that is a token is that token, whatever the merges would make of it."
+  :rgn (a c d e g) :in ((tz (& a map)) (txt (& c (arr u8))) (p u64) (q u64) (ids (&! d (arr u64)))
+                          (s8 (&! e (arr u8))) (s64 (&! g (arr u64))) (wh bool))
+  :out (u unit) :eff (div)
+  :body
+  (let ((h (/ (len s8) 2)))
+    (let ((ns (loop ((i p) (m (the u64 0)) (k (the u64 0)))
+                (if (>= i q) (do (set-at s64 k m) k)
+                  (let ((cp (b2u (cast u64 (get txt i)))))
+                    (do (set-at s64 k m)
+                        (if (< cp 128)
+                          (do (set-at s8 m (cast u8 cp)) (recur (+ i 1) (+ m 1) (+ k 1)))
+                          (do (set-at s8 m (cast% u8 (bit-or 192 (shr cp 6))))
+                              (set-at s8 (+ m 1) (cast% u8 (bit-or 128 (bit-and cp 63))))
+                              (recur (+ i 1) (+ m 2) (+ k 1))))))))))
+      (let ((nf (loop ((n (if (and wh (< (map-get tz s8 0 (get s64 ns) 18446744073709551615) 18446744073709551615))
+                             (do (set-at s64 1 (get s64 ns)) (the u64 1)) ns)))
+                  (if (< n 2) n
+                    (let ((j (best-pair tz s8 s64 n h)))
+                      (if (>= j n) n
+                        (do (loop ((i (+ j 1))) (if (>= i n) () (do (set-at s64 i (get s64 (+ i 1))) (recur (+ i 1)))))
+                            (recur (- n 1)))))))))
+        (loop ((j (the u64 0)))
+          (if (>= j nf) ()
+            (let ((id (map-get tz s8 (get s64 j) (get s64 (+ j 1)) 18446744073709551615)))
+              (do (if (= id 18446744073709551615) ()
+                    (let ((c (get ids 0))) (do (set-at ids (+ c 1) id) (set-at ids 0 (+ c 1)))))
+                  (recur (+ j 1)))))))))))
+
+(publish (defn pieces :doc "bpe of each piece of txt[p..q); the pieces of the pre-tokenizer qw: 1 qwen2, 3 qwen4 (as qwen2, and a
+piece that is a token is not merged), 2 GPT-2, else smollm."
+  :rgn (a c d e g) :in ((tz (& a map)) (txt (& c (arr u8))) (p u64) (q u64) (ids (&! d (arr u64)))
+                          (s8 (&! e (arr u8))) (s64 (&! g (arr u64))) (qw u64))
+  :out (u unit) :eff (div)
+  :body (loop ((i p)) (if (>= i q) () (let ((e (if (or (= qw 1) (= qw 3)) (piece-end-q txt i q) (if (= qw 2) (piece-end-g txt i q) (piece-end txt i q))))) (do (bpe tz txt i e ids s8 s64 (= qw 3)) (recur e)))))))
+
+(publish (defn ctl-at :doc "The control token (type 3) whose text is at txt[i..]; V if none."
+  :rgn (s r c) :in ((f (& s (arr u8))) (tk (& r (arr u64))) (txt (& c (arr u8))) (i u64)) :out (id u64) :eff (div)
+  :body (let ((v (/ (len tk) 3)))
+    (loop ((k (the u64 0)))
+      (if (>= k v) v
+        (if (and (= (get tk (+ (* 2 v) k)) 3) (<= (+ i (get tk (+ v k))) (len txt))
+                 (bytes-eq f (get tk k) txt i (get tk (+ v k))))
+          k (recur (+ k 1))))))))
+
+(publish (defn encode :doc "The tokens of txt into ids (ids[0] is how many): control tokens as they are written, the rest by BPE."
+  :rgn (s r a c d e g) :in ((f (& s (arr u8))) (tk (& r (arr u64))) (tz (& a map)) (txt (& c (arr u8)))
+                              (ids (&! d (arr u64))) (s8 (&! e (arr u8))) (s64 (&! g (arr u64))) (qw u64))
+  :out (u unit) :eff (div)
+  :body (let ((n (len txt)) (v (/ (len tk) 3)))
+    (loop ((i (the u64 0)) (st (the u64 0)))
+      (if (>= i n) (pieces tz txt st n ids s8 s64 qw)
+        (let ((k (if (= (get txt i) 60) (ctl-at f tk txt i) v)))
+          (if (>= k v) (recur (+ i 1) st)
+            (do (pieces tz txt st i ids s8 s64 qw)
+                (let ((c (get ids 0))) (do (set-at ids (+ c 1) k) (set-at ids 0 (+ c 1))))
+                (recur (+ i (get tk (+ v k))) (+ i (get tk (+ v k))))))))))))
+
+(publish (defn emit :doc "Write the bytes that token id stands for to o (nothing for a control token)."
+  :rgn (s r q) :in ((o (&! q buf)) (f (& s (arr u8))) (tk (& r (arr u64))) (id u64)) :out (u unit) :eff (fs div)
+  :body (let ((v (/ (len tk) 3)))
+    (if (= (get tk (+ (* 2 v) id)) 3) ()
+      (let ((p (get tk id)) (e (+ (get tk id) (get tk (+ v id)))))
+        (loop ((i p))
+          (if (>= i e) ()
+            (let ((c0 (cast u64 (get f i))))
+              (if (< c0 128) (do (buf-put o (u2b c0)) (recur (+ i 1)))
+                (if (and (= (bit-and c0 224) 192) (< (+ i 1) e))
+                  (do (buf-put o (u2b (bit-or (shl (bit-and c0 31) 6) (bit-and (cast u64 (get f (+ i 1))) 63)))) (recur (+ i 2)))
+                  (do (buf-put o c0) (recur (+ i 1)))))))))))))
+
+; ---------------------------------------------------------------- the transformer
+(publish (defn mv-rows :doc "y[i] = row r0+i of the matrix at W[o..] (rows as long as x) times x."
+  :rgn (p q z) :in ((w (& p (arr f32))) (o u64) (x (& q (arr f32))) (y (&! z (arr f32))) (r0 u64)) :out (u unit) :eff (div)
+  :body (let ((n (len x)))
+    (loop ((i (the u64 0)))
+      (if (>= i (len y)) () (do (set-at y i (dot w (+ o (* (+ r0 i) n)) x 0 n)) (recur (+ i 1))))))))
+
+(publish (defn mv2 :rgn (p q z) :in ((w (& p (arr f32))) (o u64) (x (& q (arr f32))) (y (&! z (arr f32))) (r0 u64)) :out (u unit) :eff (div)
+  :body (let ((h (/ (len y) 2))) (split y h y1 y2 (par (mv-rows w o x y1 r0) (mv-rows w o x y2 (+ r0 h)))))))
+(publish (defn mv4 :rgn (p q z) :in ((w (& p (arr f32))) (o u64) (x (& q (arr f32))) (y (&! z (arr f32))) (r0 u64)) :out (u unit) :eff (div)
+  :body (let ((h (/ (len y) 2))) (split y h y1 y2 (par (mv2 w o x y1 r0) (mv2 w o x y2 (+ r0 h)))))))
+(publish (defn mv8 :rgn (p q z) :in ((w (& p (arr f32))) (o u64) (x (& q (arr f32))) (y (&! z (arr f32))) (r0 u64)) :out (u unit) :eff (div)
+  :body (let ((h (/ (len y) 2))) (split y h y1 y2 (par (mv4 w o x y1 r0) (mv4 w o x y2 (+ r0 h)))))))
+
+(publish (defn mv :doc "y = the matrix at W[o..] (len y rows of len x) times x, in 8 threads."
+  :rgn (p q z) :in ((w (& p (arr f32))) (o u64) (x (& q (arr f32))) (y (&! z (arr f32)))) :out (u unit) :eff (div)
+  :body (if (< (len y) 64) (mv-rows w o x y 0) (mv8 w o x y 0))))
+
+(publish (defn quant-part :doc "quant of the numbers of x from o on, as many as xq holds."
+  :rgn (a b c) :in ((x (& a (arr f32))) (xq (&! b (arr i8))) (xs (&! c (arr f32))) (o u64)) :out (u unit) :eff (div)
+  :body (loop ((b (the u64 0)))
+    (if (>= (* b 32) (len xq)) ()
+      (let ((amax (loop ((j (the u64 0)) (a (the f32 0.0)))
+                    (if (>= j 32) a
+                      (let ((v (get x (+ o (+ (* b 32) j)))))
+                        (let ((av (if (< v (the f32 0.0)) (- (the f32 0.0) v) v))) (recur (+ j 1) (if (> av a) av a))))))))
+        (let ((d (/ amax (the f32 127.0))))
+          (let ((id (if (= d (the f32 0.0)) (the f32 0.0) (/ (the f32 1.0) d))))
+            (do (set-at xs b d)
+                (loop ((j (the u64 0)))
+                  (if (>= j 32) ()
+                    (let ((v (* (get x (+ o (+ (* b 32) j))) id)))
+                      (do (set-at xq (+ (* b 32) j) (cast i8 (if (< v (the f32 0.0)) (- v (the f32 0.5)) (+ v (the f32 0.5))))) (recur (+ j 1))))))
+                (recur (+ b 1))))))))))
+(publish (defn quant2 :rgn (a b c) :in ((x (& a (arr f32))) (xq (&! b (arr i8))) (xs (&! c (arr f32))) (o u64)) :out (u unit) :eff (div)
+  :body (let ((k (/ (len xq) 64))) (split xq (* k 32) q1 q2 (split xs k s1 s2 (par (quant-part x q1 s1 o) (quant-part x q2 s2 (+ o (* k 32)))))))))
+(publish (defn quant4 :rgn (a b c) :in ((x (& a (arr f32))) (xq (&! b (arr i8))) (xs (&! c (arr f32))) (o u64)) :out (u unit) :eff (div)
+  :body (let ((k (/ (len xq) 64))) (split xq (* k 32) q1 q2 (split xs k s1 s2 (par (quant2 x q1 s1 o) (quant2 x q2 s2 (+ o (* k 32)))))))))
+(publish (defn quant8 :rgn (a b c) :in ((x (& a (arr f32))) (xq (&! b (arr i8))) (xs (&! c (arr f32))) (o u64)) :out (u unit) :eff (div)
+  :body (let ((k (/ (len xq) 64))) (split xq (* k 32) q1 q2 (split xs k s1 s2 (par (quant4 x q1 s1 o) (quant4 x q2 s2 (+ o (* k 32)))))))))
+(publish (defn quant :doc "x in blocks of 32 as i8 (xq) times a scale (xs), as Q8_0: the scale is the largest |x| / 127. In 8 threads if x is long."
+  :rgn (a b c) :in ((x (& a (arr f32))) (xq (&! b (arr i8))) (xs (&! c (arr f32)))) :out (u unit) :eff (div)
+  :body (if (and (>= (len x) 1024) (= (len xq) (len x)) (= (len xs) (/ (len x) 32))) (quant8 x xq xs 0)
+    (let ((n (len x))) (split xq n q1 q2 (quant-part x q1 xs 0))))))
+
+(publish (defn mvq-rows :doc "y[i] = row r0+i of the Q8_0 matrix at WQ[o..] (scales at W[so..]) times x (xq, xs)."
+  :rgn (p p2 q q2 z) :in ((wq (& p (arr i8))) (w (& p2 (arr f32))) (o u64) (so u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32))) (r0 u64))
+  :out (u unit) :eff (div)
+  :body (let ((n (len xq)) (nb (/ (len xq) 32)))
+    (loop ((i (the u64 0)))
+      (if (>= i (len y)) ()
+        (let ((ro (+ o (* (+ r0 i) n))) (sr (+ so (* (+ r0 i) nb))))
+          (do (set-at y i (dot wq ro w sr xq 0 xs 0 n))
+              (recur (+ i 1)))))))))
+
+(publish (defn mvq2 :rgn (p p2 q q2 z) :in ((wq (& p (arr i8))) (w (& p2 (arr f32))) (o u64) (so u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32))) (r0 u64)) :out (u unit) :eff (div)
+  :body (let ((h (/ (len y) 2))) (split y h y1 y2 (par (mvq-rows wq w o so xq xs y1 r0) (mvq-rows wq w o so xq xs y2 (+ r0 h)))))))
+(publish (defn mvq4 :rgn (p p2 q q2 z) :in ((wq (& p (arr i8))) (w (& p2 (arr f32))) (o u64) (so u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32))) (r0 u64)) :out (u unit) :eff (div)
+  :body (let ((h (/ (len y) 2))) (split y h y1 y2 (par (mvq2 wq w o so xq xs y1 r0) (mvq2 wq w o so xq xs y2 (+ r0 h)))))))
+(publish (defn mvq8 :rgn (p p2 q q2 z) :in ((wq (& p (arr i8))) (w (& p2 (arr f32))) (o u64) (so u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32))) (r0 u64)) :out (u unit) :eff (div)
+  :body (let ((h (/ (len y) 2))) (split y h y1 y2 (par (mvq4 wq w o so xq xs y1 r0) (mvq4 wq w o so xq xs y2 (+ r0 h)))))))
+
+(publish (defn mvp-rows :doc "y[i] = row r0+i of the Q4_0 matrix at WP[o..] (packed: two weights a byte, o counts weights) (scales at W[so..]) times x (xq, xs)."
+  :rgn (p p2 q q2 z) :in ((wq (& p (arr u8))) (w (& p2 (arr f32))) (o u64) (so u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32))) (r0 u64))
+  :out (u unit) :eff (div)
+  :body (let ((n (len xq)) (nb (/ (len xq) 32)))
+    (loop ((i (the u64 0)))
+      (if (>= i (len y)) ()
+        (let ((ro (+ o (* (+ r0 i) n))) (sr (+ so (* (+ r0 i) nb))))
+          (do (set-at y i (dot wq ro w sr xq 0 xs 0 n))
+              (recur (+ i 1)))))))))
+
+(publish (defn mvp2 :rgn (p p2 q q2 z) :in ((wq (& p (arr u8))) (w (& p2 (arr f32))) (o u64) (so u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32))) (r0 u64)) :out (u unit) :eff (div)
+  :body (let ((h (/ (len y) 2))) (split y h y1 y2 (par (mvp-rows wq w o so xq xs y1 r0) (mvp-rows wq w o so xq xs y2 (+ r0 h)))))))
+(publish (defn mvp4 :rgn (p p2 q q2 z) :in ((wq (& p (arr u8))) (w (& p2 (arr f32))) (o u64) (so u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32))) (r0 u64)) :out (u unit) :eff (div)
+  :body (let ((h (/ (len y) 2))) (split y h y1 y2 (par (mvp2 wq w o so xq xs y1 r0) (mvp2 wq w o so xq xs y2 (+ r0 h)))))))
+(publish (defn mvp8 :rgn (p p2 q q2 z) :in ((wq (& p (arr u8))) (w (& p2 (arr f32))) (o u64) (so u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32))) (r0 u64)) :out (u unit) :eff (div)
+  :body (let ((h (/ (len y) 2))) (split y h y1 y2 (par (mvp4 wq w o so xq xs y1 r0) (mvp4 wq w o so xq xs y2 (+ r0 h)))))))
+
+(publish (defn matmul :doc "y = the matrix of slot s times x: Q8_0 by i8 dots (with x quantized as xq, xs by quant), else in f32."
+  :rgn (a b c d e e2 z) :in ((w (& a (arr f32))) (wq (& b (arr i8))) (m (& c (arr u64))) (s u64) (x (& d (arr f32)))
+                              (xq (& e (arr i8))) (xs (& e2 (arr f32))) (y (&! z (arr f32))))
+  :out (u unit) :eff (div)
+  :body (if (= (get m (+ 65 (* 4 s))) 8)
+          (do
+              (if (< (len y) 64) (mvq-rows wq w (get m (+ 64 (* 4 s))) (get m (sc-at s)) xq xs y 0)
+                (mvq8 wq w (get m (+ 64 (* 4 s))) (get m (sc-at s)) xq xs y 0)))
+          (mv w (get m (+ 64 (* 4 s))) x y))))
+
+(publish (defn row-xn :doc "x[xo..xo+n) = the row of GGUF type t (Q4_0 2, Q4_1 3, Q8_0 8) at byte o of f, as numbers."
+  :rgn (a b) :in ((x (&! a (arr f32))) (xo u64) (n u64) (f (& b (arr u8))) (o u64) (t u64)) :out (u unit) :eff (div)
+  :body (let ((by (if (= t 2) (the u64 18) (if (= t 3) (the u64 20) (the u64 34)))))
+    (loop ((i (the u64 0)))
+      (if (>= i n) ()
+        (let ((p (+ o (* (/ i 32) by))) (k (mod i 32)))
+          (let ((d (float-f16-at f p)))
+            (do (set-at x (+ xo i)
+                  (if (= t 8)
+                    (let ((c (cast i64 (get f (+ (+ p 2) k))))) (* d (cast f32 (if (>= c 128) (- c 256) c))))
+                    (let ((c (cast u64 (get f (+ (+ p (if (= t 2) 2 4)) (mod k 16))))))
+                      (let ((q (if (< k 16) (bit-and c 15) (shr c 4))))
+                        (if (= t 2) (* d (- (cast f32 q) (the f32 8.0))) (+ (* d (cast f32 q)) (float-f16-at f (+ p 2))))))))
+                (recur (+ i 1))))))))))
+
+(publish (defn row-x :doc "x = the row of GGUF type t (Q4_0 2, Q4_1 3, Q8_0 8) at byte o of f, as numbers."
+  :rgn (a b) :in ((x (&! a (arr f32))) (f (& b (arr u8))) (o u64) (t u64)) :out (u unit) :eff (div)
+  :body (row-xn x 0 (len x) f o t)))
+
+(publish (defn embed2 :doc "x = row id of the token embeddings (slot 0)."
+  :rgn (a0 a b c c2 e) :in ((f (& a0 (arr u8))) (x (&! a (arr f32))) (w (& b (arr f32))) (wq (& c (arr i8))) (wp (& c2 (arr u8))) (m (& e (arr u64))) (id u64)) :out (u unit) :eff (div)
+  :body (let ((n (len x)) (o (get m 64)))
+    (if (>= (get m 65) 100)
+      (let ((t (- (get m 65) 100)))
+        (row-x x f (+ (+ (get m 15) (get m 67)) (* id (* (/ n 32) (if (= t 2) (the u64 18) (if (= t 3) (the u64 20) (the u64 34)))))) t))
+    (if (= (get m 65) 2)
+      (let ((so (get m (sc-at 0))))
+        (loop ((i (the u64 0)))
+          (if (>= i n) ()
+            (let ((j (+ (+ o (* id n)) i)))
+              (let ((by (cast u64 (get wp (+ (* (/ j 32) 16) (mod (mod j 32) 16))))))
+                (let ((q (if (< (mod j 32) 16) (bit-and by 15) (shr by 4))))
+                  (do (set-at x i (* (- (cast f32 q) (the f32 8.0)) (get w (+ so (/ (- j o) 32))))) (recur (+ i 1)))))))))
+    (if (= (get m 65) 8)
+      (let ((so (get m (sc-at 0))))
+        (loop ((i (the u64 0)))
+          (if (>= i n) ()
+            (let ((j (+ (* id n) i)))
+              (do (set-at x i (* (cast f32 (get wq (+ o j))) (get w (+ so (/ j 32))))) (recur (+ i 1)))))))
+      (loop ((i (the u64 0))) (if (>= i n) () (do (set-at x i (get w (+ o (+ (* id n) i)))) (recur (+ i 1)))))))))))
+
+(publish (defn q4-or-x :doc "Whether a tensor of type t is multiplied by matmul4: Q4_0 packed, or any left in the file."
+  :in ((t u64)) :out (b bool) :eff () :body (or (= t 2) (>= t 100))))
+
+(publish (defn sl :doc "The slot of tensor k of layer l." :in ((l u64) (k u64)) :out (s u64) :eff () :body (+ 3 (+ (* l (lparts)) k))))
+
+(publish (defn kv-nl :doc "The layers whose K and V are cached: those of attention (every m[44]th, Qwen4), else all."
+  :rgn (a) :in ((m (& a (arr u64)))) :out (n u64) :eff () :body (if (= (get m 42) 4) (/ (get m 0) (get m 44)) (get m 0))))
+
+(publish (defn rms :doc "out = x / sqrt(mean(x^2) + eps), times the weights at W[o..]."
+  :rgn (a b c) :in ((out (&! a (arr f32))) (x (& b (arr f32))) (w (& c (arr f32))) (o u64) (eps f32)) :out (u unit) :eff (div)
+  :body (let ((r (f32-sqrt (+ (/ (dot x x) (cast f32 (len x))) eps))))
+    (loop ((i (the u64 0))) (if (>= i (len x)) () (do (set-at out i (* (/ (get x i) r) (get w (+ o i)))) (recur (+ i 1))))))))
+
+(publish (defn rope-tab :doc "rp[i] = cos, rp[hd/2+i] = sin of the angle of pair i at pos: pos base^(-2i/hd), hd the dims RoPE
+turns (m[30], else the head dim); with YaRN (m[26]),
+as llama.cpp does it: the angle mixed between pos/factor and pos by a ramp over the pairs (from the dimensions that turn
+32 times to those that turn once in the original context), cos and sin times 1 + 0.1 ln(factor) (not for DeepSeek, whose
+scale goes into the attention's: mla)."
+  :rgn (a e) :in ((rp (&! a (arr f32))) (pos u64) (m (& e (arr u64)))) :out (u unit) :eff (div)
+  :body
+  (let ((hd (if (> (get m 30) 0) (get m 30) (get m 18))) (base (cast f64 (bits-f32 (cast u32 (get m 5))))) (yarn (= (get m 26) 1)))
+    (let ((fq (if yarn (/ 1.0 (cast f64 (bits-f32 (cast u32 (get m 24))))) 1.0))
+          (oc (cast f64 (if (> (get m 25) 0) (get m 25) 8192))))
+      (let ((lo (float-floor (/ (* (cast f64 hd) (float-log (/ oc (* 32.0 6.283185307179586)))) (* 2.0 (float-log base)))))
+            (hi (float-ceil (/ (* (cast f64 hd) (float-log (/ oc (* 1.0 6.283185307179586)))) (* 2.0 (float-log base)))))
+            (ms (if (and yarn (!= (get m 42) 3)) (+ 1.0 (* 0.1 (float-log (/ 1.0 fq)))) 1.0)))
+        (let ((lo (if (< lo 0.0) (the f64 0.0) lo)) (hi (if (> hi (cast f64 (- hd 1))) (cast f64 (- hd 1)) hi)))
+          (loop ((i (the u64 0)))
+            (if (>= (* 2 i) hd) ()
+              (let ((ex (* (cast f64 pos) (float-pow base (/ (- 0.0 (cast f64 (* 2 i))) (cast f64 hd))))))
+                (let ((ang (if yarn
+                             (let ((y (/ (- (cast f64 i) lo) (if (> (- hi lo) 0.001) (- hi lo) 0.001))))
+                               (let ((mix (- 1.0 (if (> y 1.0) (the f64 1.0) (if (< y 0.0) (the f64 0.0) y)))))
+                                 (+ (* (* fq ex) (- 1.0 mix)) (* ex mix))))
+                             ex)))
+                  (do (set-at rp i (cast f32 (* (float-cos ang) ms))) (set-at rp (+ (/ hd 2) i) (cast f32 (* (float-sin ang) ms))) (recur (+ i 1)))))))))))))
+
+(publish (defn rope :doc "Turn each pair of each head of v by the angles in rp: pairs (2i, 2i+1), or with nx (NEOX, as Qwen)
+pairs (i, hd/2 + i)."
+  :rgn (a b) :in ((v (&! a (arr f32))) (rp (& b (arr f32))) (hd u64) (nx bool)) :out (u unit) :eff (div)
+  :body (let ((h2 (/ hd 2)))
+    (loop ((j (the u64 0)))
+      (if (>= (* 2 j) (len v)) ()
+        (let ((i (mod j h2)))
+          (let ((p0 (if nx (+ (* (/ j h2) hd) i) (* 2 j))))
+            (let ((p1 (if nx (+ p0 h2) (+ p0 1))))
+              (let ((x0 (get v p0)) (x1 (get v p1)) (c (get rp i)) (s (get rp (+ h2 i))))
+                (do (set-at v p0 (- (* x0 c) (* x1 s))) (set-at v p1 (+ (* x0 s) (* x1 c))) (recur (+ j 1))))))))))))
+
+(publish (defn head-rms :doc "Each head (hd long) of v = itself / sqrt(mean(its x^2) + eps), times the weights at W[o..] (Qwen3's
+norm of q and k)."
+  :rgn (a c) :in ((v (&! a (arr f32))) (w (& c (arr f32))) (o u64) (hd u64) (eps f32)) :out (u unit) :eff (div)
+  :body (loop ((h (the u64 0)))
+    (if (>= (* h hd) (len v)) ()
+      (let ((ss (loop ((i (the u64 0)) (ss (the f32 0.0))) (if (>= i hd) ss (let ((x (get v (+ (* h hd) i)))) (recur (+ i 1) (+ ss (* x x))))))))
+        (let ((r (f32-sqrt (+ (/ ss (cast f32 hd)) eps))))
+          (do (loop ((i (the u64 0))) (if (>= i hd) () (do (set-at v (+ (* h hd) i) (* (/ (get v (+ (* h hd) i)) r) (get w (+ o i)))) (recur (+ i 1)))))
+              (recur (+ h 1)))))))))
+
+(publish (defn put-kv :doc "Write k and v into the cache of layer l at position pos. K is kept row by row,
+K[l][t][c] at (l seq + t) kvd + c; V column by column, V[l][c][t] at L seq kvd + (l kvd + c) seq + t, so that
+the sum over positions is a dot."
+  :rgn (a b c e) :in ((kv (&! a (arr f32))) (k (& b (arr f32))) (v (& c (arr f32))) (m (& e (arr u64))) (l u64) (pos u64)) :out (u unit) :eff (div)
+  :body (let ((kvd (len k)) (seq (get m 19)) (nl (kv-nl m)))
+    (let ((ko (* (+ (* l seq) pos) kvd)) (vb (* (* nl seq) kvd)))
+      (loop ((i (the u64 0)))
+        (if (>= i kvd) ()
+          (do (set-at kv (+ ko i) (get k i)) (set-at kv (+ vb (+ (* (+ (* l kvd) i) seq) pos)) (get v i)) (recur (+ i 1)))))))))
+
+(publish (defn attn-part :doc "out = attention of heads h0.. (as many as out holds) of q over the cache of layer l,
+positions 0..pos; att (at least pos+1 long) is room for the weights of one head. For Qwen4 the last seq numbers of kv are
+added to the scores: 0 for the positions QSA keeps, -1e30 for the others (qsa)."
+  :rgn (a b c d e) :in ((q (& a (arr f32))) (kv (& b (arr f32))) (att (&! c (arr f32))) (out (&! d (arr f32))) (m (& e (arr u64))) (l u64) (pos u64) (h0 u64))
+  :out (u unit) :eff (div)
+  :body
+  (let ((nh (get m 3)) (nkv (get m 4)) (hd (get m 18)) (seq (get m 19)) (nl (kv-nl m)) (qs (= (get m 42) 4)))
+    (let ((kvd (* nkv hd)) (scale (/ (the f32 1.0) (f32-sqrt (cast f32 hd)))) (nhp (/ (len out) hd)) (mb (- (len kv) seq)))
+      (loop ((h (the u64 0)))
+        (if (>= h nhp) ()
+          (let ((g (/ (+ h0 h) (/ nh nkv))))
+            (let ((kb (+ (* (* l seq) kvd) (* g hd))) (vb (+ (* (* nl seq) kvd) (* (* l kvd) seq))))
+              (let ((mx (loop ((t (the u64 0)) (mx (the f32 -1000000000.0)))
+                          (if (> t pos) mx
+                            (let ((s (+ (* (dot q (* (+ h0 h) hd) kv (+ kb (* t kvd)) hd) scale) (if qs (get kv (+ mb t)) (the f32 0.0)))))
+                              (do (set-at att t s) (recur (+ t 1) (if (> s mx) s mx))))))))
+                (let ((sum (loop ((t (the u64 0)) (sum (the f64 0.0)))
+                             (if (> t pos) sum
+                               (let ((e (float-exp (cast f64 (- (get att t) mx)))))
+                                 (do (set-at att t (cast f32 e)) (recur (+ t 1) (+ sum e))))))))
+                  (do
+                    (loop ((t (the u64 0))) (if (> t pos) () (do (set-at att t (cast f32 (/ (cast f64 (get att t)) sum))) (recur (+ t 1)))))
+                    (loop ((i (the u64 0)))
+                      (if (>= i hd) ()
+                        (do (set-at out (+ (* h hd) i) (dot att 0 kv (+ vb (* (+ (* g hd) i) seq)) (+ pos 1))) (recur (+ i 1)))))
+                    (recur (+ h 1)))))))))))))
+
+(publish (defn attn-p2 :rgn (a b c d e) :in ((q (& a (arr f32))) (kv (& b (arr f32))) (att (&! c (arr f32))) (out (&! d (arr f32))) (m (& e (arr u64))) (l u64) (pos u64) (h0 u64))
+  :out (u unit) :eff (div)
+  :body (let ((k (/ (/ (len out) (get m 18)) 2)))
+    (split out (* k (get m 18)) o1 o2 (split att (/ (len att) 2) a1 a2
+      (par (attn-part q kv a1 o1 m l pos h0) (attn-part q kv a2 o2 m l pos (+ h0 k))))))))
+(publish (defn attn-p4 :rgn (a b c d e) :in ((q (& a (arr f32))) (kv (& b (arr f32))) (att (&! c (arr f32))) (out (&! d (arr f32))) (m (& e (arr u64))) (l u64) (pos u64) (h0 u64))
+  :out (u unit) :eff (div)
+  :body (let ((k (/ (/ (len out) (get m 18)) 2)))
+    (split out (* k (get m 18)) o1 o2 (split att (/ (len att) 2) a1 a2
+      (par (attn-p2 q kv a1 o1 m l pos h0) (attn-p2 q kv a2 o2 m l pos (+ h0 k))))))))
+(publish (defn attn-p8 :rgn (a b c d e) :in ((q (& a (arr f32))) (kv (& b (arr f32))) (att (&! c (arr f32))) (out (&! d (arr f32))) (m (& e (arr u64))) (l u64) (pos u64) (h0 u64))
+  :out (u unit) :eff (div)
+  :body (let ((k (/ (/ (len out) (get m 18)) 2)))
+    (split out (* k (get m 18)) o1 o2 (split att (/ (len att) 2) a1 a2
+      (par (attn-p4 q kv a1 o1 m l pos h0) (attn-p4 q kv a2 o2 m l pos (+ h0 k))))))))
+
+(publish (defn attn :doc "out = attention of all heads of q over the cache of layer l, positions 0..pos; in 8 threads
+(att holds 8 rows of seq) when there are at least 8 heads."
+  :rgn (a b c d e) :in ((q (& a (arr f32))) (kv (& b (arr f32))) (att (&! c (arr f32))) (out (&! d (arr f32))) (m (& e (arr u64))) (l u64) (pos u64))
+  :out (u unit) :eff (div)
+  :body (if (< (get m 3) 8) (attn-part q kv att out m l pos 0) (attn-p8 q kv att out m l pos 0))))
+
+(publish (defn add-to :doc "x += y." :rgn (a b) :in ((x (&! a (arr f32))) (y (& b (arr f32)))) :out (u unit) :eff (div)
+  :body (loop ((i (the u64 0))) (if (>= i (len x)) () (do (set-at x i (+ (get x i) (get y i))) (recur (+ i 1)))))))
+
+(publish (defn add-w :doc "x += the numbers at W[o..]." :rgn (a b) :in ((x (&! a (arr f32))) (w (& b (arr f32))) (o u64)) :out (u unit) :eff (div)
+  :body (loop ((i (the u64 0))) (if (>= i (len x)) () (do (set-at x i (+ (get x i) (get w (+ o i)))) (recur (+ i 1)))))))
+
+(publish (defn swiglu-part :doc "g = silu(g) times u from o on." :rgn (a b) :in ((g (&! a (arr f32))) (u (& b (arr f32))) (o u64)) :out (r unit) :eff (div)
+  :body (loop ((i (the u64 0)))
+    (if (>= i (len g)) ()
+      (let ((x (get g i)))
+        (do (set-at g i (* (/ x (+ (the f32 1.0) (cast f32 (float-exp (cast f64 (- (the f32 0.0) x)))))) (get u (+ o i)))) (recur (+ i 1))))))))
+(publish (defn swiglu2 :rgn (a b) :in ((g (&! a (arr f32))) (u (& b (arr f32))) (o u64)) :out (r unit) :eff (div)
+  :body (let ((k (/ (len g) 2))) (split g k g1 g2 (par (swiglu-part g1 u o) (swiglu-part g2 u (+ o k)))))))
+(publish (defn swiglu4 :rgn (a b) :in ((g (&! a (arr f32))) (u (& b (arr f32))) (o u64)) :out (r unit) :eff (div)
+  :body (let ((k (/ (len g) 2))) (split g k g1 g2 (par (swiglu2 g1 u o) (swiglu2 g2 u (+ o k)))))))
+(publish (defn swiglu8 :rgn (a b) :in ((g (&! a (arr f32))) (u (& b (arr f32))) (o u64)) :out (r unit) :eff (div)
+  :body (let ((k (/ (len g) 2))) (split g k g1 g2 (par (swiglu4 g1 u o) (swiglu4 g2 u (+ o k)))))))
+(publish (defn swiglu :doc "g = silu(g) u, in 8 threads if they are long." :rgn (a b) :in ((g (&! a (arr f32))) (u (& b (arr f32)))) :out (r unit) :eff (div)
+  :body (if (< (len g) 256) (swiglu-part g u 0) (swiglu8 g u 0))))
+
+(publish (defn embed :doc "x = row id of the matrix at W[o..]."
+  :rgn (a b) :in ((x (&! a (arr f32))) (w (& b (arr f32))) (o u64) (id u64)) :out (u unit) :eff (div)
+  :body (let ((n (len x))) (loop ((i (the u64 0))) (if (>= i n) () (do (set-at x i (get w (+ o (+ (* id n) i)))) (recur (+ i 1))))))))
+
+(publish (defn argmax :rgn (a) :in ((x (& a (arr f32)))) :out (k u64) :eff (div)
+  :body (loop ((i (the u64 1)) (k (the u64 0))) (if (>= i (len x)) k (recur (+ i 1) (if (> (get x i) (get x k)) i k))))))
+
+(publish (defn wo :doc "Where tensor k of layer l starts in W." :rgn (a) :in ((m (& a (arr u64))) (l u64) (k u64)) :out (o u64) :eff ()
+  :body (get m (+ 64 (* 4 (+ 3 (+ (* l (lparts)) k)))))))
+
+; ---------------------------------------------------------------- arguments, the prompt
+(publish (defn str-put :doc "Copy s into d from at; where it ends." :rgn (a b) :in ((s (& b str)) (d (&! a (arr u8))) (at u64)) :out (e u64) :eff (div)
+  :body (loop ((j (the u64 0))) (if (>= j (len s)) (+ at j) (do (set-at d (+ at j) (get s j)) (recur (+ j 1)))))))
+
+; ---------------------------------------------------------------- options and sampling
+(publish (defn rng :doc "The next state of a xorshift64* generator." :in ((x u64)) :out (r u64) :eff ()
+  :body (let ((a (bit-xor x (shr x 12)))) (let ((b (bit-xor a (shl a 25)))) (bit-xor b (shr b 27))))))
+
+(publish (defn rng-f64 :doc "A number in [0, 1) from the state x." :in ((x u64)) :out (r f64) :eff ()
+  :body (/ (cast f64 (shr (*% x 2685821657736338717) 11)) 9007199254740992.0)))
+
+(publish (defn top-k :doc "The len ki greatest of lg, greatest first: their numbers in ki, their values in kv."
+  :rgn (a b c) :in ((lg (& a (arr f32))) (ki (&! b (arr u64))) (kv (&! c (arr f32)))) :out (u unit) :eff (div)
+  :body (let ((k (len ki)))
+    (do
+      (loop ((j (the u64 0))) (if (>= j k) () (do (set-at kv j (the f32 -1000000000000.0)) (set-at ki j 0) (recur (+ j 1)))))
+      (loop ((i (the u64 0)))
+        (if (>= i (len lg)) ()
+          (let ((x (get lg i)))
+            (do (if (<= x (get kv (- k 1))) ()
+                  ; move the smaller ones down and put x in its place
+                  (loop ((j (- k 1)))
+                    (if (and (> j 0) (> x (get kv (- j 1))))
+                      (do (set-at kv j (get kv (- j 1))) (set-at ki j (get ki (- j 1))) (recur (- j 1)))
+                      (do (set-at kv j x) (set-at ki j i)))))
+                (recur (+ i 1))))))))))
+
+(publish (defn show-top :doc "Write to o: the token of greatest logit, the logit and its lead over the next, both times 10000."
+  :rgn (a b c q) :in ((o (&! q buf)) (lg (& a (arr f32))) (ki (&! b (arr u64))) (kv (&! c (arr f32)))) :out (u unit) :eff (fs div)
+  :body (do (top-k lg ki kv)
+            (buf-str o "top ") (fmt-u64 o (get ki 0)) (buf-put o 32)
+            (fmt-i64 o (cast i64 (* (get kv 0) (the f32 10000.0)))) (buf-put o 32)
+            (fmt-i64 o (cast i64 (* (- (get kv 0) (get kv 1)) (the f32 10000.0)))) (buf-put o 10))))
+
+(publish (defn pick :doc "The next token: the greatest of lg if temp is 0; else one of the top len(ki), by their probabilities
+at temperature temp, kept while their sum is below topp, drawn with u in [0, 1)."
+  :rgn (a b c) :in ((lg (& a (arr f32))) (ki (&! b (arr u64))) (kv (&! c (arr f32))) (temp f64) (topp f64) (u f64)) :out (id u64) :eff (div)
+  :body
+  (if (<= temp 0.0) (argmax lg)
+    (do (top-k lg ki kv)
+      (let ((k (len ki)) (top (cast f64 (get kv 0))))
+        (let ((sum (loop ((j (the u64 0)) (s (the f64 0.0)))
+                     (if (>= j k) s
+                       (let ((e (float-exp (/ (- (cast f64 (get kv j)) top) temp)))) (do (set-at kv j (cast f32 e)) (recur (+ j 1) (+ s e))))))))
+          ; how many to keep: the least n whose probabilities add up to topp
+          (let ((n (loop ((j (the u64 0)) (c (the f64 0.0)))
+                     (if (>= j k) k (let ((c2 (+ c (/ (cast f64 (get kv j)) sum)))) (if (>= c2 topp) (+ j 1) (recur (+ j 1) c2)))))))
+            (let ((kept (loop ((j (the u64 0)) (s (the f64 0.0))) (if (>= j n) s (recur (+ j 1) (+ s (cast f64 (get kv j))))))))
+              (loop ((j (the u64 0)) (c (the f64 0.0)))
+                (if (>= (+ j 1) n) (get ki j)
+                  (let ((c2 (+ c (cast f64 (get kv j)))))
+                    (if (< (* u kept) c2) (get ki j) (recur (+ j 1) c2)))))))))))))
+
+; ---------------------------------------------------------------- main
+
+; ---------------------------------------------------------------- the model, loaded
+(publish (deftype md :doc "A model in memory. f the GGUF file; m its numbers (see m-slots); w the f32 weights and scales; wi the
+i8 weights; wp the Q4_0 weights, packed; tk where the tokens are in f. Then the arrays one step works in; lg the logits after the last step; kv the
+cache of K and V for m[19] positions; ct the tokens whose K and V are in it, nc of them; sd the seed of the next answer;
+nm the name of the model (the file name without .gguf); rl, eo, mo for a MoE layer: the router's numbers, one expert's
+output, their sum; rs the scores the experts are chosen by, sel and sw the chosen and their weights; eh, eh2, exq, exs
+the work of one expert, sh, sh2, sxq, sxs, so of the shared expert; ckv to ql for MLA (mla); rh to pc for Qwen4 (fwd4: the
+streams of the hyper-connections rh, the states of Gated DeltaNet cv and ss, the last inputs of PLE pc; one number each
+for another model); bsel, tl the work of a chunk of the prompt (fwd4c, moe-batch: (chunk) tokens at once). Qwen4 has no
+MLA, so its fields hold the rest of that work: ckv the streams of each token, qnq and qa their inputs quantized, qn the
+weights of the chosen experts, qns the shared expert's output, oc the weights of the streams, ocs the outputs of the
+chosen experts, vh, qp, ql the gate, up and down of an expert for its tokens, qls their hidden numbers, ocq and hb
+those quantized (hb is free: Qwen4 has no dense layer)."
+  :body (struct (f (arr u8)) (m (arr u64)) (w (arr f32)) (wi (arr i8)) (wp (arr u8)) (tk (arr u64))
+                (x (arr f32)) (xb (arr f32)) (q (arr f32)) (k (arr f32)) (v (arr f32)) (hb (arr f32)) (hb2 (arr f32))
+                (att (arr f32)) (lg (arr f32)) (rp (arr f32)) (ki (arr u64)) (kvv (arr f32))
+                (xq1 (arr i8)) (xs1 (arr f32)) (xq2 (arr i8)) (xs2 (arr f32)) (ao (arr f32)) (xq3 (arr i8)) (xs3 (arr f32))
+                (kv (arr f32)) (ct (arr u64)) (nc u64) (sd u64) (nm (arr u8))
+                (rl (arr f32)) (eo (arr f32)) (mo (arr f32))
+                (rs (arr f32)) (sw (arr f32)) (sel (arr u64)) (eh (arr f32)) (eh2 (arr f32)) (exq (arr i8)) (exs (arr f32))
+                (sh (arr f32)) (sh2 (arr f32)) (sxq (arr i8)) (sxs (arr f32)) (so (arr f32))
+                (ckv (arr f32)) (qa (arr f32)) (qn (arr f32)) (qnq (arr i8)) (qns (arr f32)) (oc (arr f32)) (ocq (arr i8)) (ocs (arr f32))
+                (vh (arr f32)) (qp (arr f32)) (ql (arr f32)) (qlq (arr i8)) (qls (arr f32))
+                (rh (arr f32)) (xn (arr f32)) (xnq (arr i8)) (xns (arr f32)) (lo (arr f32)) (lh (arr f32)) (loq (arr i8)) (los (arr f32))
+                (gt (arr f32)) (hw (arr f32)) (qz (arr f32)) (ba (arr f32)) (cv (arr f32)) (ss (arr f32)) (co (arr f32)) (gb (arr f32))
+                (qg (arr f32)) (gq (arr f32)) (pe (arr f32)) (peq (arr i8)) (pes (arr f32)) (pk (arr f32)) (pv (arr f32)) (pc (arr f32))
+                (ik (arr f32)) (ip (arr f32)) (iq (arr f32)) (ikt (arr f32)) (isc (arr f32)) (irp (arr f32))
+                (bsel (arr u64)) (tl (arr u64)))))
+
+(publish (deftype model-bad :doc "The model cannot be used: code 1 the file cannot be opened, 2 it is not GGUF, 3 it has
+tensors of a type not read (n of them)."
+  :body (struct (code u64) (n u64))))
+
+(publish (defn model-make
+  :doc "The model whose GGUF file is f (all its bytes, in memory: read, mapped, or put there by the loader), named nm, in
+region r, with a cache of ctx positions (at most the model's own context), sampling from the topk greatest logits.
+Nothing of the system is used: no files, no clock; f and nm become the model's."
+  :rgn (r) :in ((f (&! r (arr u8))) (nm (&! r (arr u8))) (ctx u64) (topk u64)) :out (d (&! r md)) :eff (div (alloc r) (err oom) (err model-bad))
+  :body
+  (do
+      (let ((m (new-arr r (+ 64 (* 5 (m-slots))) (the u64 0))))
+        (if (not (borrow f fq (g-read fq m))) (raise (model-bad 2 0))
+          (let ((nw (do (g-inplace m) (g-layout m))) (nl (get m 0)) (dim (get m 1)) (ff (get m 2)) (nh (get m 3)) (nkv (get m 4)) (nv (get m 7)) (ne (get m 27))
+                (ffs (loop ((l (the u64 0))) (if (>= l (get m 0)) 0 (let ((n (get m (+ 66 (* 4 (sl l 12)))))) (if (> n 0) (/ n (get m 1)) (recur (+ l 1))))))))
+            (do
+              (if (= (get m 18) 0) (set-at m 18 (/ dim nh)) ())
+              (set-at m 36 ffs)
+              (set-at m 19 (if (and (> (get m 17) 0) (< (get m 17) ctx)) (get m 17) ctx))
+              (let ((w (new-arr r nw (the f32 0.0))) (wi (new-arr r (+ (get m 20) 1) (the i8 0))) (wp (new-arr r (+ (/ (get m 21) 2) 1) (the u8 0))) (yl (new-arr r 2048 (the f32 0.0))))
+                (let ((bad (loop ((s (the u64 0)) (bad (the u64 0)))
+                             (if (>= s (m-slots)) bad
+                               (let ((n (get m (+ 66 (* 4 s)))))
+                                 (if (= n 0) (recur (+ s 1) bad)
+                                   (let ((ok (if (>= (get m (+ 65 (* 4 s))) 100) true (if (= (get m (+ 65 (* 4 s))) 2)
+                                               (do (borrow f fq (slice wp (/ (get m (+ 64 (* 4 s))) 2) (/ n 2) pp (slice w (get m (sc-at s)) (/ n 32) sp
+                                                       (ldp8 fq pp sp (+ (get m 15) (get m (+ 67 (* 4 s))))))))
+                                                   true)
+                                             (if (q-kind (get m (+ 65 (* 4 s))))
+                                               (do (borrow f fq (slice wi (get m (+ 64 (* 4 s))) n wp (slice w (get m (sc-at s)) (/ n 32) sp
+                                                       (ld8 fq wp sp yl (+ (get m 15) (get m (+ 67 (* 4 s)))) (get m (+ 65 (* 4 s)))))))
+                                                   (set-at m (+ 65 (* 4 s)) 8)
+                                                   true)
+                                               (let ((t (get m (+ 65 (* 4 s)))))
+                                                 (if (or (= t 0) (= t 1) (= t 30))
+                                                   (do (borrow f fq (slice w (get m (+ 64 (* 4 s))) n wp2 (ldf8 fq wp2 (+ (get m 15) (get m (+ 67 (* 4 s)))) t))) true)
+                                                   false)))))))
+                                     (recur (+ s 1) (if ok bad (+ bad 1))))))))))
+                  (if (> bad 0) (raise (model-bad 3 bad))
+                    (do
+                      ; no output.weight: the output matrix is token_embd (after the load, which may have changed its type)
+                      (if (= (get m (+ 66 (* 4 2))) 0)
+                        (do (set-at m 72 (get m 64)) (set-at m 73 (get m 65)) (set-at m 74 (get m 66)) (set-at m 75 (get m 67)) (set-at m (sc-at 2) (get m (sc-at 0)))) ())
+                      (let ((tk (new-arr r (* 3 nv) (the u64 0))) (seq (get m 19)) (kvd (* nkv (get m 18))) (hd (get m 18))
+                            (qd (* nh (if (> (get m 37) 0) (get m 39) (get m 18)))) (ad (* nh (if (> (get m 37) 0) (get m 40) (get m 18))))
+                            (kvr (get m 37)) (rd (get m 30)) (nope (if (> (get m 37) 0) (- (get m 39) (get m 30)) 0)) (vd (get m 40)) (qlr (get m 38))
+                            (ffe (if (> (get m 29) 0) (get m 29) (get m 2)))
+                            (q4 (= (get m 42) 4)) (kvl (kv-nl m)))
+                       (let ((h4 (if q4 (* (get m 49) dim) 1)) (lr4 (if q4 (get m 50) 1)) (hc4 (if q4 (get m 49) 1)) (nv4 (if q4 (get m 48) 1))
+                             (nlin (if q4 (- nl (/ nl (get m 44))) 0)) (ch4 (if q4 (* (+ (* 2 (get m 47)) (get m 48)) (get m 46)) 1))
+                             (pe4 (if (and q4 (> (get m 51) 0)) (/ (get m (+ 66 (* 4 (sl (- (get m 51) 1) 45)))) dim) 1))
+                             (qz4 (if q4 (/ (get m (+ 66 (* 4 (sl 0 27)))) dim) 1)) (ck4 (if q4 (get m 45) 1)) (sk2 (if q4 (* (get m 46) (get m 46)) 1))
+                             (pc4 (if q4 (* (+ (* (- (get m 54) 1) (get m 52)) 1) (* (get m 49) dim)) 1))
+                             (ih4 (if q4 (/ (get m (+ 66 (* 4 (sl (- (get m 44) 1) 47)))) dim) 1))
+                             (iq4 (if q4 (/ (get m (+ 66 (* 4 (sl (- (get m 44) 1) 46)))) dim) 1))
+                             (cb (if q4 (chunk) 0)) (nu4 (if q4 (get m 28) 1)))
+                        (do
+                          (borrow f fq (borrow m mq (tok-index fq mq tk)))
+                          (new r (md f m w wi wp tk
+                                     (new-arr r dim (the f32 0.0)) (new-arr r dim (the f32 0.0)) (new-arr r qd (the f32 0.0))
+                                     (new-arr r kvd (the f32 0.0)) (new-arr r kvd (the f32 0.0))
+                                     (new-arr r (if q4 (* cb (/ ffe 32)) ff) (the f32 0.0)) (new-arr r ff (the f32 0.0))
+                                     (new-arr r (* 8 seq) (the f32 0.0)) (new-arr r nv (the f32 0.0)) (new-arr r hd (the f32 0.0))
+                                     (new-arr r (if (< topk 2) 2 topk) (the u64 0)) (new-arr r (if (< topk 2) 2 topk) (the f32 0.0))
+                                     (new-arr r dim (the i8 0)) (new-arr r (/ dim 32) (the f32 0.0))
+                                     (new-arr r ff (the i8 0)) (new-arr r (/ ff 32) (the f32 0.0))
+                                     (new-arr r ad (the f32 0.0)) (new-arr r ad (the i8 0)) (new-arr r (/ ad 32) (the f32 0.0))
+                                     (new-arr r (if (> kvr 0) (* (* nl seq) (+ kvr rd)) (+ (* (* 2 kvl) (* seq kvd)) (if q4 seq 0))) (the f32 0.0)) (new-arr r (+ seq 1) (the u64 0)) 0 1 nm
+                                     (new-arr r (if (= ne 0) 1 ne) (the f32 0.0)) (new-arr r dim (the f32 0.0)) (new-arr r dim (the f32 0.0))
+                                     (new-arr r (+ ne 1) (the f32 0.0)) (new-arr r (+ ne 1) (the f32 0.0)) (new-arr r (+ ne 1) (the u64 0))
+                                     (new-arr r ffe (the f32 0.0)) (new-arr r ffe (the f32 0.0)) (new-arr r ffe (the i8 0)) (new-arr r (/ ffe 32) (the f32 0.0))
+                                     (new-arr r ffs (the f32 0.0)) (new-arr r ffs (the f32 0.0)) (new-arr r ffs (the i8 0)) (new-arr r (/ ffs 32) (the f32 0.0)) (new-arr r dim (the f32 0.0))
+                                     (new-arr r (if q4 (* cb h4) (+ kvr rd)) (the f32 0.0)) (new-arr r (if q4 (* cb (/ dim 32)) kvr) (the f32 0.0))
+                                     (new-arr r (if q4 (* cb nu4) nope) (the f32 0.0)) (new-arr r (if q4 (* cb dim) nope) (the i8 0)) (new-arr r (if q4 (* cb dim) (/ nope 32)) (the f32 0.0))
+                                     (new-arr r (if q4 (* cb hc4) kvr) (the f32 0.0)) (new-arr r (if q4 (* cb ffe) kvr) (the i8 0)) (new-arr r (if q4 (* (* cb nu4) dim) (/ kvr 32)) (the f32 0.0))
+                                     (new-arr r (if q4 (* cb ffe) vd) (the f32 0.0)) (new-arr r (if q4 (* cb ffe) rd) (the f32 0.0)) (new-arr r (if q4 (* cb dim) qlr) (the f32 0.0))
+                                     (new-arr r qlr (the i8 0)) (new-arr r (if q4 (* cb ffe) (/ qlr 32)) (the f32 0.0))
+                                     (new-arr r h4 (the f32 0.0)) (new-arr r h4 (the f32 0.0)) (new-arr r h4 (the i8 0)) (new-arr r (/ (+ h4 31) 32) (the f32 0.0))
+                                     (new-arr r (+ lr4 hc4) (the f32 0.0)) (new-arr r lr4 (the f32 0.0)) (new-arr r lr4 (the i8 0)) (new-arr r (/ (+ lr4 31) 32) (the f32 0.0))
+                                     (new-arr r h4 (the f32 0.0)) (new-arr r hc4 (the f32 0.0)) (new-arr r qz4 (the f32 0.0))
+                                     (new-arr r (* 2 nv4) (the f32 0.0)) (new-arr r (* (* nlin ck4) ch4) (the f32 0.0))
+                                     (new-arr r (* (* nlin nv4) sk2) (the f32 0.0)) (new-arr r ch4 (the f32 0.0)) (new-arr r (* 2 nv4) (the f32 0.0))
+                                     (new-arr r (if q4 (* 2 qd) 1) (the f32 0.0)) (new-arr r (if q4 qd 1) (the f32 0.0))
+                                     (new-arr r pe4 (the f32 0.0)) (new-arr r pe4 (the i8 0)) (new-arr r (/ (+ pe4 31) 32) (the f32 0.0))
+                                     (new-arr r h4 (the f32 0.0)) (new-arr r (if q4 dim 1) (the f32 0.0))
+                                     (new-arr r pc4 (the f32 0.0))
+                                     (new-arr r (* (* kvl seq) ih4) (the f32 0.0)) (new-arr r (* (* kvl (/ seq 4)) ih4) (the f32 0.0))
+                                     (new-arr r iq4 (the f32 0.0)) (new-arr r ih4 (the f32 0.0)) (new-arr r (+ (/ seq 4) 1) (the f32 0.0)) (new-arr r rd (the f32 0.0))
+                                     (new-arr r (* cb nu4) (the u64 0)) (new-arr r (+ cb 3) (the u64 0))))))))))))))))))
+
+(publish (defn tok-map :doc "Put into tz every token (its text to its number) and every merge (its text, the two parts with a
+space between, to its rank). A token with a space in it is left out: BPE never makes one (a space is Ġ in tokens), and so
+no token is taken for a merge. tz: (map (new-arr (get m 15) u8) 0 (new-arr (+ 12 (* 12 (+ (get m 7) (get m 9)))) u64) 0)."
+  :rgn (r a) :in ((d (& r md)) (tz (&! a map))) :out (u unit) :eff (div)
+  :body (let ((m (. d m)) (tk (. d tk)) (f (. d f)))
+    (let ((v (get m 7)))
+      (do
+        (loop ((i (the u64 0)))
+          (if (>= i v) ()
+            (let ((p (get tk i)) (e (+ (get tk i) (get tk (+ v i)))))
+              (do (if (< (bytes-find f p e 32) e) ()
+                    (try (map-put tz f p e i) (catch (x map-full) ())))
+                  (recur (+ i 1))))))
+        (loop ((i (the u64 0)) (p (get m 10)))
+          (if (>= i (get m 9)) ()
+            (let ((n (float-le f p 8)))
+              (do (try (map-put tz f (+ p 8) (+ (+ p 8) n) i) (catch (x map-full) ()))
+                  (recur (+ i 1) (+ (+ p 8) n)))))))))))
+
+; ---------------------------------------------------------------- mixture of experts
+(publish (defn mvx-rows :doc "y[i] = the row of GGUF type t at byte o + i (bytes of a row) of f, times x: dot over the blocks of GGUF as they lie (Ki 0.19)."
+  :rgn (s q q2 z) :in ((f (& s (arr u8))) (o u64) (t u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32)))) :out (u unit) :eff (div)
+  :body (let ((rb (* (/ (len xq) 32) (if (= t 2) (the u64 18) (if (= t 3) (the u64 20) (the u64 34))))))
+    (loop ((i (the u64 0))) (if (>= i (len y)) () (do (set-at y i (dot f (+ o (* i rb)) t xq 0 xs 0 (len xq))) (recur (+ i 1))))))))
+(publish (defn mvx2 :rgn (s q q2 z) :in ((f (& s (arr u8))) (o u64) (t u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32)))) :out (u unit) :eff (div)
+  :body (let ((h (/ (len y) 2)) (rb (* (/ (len xq) 32) (if (= t 2) (the u64 18) (if (= t 3) (the u64 20) (the u64 34))))))
+    (split y h y1 y2 (par (mvx-rows f o t xq xs y1) (mvx-rows f (+ o (* h rb)) t xq xs y2))))))
+(publish (defn mvx4 :rgn (s q q2 z) :in ((f (& s (arr u8))) (o u64) (t u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32)))) :out (u unit) :eff (div)
+  :body (let ((h (/ (len y) 2)) (rb (* (/ (len xq) 32) (if (= t 2) (the u64 18) (if (= t 3) (the u64 20) (the u64 34))))))
+    (split y h y1 y2 (par (mvx2 f o t xq xs y1) (mvx2 f (+ o (* h rb)) t xq xs y2))))))
+(publish (defn mvx8 :rgn (s q q2 z) :in ((f (& s (arr u8))) (o u64) (t u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32)))) :out (u unit) :eff (div)
+  :body (let ((h (/ (len y) 2)) (rb (* (/ (len xq) 32) (if (= t 2) (the u64 18) (if (= t 3) (the u64 20) (the u64 34))))))
+    (split y h y1 y2 (par (mvx4 f o t xq xs y1) (mvx4 f (+ o (* h rb)) t xq xs y2))))))
+
+(publish (defn mme-x :doc "mme-q of a tensor left in place in f (type 100 + t): its rows are read from the file's bytes."
+  :rgn (a c e e2 z) :in ((f (& a (arr u8))) (m (& c (arr u64))) (s u64) (ex u64) (xq (& e (arr i8))) (xs (& e2 (arr f32))) (y (&! z (arr f32))))
+  :out (u unit) :eff (div)
+  :body (let ((t (- (get m (+ 65 (* 4 s))) 100)))
+    (let ((rb (* (/ (len xq) 32) (if (= t 2) (the u64 18) (if (= t 3) (the u64 20) (the u64 34))))))
+      ; one of the heads of MLA is small, and they are in 8 threads already: in one, as mme-q
+      (let ((o (+ (+ (get m 15) (get m (+ 67 (* 4 s)))) (* (* ex (len y)) rb))))
+        (if (< (* (len y) (len xq)) 131072) (mvx-rows f o t xq xs y) (mvx8 f o t xq xs y)))))))
+
+(publish (defn matmul4 :doc "y = the matrix of slot s times x (quantized as xq, xs by quant): one left in the file (type 100 + t:
+Q4_0, Q4_1, Q8_0) read from its bytes in f; else Q4_0 (in WP, packed) by the dot of Ki 0.12. In one thread for a matrix of
+under 64 rows."
+  :rgn (a0 a b c e e2 z) :in ((f (& a0 (arr u8))) (w (& a (arr f32))) (wp (& b (arr u8))) (m (& c (arr u64))) (s u64)
+                            (xq (& e (arr i8))) (xs (& e2 (arr f32))) (y (&! z (arr f32))))
+  :out (u unit) :eff (div)
+  :body (let ((t (get m (+ 65 (* 4 s)))))
+    (if (>= t 100)
+      (if (< (len y) 64) (mvx-rows f (+ (get m 15) (get m (+ 67 (* 4 s)))) (- t 100) xq xs y)
+        (mvx8 f (+ (get m 15) (get m (+ 67 (* 4 s)))) (- t 100) xq xs y))
+      (if (< (len y) 64) (mvp-rows wp w (get m (+ 64 (* 4 s))) (get m (sc-at s)) xq xs y 0)
+        (mvp8 wp w (get m (+ 64 (* 4 s))) (get m (sc-at s)) xq xs y 0))))))
+
+
+(publish (defn mme-q :doc "y = the rows of expert e of the Q8_0 tensor of slot s (all experts one after another, each len y
+rows of len xq) times x (xq, xs); in 8 threads, but in one for a small matrix (MLA's of one head), where threads cost more."
+  :rgn (a b c e e2 z) :in ((w (& a (arr f32))) (wq (& b (arr i8))) (m (& c (arr u64))) (s u64) (ex u64) (xq (& e (arr i8))) (xs (& e2 (arr f32))) (y (&! z (arr f32))))
+  :out (u unit) :eff (div)
+  :body (let ((k (* ex (* (len y) (len xq)))))
+    (if (< (* (len y) (len xq)) 131072) (mvq-rows wq w (+ (get m (+ 64 (* 4 s))) k) (+ (get m (sc-at s)) (/ k 32)) xq xs y 0)
+      (mvq8 wq w (+ (get m (+ 64 (* 4 s))) k) (+ (get m (sc-at s)) (/ k 32)) xq xs y 0)))))
+
+(publish (defn mme-p :doc "mme-q of a Q4_0 tensor (packed, in WP)."
+  :rgn (a b c e e2 z) :in ((w (& a (arr f32))) (wp (& b (arr u8))) (m (& c (arr u64))) (s u64) (ex u64) (xq (& e (arr i8))) (xs (& e2 (arr f32))) (y (&! z (arr f32))))
+  :out (u unit) :eff (div)
+  :body (let ((k (* ex (* (len y) (len xq)))))
+    (if (< (* (len y) (len xq)) 131072) (mvp-rows wp w (+ (get m (+ 64 (* 4 s))) k) (+ (get m (sc-at s)) (/ k 32)) xq xs y 0)
+      (mvp8 wp w (+ (get m (+ 64 (* 4 s))) k) (+ (get m (sc-at s)) (/ k 32)) xq xs y 0)))))
+
+(publish (defn mme-f :doc "mme-q of an f32 tensor, times x."
+  :rgn (a c q z) :in ((w (& a (arr f32))) (m (& c (arr u64))) (s u64) (ex u64) (x (& q (arr f32))) (y (&! z (arr f32))))
+  :out (u unit) :eff (div)
+  :body (mv w (+ (get m (+ 64 (* 4 s))) (* ex (* (len y) (len x)))) x y)))
+
+(publish (defn moe-route :doc "The router of moe: the chosen experts of layer l for xb into sel, their weights into sw."
+  :rgn (r) :in ((d (&! r md)) (l u64)) :out (u unit) :eff (div)
+  :body
+  (let ((ne (get (. d m) 27)) (nu (get (. d m) 28)) (sg (= (get (. d m) 31) 2)) (no (the f32 -3.0e38)))
+    (do
+      (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 11))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 11) (. d xq1) (. d xs1) (. d rl)) (matmul (. d w) (. d wi) (. d m) (sl l 11) (. d xb) (. d xq1) (. d xs1) (. d rl)))
+      (if sg
+        (loop ((i (the u64 0))) (if (>= i ne) () (do (set-at (. d rl) i (/ (the f32 1.0) (+ (the f32 1.0) (cast f32 (float-exp (cast f64 (- (the f32 0.0) (get (. d rl) i)))))))) (recur (+ i 1)))))
+        (let ((mx (loop ((i (the u64 1)) (a (get (. d rl) 0))) (if (>= i ne) a (recur (+ i 1) (if (> (get (. d rl) i) a) (get (. d rl) i) a))))))
+          (let ((sm (loop ((i (the u64 0)) (a (the f32 0.0)))
+                      (if (>= i ne) a
+                        (let ((v (cast f32 (float-exp (cast f64 (- (get (. d rl) i) mx))))))
+                          (do (set-at (. d rl) i v) (recur (+ i 1) (+ a v))))))))
+            (loop ((i (the u64 0))) (if (>= i ne) () (do (set-at (. d rl) i (/ (get (. d rl) i) sm)) (recur (+ i 1))))))))
+      ; the scores to choose by
+      (let ((bo (wo (. d m) l 16)) (hb (> (get (. d m) (+ 66 (* 4 (sl l 16)))) 0)))
+        (loop ((i (the u64 0))) (if (>= i ne) () (do (set-at (. d rs) i (if hb (+ (get (. d rl) i) (get (. d w) (+ bo i))) (get (. d rl) i))) (recur (+ i 1))))))
+      ; groups: all but the m[35] best groups (by the sum of their two best scores) are left out
+      (let ((ng (get (. d m) 34)) (gu (get (. d m) 35)))
+        (if (<= ng 1) ()
+          (let ((pg (/ ne ng)))
+            (do
+              (loop ((g (the u64 0)))
+                (if (>= g ng) ()
+                  (let ((b1 (loop ((i (the u64 0)) (b pg)) (if (>= i pg) b (recur (+ i 1) (if (or (= b pg) (> (get (. d rs) (+ (* g pg) i)) (get (. d rs) (+ (* g pg) b)))) i b))))))
+                    (let ((b2 (loop ((i (the u64 0)) (b pg)) (if (>= i pg) b (recur (+ i 1) (if (and (!= i b1) (or (= b pg) (> (get (. d rs) (+ (* g pg) i)) (get (. d rs) (+ (* g pg) b))))) i b))))))
+                      (do (set-at (. d sw) g (+ (get (. d rs) (+ (* g pg) b1)) (if (< b2 pg) (get (. d rs) (+ (* g pg) b2)) (the f32 0.0))))
+                          (recur (+ g 1)))))))
+              ; mark the gu best groups (their score made no), then leave out the experts of the others
+              (loop ((j (the u64 0)))
+                (if (>= j gu) ()
+                  (let ((b (loop ((g (the u64 0)) (b ng)) (if (>= g ng) b (recur (+ g 1) (if (and (> (get (. d sw) g) no) (or (= b ng) (> (get (. d sw) g) (get (. d sw) b)))) g b))))))
+                    (if (= b ng) () (do (set-at (. d sw) b no) (recur (+ j 1)))))))
+              (loop ((i (the u64 0))) (if (>= i ne) () (do (if (> (get (. d sw) (/ i pg)) no) (set-at (. d rs) i no) ()) (recur (+ i 1)))))))))
+      ; choose: the nu best scores, best first
+      (loop ((j (the u64 0)))
+        (if (>= j nu) ()
+          (let ((b (loop ((i (the u64 0)) (b ne)) (if (>= i ne) b (recur (+ i 1) (if (and (> (get (. d rs) i) no) (or (= b ne) (> (get (. d rs) i) (get (. d rs) b)))) i b))))))
+            (do (set-at (. d sel) j b) (set-at (. d sw) j (if (< b ne) (get (. d rl) b) (the f32 0.0))) (if (< b ne) (set-at (. d rs) b no) ()) (recur (+ j 1))))))
+      (if (or (= (get (. d m) 32) 2) (and (= (get (. d m) 32) 0) (or (= (get (. d m) 42) 1) (= (get (. d m) 42) 4))))
+        (let ((tot (loop ((j (the u64 0)) (a (the f32 0.0))) (if (>= j nu) a (recur (+ j 1) (+ a (get (. d sw) j)))))))
+          (let ((tot (if (< tot (the f32 6.103515625e-5)) (the f32 6.103515625e-5) tot)))
+            (loop ((j (the u64 0))) (if (>= j nu) () (do (set-at (. d sw) j (/ (get (. d sw) j) tot)) (recur (+ j 1)))))))
+        ())
+      (let ((sc (bits-f32 (cast u32 (get (. d m) 33)))))
+        (if (or (= (get (. d m) 33) 0) (= sc (the f32 1.0))) ()
+          (loop ((j (the u64 0))) (if (>= j nu) () (do (set-at (. d sw) j (* (get (. d sw) j) sc)) (recur (+ j 1)))))))))))
+
+(publish (defn moe-shared :doc "so = the shared expert of layer l (times the sigmoid of its gate, if it has one), from xb (xq1,
+xs1)."
+  :rgn (r) :in ((d (&! r md)) (l u64)) :out (u unit) :eff (div)
+  :body
+        (do
+          (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 12))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 12) (. d xq1) (. d xs1) (. d sh)) (matmul (. d w) (. d wi) (. d m) (sl l 12) (. d xb) (. d xq1) (. d xs1) (. d sh)))
+          (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 13))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 13) (. d xq1) (. d xs1) (. d sh2)) (matmul (. d w) (. d wi) (. d m) (sl l 13) (. d xb) (. d xq1) (. d xs1) (. d sh2)))
+          (swiglu (. d sh) (. d sh2))
+          (quant (. d sh) (. d sxq) (. d sxs))
+          (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 14))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 14) (. d sxq) (. d sxs) (. d so)) (matmul (. d w) (. d wi) (. d m) (sl l 14) (. d sh) (. d sxq) (. d sxs) (. d so)))
+          (if (> (get (. d m) (+ 66 (* 4 (sl l 15)))) 0)
+            (let ((z (dot (. d w) (wo (. d m) l 15) (. d xb) 0 (len (. d xb)))))
+              (let ((g (/ (the f32 1.0) (+ (the f32 1.0) (cast f32 (float-exp (cast f64 (- (the f32 0.0) z))))))))
+                (loop ((i (the u64 0))) (if (>= i (len (. d so))) () (do (set-at (. d so) i (* (get (. d so) i) g)) (recur (+ i 1)))))))
+            ()))))
+
+(publish (defn moe :doc "The feed-forward of a MoE layer l, from xb (x normed; quantized as xq1, xs1) into mo. The router gives
+each expert a number; softmax, or sigmoid (m[31] = 2), makes them weights; the experts are chosen by their weights (plus
+the layer's bias for choosing, DeepSeek V3), only from the m[35] best groups (by the sum of their two best) when there are
+groups; the m[28] best are taken; their weights made to sum to 1 (m[32], or Qwen3-MoE) and scaled (m[33]); mo is the sum
+of their experts (SwiGLU each) times their weights, the greatest first, plus the shared expert (times the sigmoid of its
+gate, Qwen2-MoE) if the layer has one."
+  :rgn (r) :in ((d (&! r md)) (l u64)) :out (u unit) :eff (div)
+  :body
+  (let ((ne (get (. d m) 27)) (nu (get (. d m) 28)))
+    (do
+      (moe-route d l)
+      (loop ((i (the u64 0))) (if (>= i (len (. d mo))) () (do (set-at (. d mo) i (the f32 0.0)) (recur (+ i 1)))))
+      (loop ((j (the u64 0)))
+        (if (>= j nu) ()
+          (let ((e (get (. d sel) j)) (wt (get (. d sw) j)))
+            (if (>= e ne) ()
+              (do
+                (let ((t (get (. d m) (+ 65 (* 4 (sl l 6))))))
+                  (if (>= t 100) (mme-x (. d f) (. d m) (sl l 6) e (. d xq1) (. d xs1) (. d eh)) (if (= t 2) (mme-p (. d w) (. d wp) (. d m) (sl l 6) e (. d xq1) (. d xs1) (. d eh))
+                    (if (= t 8) (mme-q (. d w) (. d wi) (. d m) (sl l 6) e (. d xq1) (. d xs1) (. d eh)) (mme-f (. d w) (. d m) (sl l 6) e (. d xb) (. d eh))))))
+                (let ((t (get (. d m) (+ 65 (* 4 (sl l 7))))))
+                  (if (>= t 100) (mme-x (. d f) (. d m) (sl l 7) e (. d xq1) (. d xs1) (. d eh2)) (if (= t 2) (mme-p (. d w) (. d wp) (. d m) (sl l 7) e (. d xq1) (. d xs1) (. d eh2))
+                    (if (= t 8) (mme-q (. d w) (. d wi) (. d m) (sl l 7) e (. d xq1) (. d xs1) (. d eh2)) (mme-f (. d w) (. d m) (sl l 7) e (. d xb) (. d eh2))))))
+                (swiglu (. d eh) (. d eh2))
+                (quant (. d eh) (. d exq) (. d exs))
+                (let ((t (get (. d m) (+ 65 (* 4 (sl l 8))))))
+                  (if (>= t 100) (mme-x (. d f) (. d m) (sl l 8) e (. d exq) (. d exs) (. d eo)) (if (= t 2) (mme-p (. d w) (. d wp) (. d m) (sl l 8) e (. d exq) (. d exs) (. d eo))
+                    (if (= t 8) (mme-q (. d w) (. d wi) (. d m) (sl l 8) e (. d exq) (. d exs) (. d eo)) (mme-f (. d w) (. d m) (sl l 8) e (. d eh) (. d eo))))))
+                (loop ((i (the u64 0))) (if (>= i (len (. d mo))) () (do (set-at (. d mo) i (+ (get (. d mo) i) (* wt (get (. d eo) i)))) (recur (+ i 1)))))
+                (recur (+ j 1)))))))
+      (if (> (get (. d m) (+ 66 (* 4 (sl l 12)))) 0) (do (moe-shared d l) (add-to (. d mo) (. d so))) ())))))
+
+(publish (defn rms-n :doc "v[0..n) = itself / sqrt(mean(its x^2) + eps), times the weights at W[o..]."
+  :rgn (a c) :in ((v (&! a (arr f32))) (n u64) (w (& c (arr f32))) (o u64) (eps f32)) :out (u unit) :eff (div)
+  :body (let ((r (f32-sqrt (+ (/ (dot v 0 v 0 n) (cast f32 n)) eps))))
+    (loop ((i (the u64 0))) (if (>= i n) () (do (set-at v i (* (/ (get v i) r) (get w (+ o i)))) (recur (+ i 1))))))))
+
+(publish (defn rope-at :doc "Turn the pairs (2i, 2i+1) of v[p..p+n) by the angles in rp (rope-tab of n dims)."
+  :rgn (a b) :in ((v (&! a (arr f32))) (p u64) (n u64) (rp (& b (arr f32)))) :out (u unit) :eff (div)
+  :body (loop ((i (the u64 0)))
+    (if (>= (* 2 i) n) ()
+      (let ((x0 (get v (+ p (* 2 i)))) (x1 (get v (+ (+ p (* 2 i)) 1))) (c (get rp i)) (s (get rp (+ (/ n 2) i))))
+        (do (set-at v (+ p (* 2 i)) (- (* x0 c) (* x1 s))) (set-at v (+ (+ p (* 2 i)) 1) (+ (* x0 s) (* x1 c))) (recur (+ i 1))))))))
+
+(publish (deftype mb :doc "The work of one thread of MLA (mla-hd): qn the nope part of q of a head (qnq, qns quantized), qa it in
+the compressed space, qp the turned part, att the scores, oc the weighted sum of the compressed KV (ocq, ocs quantized),
+vh the head's output."
+  :body (struct (qn (arr f32)) (qnq (arr i8)) (qns (arr f32)) (qa (arr f32)) (qp (arr f32)) (att (arr f32))
+                (oc (arr f32)) (ocq (arr i8)) (ocs (arr f32)) (vh (arr f32)))))
+
+(publish (defn mla-hd :doc "Head h of the attention of MLA (DeepSeek) at position pos of layer l, into o from oh: its q (in q:
+nope dims, then rd turned by RoPE) is taken into the compressed space by k_b (q_nope absorbed); the score of each
+position is that times the cached compressed KV, plus the turned parts times the cached turned K, times scale; the
+weighted sum of the compressed KV is taken out by v_b. wb: the work arrays of the thread."
+  :rgn (r q a) :in ((d (& r md)) (wb (&! q mb)) (o (&! a (arr f32))) (oh u64) (l u64) (pos u64) (h u64) (scale f32)) :out (u unit) :eff (div)
+  :body
+  (let ((kvr (get (. d m) 37)) (rd (get (. d m) 30)) (hk (get (. d m) 39)) (vd (get (. d m) 40)) (seq (get (. d m) 19)))
+    (let ((nope (- hk rd)) (rw (+ kvr rd)))
+      (do
+        (loop ((i (the u64 0))) (if (>= i nope) () (do (set-at (. wb qn) i (get (. d q) (+ (* h hk) i))) (recur (+ i 1)))))
+        (quant (. wb qn) (. wb qnq) (. wb qns))
+        (let ((t (get (. d m) (+ 65 (* 4 (sl l 25))))))
+                  (if (>= t 100) (mme-x (. d f) (. d m) (sl l 25) h (. wb qnq) (. wb qns) (. wb qa)) (if (= t 2) (mme-p (. d w) (. d wp) (. d m) (sl l 25) h (. wb qnq) (. wb qns) (. wb qa))
+                    (if (= t 8) (mme-q (. d w) (. d wi) (. d m) (sl l 25) h (. wb qnq) (. wb qns) (. wb qa)) (mme-f (. d w) (. d m) (sl l 25) h (. wb qn) (. wb qa))))))
+        (loop ((i (the u64 0))) (if (>= i rd) () (do (set-at (. wb qp) i (get (. d q) (+ (+ (* h hk) nope) i))) (recur (+ i 1)))))
+        (rope-at (. wb qp) 0 rd (. d rp))
+        (let ((mx (loop ((t (the u64 0)) (mx (the f32 -1000000000.0)))
+                    (if (> t pos) mx
+                      (let ((b (* (+ (* l seq) t) rw)))
+                        (let ((s (* (+ (dot (. wb qa) 0 (. d kv) b kvr) (dot (. wb qp) 0 (. d kv) (+ b kvr) rd)) scale)))
+                          (do (set-at (. wb att) t s) (recur (+ t 1) (if (> s mx) s mx)))))))))
+          (let ((sum (loop ((t (the u64 0)) (sum (the f64 0.0)))
+                       (if (> t pos) sum
+                         (let ((e (float-exp (cast f64 (- (get (. wb att) t) mx)))))
+                           (do (set-at (. wb att) t (cast f32 e)) (recur (+ t 1) (+ sum e))))))))
+            (do
+              (loop ((t (the u64 0))) (if (> t pos) () (do (set-at (. wb att) t (cast f32 (/ (cast f64 (get (. wb att) t)) sum))) (recur (+ t 1)))))
+              (loop ((i (the u64 0))) (if (>= i kvr) () (do (set-at (. wb oc) i (the f32 0.0)) (recur (+ i 1)))))
+              (loop ((t (the u64 0)))
+                (if (> t pos) ()
+                  (let ((b (* (+ (* l seq) t) rw)) (a (get (. wb att) t)))
+                    (do (loop ((i (the u64 0))) (if (>= i kvr) () (do (set-at (. wb oc) i (+ (get (. wb oc) i) (* a (get (. d kv) (+ b i))))) (recur (+ i 1)))))
+                        (recur (+ t 1))))))
+              (quant (. wb oc) (. wb ocq) (. wb ocs))
+              (let ((t (get (. d m) (+ 65 (* 4 (sl l 26))))))
+                  (if (>= t 100) (mme-x (. d f) (. d m) (sl l 26) h (. wb ocq) (. wb ocs) (. wb vh)) (if (= t 2) (mme-p (. d w) (. d wp) (. d m) (sl l 26) h (. wb ocq) (. wb ocs) (. wb vh))
+                    (if (= t 8) (mme-q (. d w) (. d wi) (. d m) (sl l 26) h (. wb ocq) (. wb ocs) (. wb vh)) (mme-f (. d w) (. d m) (sl l 26) h (. wb oc) (. wb vh))))))
+              (loop ((i (the u64 0))) (if (>= i vd) () (do (set-at o (+ oh i) (get (. wb vh) i)) (recur (+ i 1)))))))))))))
+
+(publish (defn mla-heads-r :doc "Heads h0 .. h0 + len o / m[40] of MLA (mla-hd) into o, with work arrays of their own (a region)."
+  :rgn (r a) :in ((d (& r md)) (o (&! a (arr f32))) (l u64) (pos u64) (h0 u64) (scale f32)) :out (u unit) :eff (div heap (err oom))
+  :body
+    (region g
+      (let ((kvr (get (. d m) 37)) (nope (- (get (. d m) 39) (get (. d m) 30))) (vd (get (. d m) 40)))
+        (let ((wb (new g (mb (new-arr g nope (the f32 0.0)) (new-arr g nope (the i8 0)) (new-arr g (/ (+ nope 31) 32) (the f32 0.0))
+                            (new-arr g kvr (the f32 0.0)) (new-arr g (get (. d m) 30) (the f32 0.0)) (new-arr g (get (. d m) 19) (the f32 0.0))
+                            (new-arr g kvr (the f32 0.0)) (new-arr g kvr (the i8 0)) (new-arr g (/ (+ kvr 31) 32) (the f32 0.0))
+                            (new-arr g vd (the f32 0.0))))))
+          (loop ((h (the u64 0)))
+            (if (>= (* (+ h 1) vd) (+ (len o) 1)) ()
+              (do (mla-hd d wb o (* h vd) l pos (+ h0 h) scale) (recur (+ h 1))))))))))
+
+(publish (defn mla-heads :doc "mla-heads-r in a thread: if there is no memory for the work arrays (a few KB), o[0] is NaN, and mla
+does all heads again in its own thread."
+  :rgn (r a) :in ((d (& r md)) (o (&! a (arr f32))) (l u64) (pos u64) (h0 u64) (scale f32)) :out (u unit) :eff (div heap)
+  :body (try (mla-heads-r d o l pos h0 scale) (catch (e oom) (set-at o 0 (/ (the f32 0.0) (the f32 0.0)))))))
+
+(publish (defn mla-p2 :rgn (r a) :in ((d (& r md)) (o (&! a (arr f32))) (l u64) (pos u64) (h0 u64) (scale f32)) :out (u unit) :eff (div heap)
+  :body (let ((k (/ (/ (len o) (get (. d m) 40)) 2)))
+    (split o (* k (get (. d m) 40)) o1 o2 (par (mla-heads d o1 l pos h0 scale) (mla-heads d o2 l pos (+ h0 k) scale))))))
+(publish (defn mla-p4 :rgn (r a) :in ((d (& r md)) (o (&! a (arr f32))) (l u64) (pos u64) (h0 u64) (scale f32)) :out (u unit) :eff (div heap)
+  :body (let ((k (/ (/ (len o) (get (. d m) 40)) 2)))
+    (split o (* k (get (. d m) 40)) o1 o2 (par (mla-p2 d o1 l pos h0 scale) (mla-p2 d o2 l pos (+ h0 k) scale))))))
+(publish (defn mla-p8 :doc "The heads of MLA in 8 threads (the number of heads a multiple of 8): o = ao."
+  :rgn (r a) :in ((d (& r md)) (o (&! a (arr f32))) (l u64) (pos u64) (h0 u64) (scale f32)) :out (u unit) :eff (div heap)
+  :body (let ((k (/ (/ (len o) (get (. d m) 40)) 2)))
+    (split o (* k (get (. d m) 40)) o1 o2 (par (mla-p4 d o1 l pos h0 scale) (mla-p4 d o2 l pos (+ h0 k) scale))))))
+
+(publish (defn mla :doc "The attention of MLA (DeepSeek V2/V3) of layer l at position pos, from xb (quantized as xq1, xs1) into
+ao: q (by attn_q, or q_a, its norm, q_b), the compressed KV and the turned K (by kv_a_mqa: the first m[37] normed, the
+last m[30] turned) into the cache, then the heads (mla-hd), in 8 threads, each with work arrays of its own (Ki 0.18). The scale of the scores is 1/sqrt(head dim of K), times
+(1 + 0.1 m ln(factor))^2 with YaRN (m the log multiplier / 0.1), as llama.cpp."
+  :rgn (r) :in ((d (&! r md)) (l u64) (pos u64)) :out (u unit) :eff (div heap (err oom))
+  :body
+  (let ((kvr (get (. d m) 37)) (rd (get (. d m) 30)) (hk (get (. d m) 39)) (seq (get (. d m) 19)) (nh (get (. d m) 3))
+        (eps (bits-f32 (cast u32 (get (. d m) 6)))))
+    (let ((ms (if (= (get (. d m) 26) 1)
+                (+ 1.0 (* (* 0.1 (/ (cast f64 (bits-f32 (cast u32 (get (. d m) 41)))) 0.1)) (float-log (cast f64 (bits-f32 (cast u32 (get (. d m) 24)))))))
+                1.0)))
+      (let ((scale (cast f32 (/ (* ms ms) (f64-sqrt (cast f64 hk))))))
+        (do
+          (if (> (get (. d m) (+ 66 (* 4 (sl l 20)))) 0)
+            (do (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 20))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 20) (. d xq1) (. d xs1) (. d ql)) (matmul (. d w) (. d wi) (. d m) (sl l 20) (. d xb) (. d xq1) (. d xs1) (. d ql)))
+                (rms-n (. d ql) (len (. d ql)) (. d w) (wo (. d m) l 21) eps)
+                (quant (. d ql) (. d qlq) (. d qls))
+                (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 22))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 22) (. d qlq) (. d qls) (. d q)) (matmul (. d w) (. d wi) (. d m) (sl l 22) (. d ql) (. d qlq) (. d qls) (. d q))))
+            (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 1))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 1) (. d xq1) (. d xs1) (. d q)) (matmul (. d w) (. d wi) (. d m) (sl l 1) (. d xb) (. d xq1) (. d xs1) (. d q))))
+          (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 23))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 23) (. d xq1) (. d xs1) (. d ckv)) (matmul (. d w) (. d wi) (. d m) (sl l 23) (. d xb) (. d xq1) (. d xs1) (. d ckv)))
+          (rms-n (. d ckv) kvr (. d w) (wo (. d m) l 24) eps)
+          (rope-at (. d ckv) kvr rd (. d rp))
+          (let ((b (* (+ (* l seq) pos) (+ kvr rd))))
+            (loop ((i (the u64 0))) (if (>= i (+ kvr rd)) () (do (set-at (. d kv) (+ b i) (get (. d ckv) i)) (recur (+ i 1))))))
+          (region g
+            (let ((o (new-arr g (len (. d ao)) (the f32 0.0))))
+              (do (if (= (mod nh 8) 0) (mla-p8 d o l pos 0 scale) (mla-heads-r d o l pos 0 scale))
+                  (if (loop ((i (the u64 0))) (if (>= i (len o)) false (if (!= (get o i) (get o i)) true (recur (+ i (get (. d m) 40))))))
+                    (mla-heads-r d o l pos 0 scale) ())
+                  (loop ((i (the u64 0))) (if (>= i (len o)) () (do (set-at (. d ao) i (get o i)) (recur (+ i 1))))))))))))))
+
+;; ---------------------------------------------------------------- Qwen4 (qwen4exp)
+; Qwen4-35B-A3B, as llama.cpp (src/models/qwen4exp.cpp) and transformers (modeling_qwen4_moe.py); tools/ref4.py is the
+; same in numpy. The residual is m[49] streams (hyper-connections, rh), mixed into one input before each block (hc-mix) and
+; given the block's output each with a weight of its own (hc-add); 3 layers in 4 are Gated DeltaNet (gdn), every m[44]th
+; attention with a sigmoid gate (qattn); layer m[51] - 1 first adds PLE (ple); the feed-forward is moe. The multi-token
+; prediction block at the end is not used.
+
+(publish (defn copy-f :doc "a[ao..ao+n) = b[bo..bo+n)." :rgn (r s) :in ((a (&! r (arr f32))) (ao u64) (b (& s (arr f32))) (bo u64) (n u64)) :out (u unit) :eff (div)
+  :body (loop ((i (the u64 0))) (if (>= i n) () (do (set-at a (+ ao i) (get b (+ bo i))) (recur (+ i 1)))))))
+
+(publish (defn fill-f :doc "a[o..o+n) = x." :rgn (r) :in ((a (&! r (arr f32))) (o u64) (n u64) (x f32)) :out (u unit) :eff (div)
+  :body (loop ((i (the u64 0))) (if (>= i n) () (do (set-at a (+ o i) x) (recur (+ i 1)))))))
+
+(publish (defn sigm :doc "The logistic sigmoid 1 / (1 + e^-x)." :in ((x f32)) :out (y f32) :eff ()
+  :body (/ (the f32 1.0) (+ (the f32 1.0) (cast f32 (float-exp (cast f64 (- (the f32 0.0) x))))))))
+
+(publish (defn grp-rms :doc "out = v with each group of n (a stream of the hyper-connections) normed: / sqrt(mean of its x^2 +
+eps), times the weights at W[o..] (one for each number of v)."
+  :rgn (a b c) :in ((out (&! a (arr f32))) (v (& b (arr f32))) (w (& c (arr f32))) (o u64) (n u64) (eps f32)) :out (u unit) :eff (div)
+  :body (loop ((g (the u64 0)))
+    (if (>= (* g n) (len v)) ()
+      (let ((r (f32-sqrt (+ (/ (dot v (* g n) v (* g n) n) (cast f32 n)) eps))))
+        (do (loop ((i (the u64 0))) (if (>= i n) () (let ((j (+ (* g n) i))) (do (set-at out j (* (/ (get v j) r) (get w (+ o j)))) (recur (+ i 1))))))
+            (recur (+ g 1))))))))
+
+(publish (defn hc-add :doc "Each stream s of rh += hw[s] y: the output of a block given to the hyper-connections."
+  :rgn (a b c) :in ((rh (&! a (arr f32))) (hw (& b (arr f32))) (y (& c (arr f32)))) :out (u unit) :eff (div)
+  :body (let ((n (len y)))
+    (loop ((j (the u64 0))) (if (>= j (len rh)) () (do (set-at rh j (+ (get rh j) (* (get hw (/ j n)) (get y (mod j n))))) (recur (+ j 1))))))))
+
+(publish (defn hc-mix :doc "The mixer of the hyper-connections: the streams of rh, each normed (weights of slot sn), into xn; slot
+sd times xn, / the count of streams: the low rank (m[50]) and, with inj, one injection for each stream (lo; without, lh);
+gt = slot su times silu(the low rank); xb = the mean of the streams of xn, each times sigmoid(gt): the input of the next
+block (or of the output). With inj, hw = 2 sigmoid(injection): the weights hc-add gives the streams."
+  :rgn (r) :in ((d (&! r md)) (sn u64) (sd u64) (su u64) (inj bool)) :out (u unit) :eff (div)
+  :body
+  (let ((hc (get (. d m) 49)) (dim (get (. d m) 1)) (lr (get (. d m) 50)) (eps (bits-f32 (cast u32 (get (. d m) 6)))))
+    (do
+      (grp-rms (. d xn) (. d rh) (. d w) (get (. d m) (+ 64 (* 4 sn))) dim eps)
+      (quant (. d xn) (. d xnq) (. d xns))
+      (if inj (if (q4-or-x (get (. d m) (+ 65 (* 4 sd)))) (matmul4 (. d f) (. d w) (. d wp) (. d m) sd (. d xnq) (. d xns) (. d lo)) (matmul (. d w) (. d wi) (. d m) sd (. d xn) (. d xnq) (. d xns) (. d lo))) (if (q4-or-x (get (. d m) (+ 65 (* 4 sd)))) (matmul4 (. d f) (. d w) (. d wp) (. d m) sd (. d xnq) (. d xns) (. d lh)) (matmul (. d w) (. d wi) (. d m) sd (. d xn) (. d xnq) (. d xns) (. d lh))))
+      (loop ((i (the u64 0)))
+        (if (>= i lr) ()
+          (let ((x (/ (if inj (get (. d lo) i) (get (. d lh) i)) (cast f32 hc))))
+            (do (set-at (. d lh) i (* x (sigm x))) (recur (+ i 1))))))
+      (quant (. d lh) (. d loq) (. d los))
+      (if (q4-or-x (get (. d m) (+ 65 (* 4 su)))) (matmul4 (. d f) (. d w) (. d wp) (. d m) su (. d loq) (. d los) (. d gt)) (matmul (. d w) (. d wi) (. d m) su (. d lh) (. d loq) (. d los) (. d gt)))
+      (loop ((i (the u64 0)))
+        (if (>= i dim) ()
+          (do (set-at (. d xb) i
+                (/ (loop ((s (the u64 0)) (a (the f32 0.0)))
+                     (if (>= s hc) a (recur (+ s 1) (+ a (* (get (. d xn) (+ (* s dim) i)) (sigm (get (. d gt) (+ (* s dim) i))))))))
+                   (cast f32 hc)))
+              (recur (+ i 1)))))
+      (if inj
+        (loop ((s (the u64 0))) (if (>= s hc) () (do (set-at (. d hw) s (* (the f32 2.0) (sigm (/ (get (. d lo) (+ lr s)) (cast f32 hc))))) (recur (+ s 1)))))
+        ())))))
+
+(publish (defn gdn-head :doc "Value head h of Gated DeltaNet: its state at ss from so (row v of sk numbers: what the state gives
+for number v of the value), times the decay gb[h], takes in the key (k head h mod nk of co, normed) with beta gb[nv + h]
+times the error of what it gave for the value; then the query reads it into ao. co: q (nk heads), k (nk heads), v."
+  :rgn (a b c e) :in ((ss (&! a (arr f32))) (so u64) (co (& b (arr f32))) (gb (& c (arr f32))) (ao (&! e (arr f32))) (h u64) (nk u64) (sk u64))
+  :out (u unit) :eff (div)
+  :body (let ((nv (/ (len gb) 2)) (kh (mod h nk)))
+    (let ((qo (* kh sk)) (ko (* (+ nk kh) sk)) (vo (* (+ (* 2 nk) h) sk)) (sb (+ so (* (* h sk) sk)))
+          (dc (get gb h)) (bt (get gb (+ (/ (len gb) 2) h))))
+      (loop ((v (the u64 0)))
+        (if (>= v sk) ()
+          (let ((rb (+ sb (* v sk))))
+            (do (loop ((i (the u64 0))) (if (>= i sk) () (do (set-at ss (+ rb i) (* (get ss (+ rb i)) dc)) (recur (+ i 1)))))
+                (let ((dl (* (- (get co (+ vo v)) (dot ss rb co ko sk)) bt)))
+                  (loop ((i (the u64 0))) (if (>= i sk) () (do (set-at ss (+ rb i) (+ (get ss (+ rb i)) (* (get co (+ ko i)) dl))) (recur (+ i 1))))))
+                (set-at ao (+ (* h sk) v) (dot ss rb co qo sk))
+                (recur (+ v 1))))))))))
+
+(publish (defn gdn :doc "Gated DeltaNet (the linear attention of Qwen3.5 and Qwen4) of layer l, the li-th of its kind, at
+position pos, from xb (quantized as xq1, xs1) into xb: slot 27 gives q k v (conv'd) and z; slot 29 beta and alpha. q k v
+go through a causal conv of m[45] (the last inputs kept in cv), silu; q and k are normed by head (L2), q also / sqrt(head
+dim); each value head (gdn-head) decays by exp(ssm_a softplus(alpha + dt)) and learns with beta = sigmoid; the heads are
+RMS-normed (slot 32) times sigmoid(z), and slot 33 gives the output. The value heads are tiled over the key heads (head h
+reads key head h mod m[47]): so the converter of llama.cpp lays them out."
+  :rgn (r) :in ((d (&! r md)) (l u64) (li u64) (pos u64)) :out (u unit) :eff (div)
+  :body
+  (let ((ck (get (. d m) 45)) (sk (get (. d m) 46)) (nk (get (. d m) 47)) (nv (get (. d m) 48)) (eps (bits-f32 (cast u32 (get (. d m) 6)))))
+    (let ((ch (* (+ (* 2 nk) nv) sk)))
+      (do
+        (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 27))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 27) (. d xq1) (. d xs1) (. d qz)) (matmul (. d w) (. d wi) (. d m) (sl l 27) (. d xb) (. d xq1) (. d xs1) (. d qz)))
+        (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 29))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 29) (. d xq1) (. d xs1) (. d ba)) (matmul (. d w) (. d wi) (. d m) (sl l 29) (. d xb) (. d xq1) (. d xs1) (. d ba)))
+        (let ((cb (* (* li ck) ch)) (row (mod pos ck)) (wc (wo (. d m) l 30)))
+          (do (copy-f (. d cv) (+ cb (* row ch)) (. d qz) 0 ch)
+              (loop ((c (the u64 0)))
+                (if (>= c ch) ()
+                  (let ((x (loop ((k (the u64 0)) (a (the f32 0.0)))
+                             (if (>= k ck) a
+                               (recur (+ k 1) (+ a (* (get (. d w) (+ wc (+ (* c ck) k))) (get (. d cv) (+ cb (+ (* (mod (+ (+ pos 1) k) ck) ch) c))))))))))
+                    (do (set-at (. d co) c (* x (sigm x))) (recur (+ c 1))))))))
+        (loop ((h (the u64 0)))
+          (if (>= h (* 2 nk)) ()
+            (let ((b (* h sk)))
+              (let ((rr (/ (if (< h nk) (/ (the f32 1.0) (f32-sqrt (cast f32 sk))) (the f32 1.0))
+                           (f32-sqrt (+ (dot (. d co) b (. d co) b sk) (the f32 0.000001))))))
+                (do (loop ((i (the u64 0))) (if (>= i sk) () (do (set-at (. d co) (+ b i) (* (get (. d co) (+ b i)) rr)) (recur (+ i 1)))))
+                    (recur (+ h 1)))))))
+        (let ((wa (wo (. d m) l 28)) (wd (wo (. d m) l 31)))
+          (loop ((h (the u64 0)))
+            (if (>= h nv) ()
+              (let ((x (cast f64 (+ (get (. d ba) (+ nv h)) (get (. d w) (+ wd h))))))
+                (let ((sp (if (> x 20.0) x (float-log (+ 1.0 (float-exp x))))))
+                  (do (set-at (. d gb) h (cast f32 (float-exp (* (cast f64 (get (. d w) (+ wa h))) sp))))
+                      (set-at (. d gb) (+ nv h) (sigm (get (. d ba) h)))
+                      (recur (+ h 1))))))))
+        (let ((so (* (* li nv) (* sk sk))))
+          (loop ((h (the u64 0))) (if (>= h nv) () (do (gdn-head (. d ss) so (. d co) (. d gb) (. d ao) h nk sk) (recur (+ h 1))))))
+        (let ((wn (wo (. d m) l 32)))
+          (loop ((h (the u64 0)))
+            (if (>= h nv) ()
+              (let ((b (* h sk)))
+                (let ((rr (f32-sqrt (+ (/ (dot (. d ao) b (. d ao) b sk) (cast f32 sk)) eps))))
+                  (do (loop ((i (the u64 0)))
+                        (if (>= i sk) ()
+                          (do (set-at (. d ao) (+ b i) (* (* (/ (get (. d ao) (+ b i)) rr) (get (. d w) (+ wn i))) (sigm (get (. d qz) (+ ch (+ b i))))))
+                              (recur (+ i 1)))))
+                      (recur (+ h 1))))))))
+        (quant (. d ao) (. d xq3) (. d xs3))
+        (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 33))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 33) (. d xq3) (. d xs3) (. d xb)) (matmul (. d w) (. d wi) (. d m) (sl l 33) (. d ao) (. d xq3) (. d xs3) (. d xb))))))))
+
+(publish (defn rope-part :doc "Turn the first rd dims of each head (hd long) of v by the angles in rp (rope-tab of rd dims): pairs
+(i, rd/2 + i), as NEOX (Qwen4 turns 64 of 256)."
+  :rgn (a b) :in ((v (&! a (arr f32))) (rp (& b (arr f32))) (hd u64) (rd u64)) :out (u unit) :eff (div)
+  :body (let ((h2 (/ rd 2)))
+    (loop ((h (the u64 0)))
+      (if (>= (* h hd) (len v)) ()
+        (do (loop ((i (the u64 0)))
+              (if (>= i h2) ()
+                (let ((p0 (+ (* h hd) i)))
+                  (let ((x0 (get v p0)) (x1 (get v (+ p0 h2))) (c (get rp i)) (s (get rp (+ h2 i))))
+                    (do (set-at v p0 (- (* x0 c) (* x1 s))) (set-at v (+ p0 h2) (+ (* x0 s) (* x1 c))) (recur (+ i 1)))))))
+            (recur (+ h 1))))))))
+
+(publish (defn qsa-top :doc "The score the n-th greatest of sc[0..g) has, as bits (all are at least 0): the greatest t with at
+least n scores of bits >= t."
+  :rgn (a) :in ((sc (& a (arr f32))) (g u64) (n u64)) :out (t u32) :eff (div)
+  :body (loop ((lo (the u64 0)) (hi (the u64 2139095041)))
+    (if (>= (+ lo 1) hi) (cast u32 lo)
+      (let ((mid (/ (+ lo hi) 2)))
+        (let ((c (loop ((i (the u64 0)) (c (the u64 0))) (if (>= i g) c (recur (+ i 1) (if (>= (cast u64 (f32-bits (get sc i))) mid) (+ c 1) c))))))
+          (if (>= c n) (recur mid hi) (recur lo mid))))))))
+
+(publish (defn qsa :doc "The indexer of Qwen4 (QSA) for attention layer l (the kl-th), position pos, from xb: it keeps the key of
+slot 47 (ik); a group of m[64-ish] 4 positions, once whole, gets one key: their mean, normed (slot 49) and turned by RoPE to
+its first position (ip). Past m[63] positions in whole groups the attention sees only the m[63]/4 groups whose key scores
+best (the sum over the heads of slot 46's query, normed by slot 48 and turned, of max(0, q . key), / sqrt(head)) and the
+positions after the last whole group: the mask at the end of kv (attn-part)."
+  :rgn (r) :in ((d (&! r md)) (l u64) (kl u64) (pos u64)) :out (u unit) :eff (div)
+  :body
+  (let ((ih (len (. d ikt))) (seq (get (. d m) 19)) (rd (get (. d m) 30)) (eps (bits-f32 (cast u32 (get (. d m) 6)))) (gs (the u64 4)))
+    (let ((mb (- (len (. d kv)) seq)) (ng (/ seq gs)) (nb (/ (get (. d m) 63) gs)) (g (/ (+ pos 1) gs)))
+      (do
+        (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 47))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 47) (. d xq1) (. d xs1) (. d ikt)) (matmul (. d w) (. d wi) (. d m) (sl l 47) (. d xb) (. d xq1) (. d xs1) (. d ikt)))
+        (let ((kb (* (+ (* kl seq) pos) ih)))
+          (copy-f (. d ik) kb (. d ikt) 0 ih))
+        (if (= (mod (+ pos 1) gs) 0)
+          (let ((k0 (* (+ (* kl seq) (- (+ pos 1) gs)) ih)))
+            (do (loop ((i (the u64 0)))
+                  (if (>= i ih) ()
+                    (do (set-at (. d ikt) i (/ (loop ((j (the u64 0)) (a (the f32 0.0))) (if (>= j gs) a (recur (+ j 1) (+ a (get (. d ik) (+ k0 (+ (* j ih) i)))))))
+                                               (cast f32 gs)))
+                        (recur (+ i 1)))))
+                (head-rms (. d ikt) (. d w) (wo (. d m) l 49) ih eps)
+                (rope-tab (. d irp) (- (+ pos 1) gs) (. d m))
+                (rope-part (. d ikt) (. d irp) ih rd)
+                (let ((pb (* (+ (* kl ng) (- g 1)) ih)))
+                  (copy-f (. d ip) pb (. d ikt) 0 ih))))
+          ())
+        (if (<= g nb)
+          (fill-f (. d kv) mb (+ pos 1) (the f32 0.0))
+          (do
+            (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 46))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 46) (. d xq1) (. d xs1) (. d iq)) (matmul (. d w) (. d wi) (. d m) (sl l 46) (. d xb) (. d xq1) (. d xs1) (. d iq)))
+            (head-rms (. d iq) (. d w) (wo (. d m) l 48) ih eps)
+            (rope-part (. d iq) (. d rp) ih rd)
+            (let ((nih (/ (len (. d iq)) ih)) (sc (/ (the f32 1.0) (f32-sqrt (cast f32 ih)))))
+              (loop ((j (the u64 0)))
+                (if (>= j g) ()
+                  (let ((pb (* (+ (* kl ng) j) ih)))
+                    (do (set-at (. d isc) j
+                          (* (loop ((h (the u64 0)) (a (the f32 0.0)))
+                               (if (>= h nih) a
+                                 (let ((x (dot (. d iq) (* h ih) (. d ip) pb ih))) (recur (+ h 1) (if (> x (the f32 0.0)) (+ a x) a)))))
+                             sc))
+                        (recur (+ j 1)))))))
+            (let ((tb (cast u64 (qsa-top (. d isc) g nb))))
+              (let ((above (loop ((j (the u64 0)) (c (the u64 0))) (if (>= j g) c (recur (+ j 1) (if (> (cast u64 (f32-bits (get (. d isc) j))) tb) (+ c 1) c))))))
+                (do
+                  (fill-f (. d kv) mb (* g gs) (the f32 -1000000000000000000000000000000.0))
+                  (fill-f (. d kv) (+ mb (* g gs)) (- (+ pos 1) (* g gs)) (the f32 0.0))
+                  (loop ((j (the u64 0)) (eq (the u64 0)))
+                    (if (>= j g) ()
+                      (let ((b (cast u64 (f32-bits (get (. d isc) j)))))
+                        (let ((keep (or (> b tb) (and (= b tb) (< (+ above eq) nb)))))
+                          (do (if keep (fill-f (. d kv) (+ mb (* j gs)) gs (the f32 0.0)) ())
+                              (recur (+ j 1) (if (= b tb) (+ eq 1) eq)))))))))))))))))
+
+(publish (defn qattn :doc "The attention of Qwen4 (layer l, the kl-th with a cache, position pos), from xb (as xq1, xs1) into xb:
+slot 1 gives each head's q and then its gate; QSA chooses what it sees (qsa); q and k normed by head, RoPE on the first m[30] dims, the cache, attn; the
+output times sigmoid(gate), then slot 4."
+  :rgn (r) :in ((d (&! r md)) (l u64) (kl u64) (pos u64)) :out (u unit) :eff (div)
+  :body
+  (let ((nh (get (. d m) 3)) (hd (get (. d m) 18)) (rd (get (. d m) 30)) (eps (bits-f32 (cast u32 (get (. d m) 6)))))
+    (do
+      (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 1))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 1) (. d xq1) (. d xs1) (. d qg)) (matmul (. d w) (. d wi) (. d m) (sl l 1) (. d xb) (. d xq1) (. d xs1) (. d qg)))
+      (loop ((h (the u64 0)))
+        (if (>= h nh) ()
+          (do (copy-f (. d q) (* h hd) (. d qg) (* (* 2 h) hd) hd)
+              (copy-f (. d gq) (* h hd) (. d qg) (+ (* (* 2 h) hd) hd) hd)
+              (recur (+ h 1)))))
+      (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 2))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 2) (. d xq1) (. d xs1) (. d k)) (matmul (. d w) (. d wi) (. d m) (sl l 2) (. d xb) (. d xq1) (. d xs1) (. d k)))
+      (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 3))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 3) (. d xq1) (. d xs1) (. d v)) (matmul (. d w) (. d wi) (. d m) (sl l 3) (. d xb) (. d xq1) (. d xs1) (. d v)))
+      (qsa d l kl pos)
+      (head-rms (. d q) (. d w) (wo (. d m) l 9) hd eps)
+      (head-rms (. d k) (. d w) (wo (. d m) l 10) hd eps)
+      (rope-part (. d q) (. d rp) hd rd) (rope-part (. d k) (. d rp) hd rd)
+      (put-kv (. d kv) (. d k) (. d v) (. d m) kl pos)
+      (attn (. d q) (. d kv) (. d att) (. d ao) (. d m) kl pos)
+      (loop ((i (the u64 0))) (if (>= i (len (. d ao))) () (do (set-at (. d ao) i (* (get (. d ao) i) (sigm (get (. d gq) i)))) (recur (+ i 1)))))
+      (quant (. d ao) (. d xq3) (. d xs3))
+      (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 4))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 4) (. d xq3) (. d xs3) (. d xb)) (matmul (. d w) (. d wi) (. d m) (sl l 4) (. d ao) (. d xq3) (. d xs3) (. d xb)))))))
+
+(publish (defn ple-row :doc "The row of n-gram head h of PLE for this token t0 and the two before, t1 t2: (t0 m0 xor t1 m1, and
+xor t2 m2 for the heads of 3-grams, from m[53] on) mod the head's size, plus its offset (m[57-62] say where they are in f)."
+  :rgn (s a) :in ((f (& s (arr u8))) (m (& a (arr u64))) (h u64) (t0 u64) (t1 u64) (t2 u64)) :out (r u64) :eff ()
+  :body (let ((b (get m 57)) (n (get m 60)))
+    (let ((x (bit-xor (*% t0 (float-le f b n)) (*% t1 (float-le f (+ b n) n)))))
+      (let ((x (if (>= h (get m 53)) (bit-xor x (*% t2 (float-le f (+ b (* 2 n)) n))) x)))
+        (+ (mod x (float-le f (+ (get m 59) (* h (get m 62))) (get m 62))) (float-le f (+ (get m 58) (* h (get m 61))) (get m 61))))))))
+
+(publish (defn ple :doc "PLE of Qwen4 at layer l, position pos, token tok: the rows of the n-gram heads (ple-row; an end token
+m[55] before cuts the context, and so does the start) from per_layer_token_embd, as pe; key (slot 41) and value (slot
+45) of it; each stream's gate = sigmoid of the signed square root of (its key normed, slot 43) . (rh's stream normed,
+slot 44) / sqrt(dim); the gated value (in pk), normed (slot 42) into the ring pc of the last inputs, and a causal conv
+(slot 40) of m[54] taps m[52] apart over them, silu; rh += the gated value + that."
+  :rgn (r) :in ((d (&! r md)) (l u64) (pos u64) (tok u64)) :out (u unit) :eff (div)
+  :body
+  (let ((hc (get (. d m) 49)) (dim (get (. d m) 1)) (eos (get (. d m) 55)) (np (* (- (get (. d m) 52) 1) (get (. d m) 53)))
+        (ng (get (. d m) 52)) (kk (get (. d m) 54)) (eps (bits-f32 (cast u32 (get (. d m) 6)))))
+    (let ((t1 (if (>= pos 1) (get (. d ct) (- pos 1)) eos)))
+      (let ((t2 (if (or (= t1 eos) (< pos 2)) eos (get (. d ct) (- pos 2)))) (pd (/ (len (. d pe)) np)) (sg (gslot 3)))
+        (let ((t (- (get (. d m) (+ 65 (* 4 sg))) 100)))
+          (let ((rb (* (/ pd 32) (if (= t 2) (the u64 18) (if (= t 3) (the u64 20) (the u64 34))))) (ob (+ (get (. d m) 15) (get (. d m) (+ 67 (* 4 sg))))))
+            (do
+              (loop ((h (the u64 0)))
+                (if (>= h np) ()
+                  (do (row-xn (. d pe) (* h pd) pd (. d f) (+ ob (* (ple-row (. d f) (. d m) h tok t1 t2) rb)) t)
+                      (recur (+ h 1)))))
+              (quant (. d pe) (. d peq) (. d pes))
+              (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 41))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 41) (. d peq) (. d pes) (. d pk)) (matmul (. d w) (. d wi) (. d m) (sl l 41) (. d pe) (. d peq) (. d pes) (. d pk)))
+              (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 45))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 45) (. d peq) (. d pes) (. d pv)) (matmul (. d w) (. d wi) (. d m) (sl l 45) (. d pe) (. d peq) (. d pes) (. d pv)))
+              (grp-rms (. d xn) (. d pk) (. d w) (wo (. d m) l 43) dim eps)
+              (grp-rms (. d gt) (. d rh) (. d w) (wo (. d m) l 44) dim eps)
+              (loop ((s (the u64 0)))
+                (if (>= s hc) ()
+                  (let ((g (/ (dot (. d xn) (* s dim) (. d gt) (* s dim) dim) (f32-sqrt (cast f32 dim)))))
+                    (let ((a (if (< g (the f32 0.0)) (- (the f32 0.0) g) g)))
+                      (let ((sq (f32-sqrt (if (< a (the f32 0.000001)) (the f32 0.000001) a))))
+                        (let ((gg (sigm (if (< g (the f32 0.0)) (- (the f32 0.0) sq) (if (> g (the f32 0.0)) sq (the f32 0.0))))))
+                          (do (loop ((i (the u64 0))) (if (>= i dim) () (do (set-at (. d pk) (+ (* s dim) i) (* gg (get (. d pv) i))) (recur (+ i 1)))))
+                              (recur (+ s 1)))))))))
+              (grp-rms (. d xn) (. d pk) (. d w) (wo (. d m) l 42) dim eps)
+              (let ((hd4 (len (. d rh))) (nr (+ (* (- kk 1) ng) 1)) (wc (wo (. d m) l 40)))
+                (do (copy-f (. d pc) (* (mod pos nr) hd4) (. d xn) 0 hd4)
+                    (loop ((c (the u64 0)))
+                      (if (>= c hd4) ()
+                        (let ((x (loop ((k (the u64 0)) (a (the f32 0.0)))
+                                   (if (>= k kk) a
+                                     (recur (+ k 1) (+ a (* (get (. d w) (+ wc (+ (* c kk) k))) (get (. d pc) (+ (* (mod (+ (+ pos 1) (* k ng)) nr) hd4) c)))))))))
+                          (do (set-at (. d rh) c (+ (get (. d rh) c) (+ (get (. d pk) c) (* x (sigm x))))) (recur (+ c 1))))))))))))))))
+
+(publish (defn fwd4 :doc "fwd for Qwen4: the token's embedding into each stream of rh; each layer: PLE (its layer), hc-mix, Gated
+DeltaNet or attention, hc-add, hc-mix, moe, hc-add; at the end the last hc-mix (no injection) and the output. At position
+0 the states of the linear layers and of PLE begin again (from zero)."
+  :rgn (r) :in ((d (&! r md)) (tok u64) (pos u64) (out bool)) :out (u unit) :eff (div)
+  :body
+  (let ((nl (get (. d m) 0)) (fi (get (. d m) 44)) (dim (get (. d m) 1)) (pl (get (. d m) 51)))
+    (do
+      (if (= pos 0) (do (fill-f (. d cv) 0 (len (. d cv)) (the f32 0.0)) (fill-f (. d ss) 0 (len (. d ss)) (the f32 0.0)) (fill-f (. d pc) 0 (len (. d pc)) (the f32 0.0))) ())
+      (embed2 (. d f) (. d x) (. d w) (. d wi) (. d wp) (. d m) tok)
+      (loop ((j (the u64 0))) (if (>= j (len (. d rh))) () (do (set-at (. d rh) j (get (. d x) (mod j dim))) (recur (+ j 1)))))
+      (rope-tab (. d rp) pos (. d m))
+      (loop ((l (the u64 0)))
+        (if (>= l nl) ()
+          (do
+            (if (= (+ l 1) pl) (ple d l pos tok) ())
+            (hc-mix d (sl l 35) (sl l 34) (sl l 36) true)
+            (quant (. d xb) (. d xq1) (. d xs1))
+            (if (= (mod (+ l 1) fi) 0) (qattn d l (- (/ (+ l 1) fi) 1) pos) (gdn d l (- l (/ (+ l 1) fi)) pos))
+            (hc-add (. d rh) (. d hw) (. d xb))
+            (hc-mix d (sl l 38) (sl l 37) (sl l 39) true)
+            (quant (. d xb) (. d xq1) (. d xs1))
+            (moe d l)
+            (hc-add (. d rh) (. d hw) (. d mo))
+            (recur (+ l 1)))))
+      (if out
+        (do (hc-mix d (gslot 1) (gslot 0) (gslot 2) false)
+            (quant (. d xb) (. d xq1) (. d xs1))
+            (if (q4-or-x (get (. d m) (+ 65 (* 4 2)))) (matmul4 (. d f) (. d w) (. d wp) (. d m) 2 (. d xq1) (. d xs1) (. d lg)) (matmul (. d w) (. d wi) (. d m) 2 (. d xb) (. d xq1) (. d xs1) (. d lg))))
+        ())))))
+
+; ---------------------------------------------------------------- one step
+(publish (defn mvb-rows :doc "The rows of a matrix of GGUF type t (row i at byte o + i (bytes of a row) of f) times several vectors:
+y[i nb + b] = row i . x_b, nb = tl[0]; x_b is row tl[3 + b] / tl[2] of xq, xs (row b if tl[2] = 0), rows of tl[1]."
+  :rgn (s q q2 z v) :in ((f (& s (arr u8))) (o u64) (t u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32))) (tl (& v (arr u64))))
+  :out (u unit) :eff (div)
+  :body (let ((nb (get tl 0)) (n (get tl 1)) (dv (get tl 2)))
+    (let ((rb (* (/ n 32) (if (= t 2) (the u64 18) (if (= t 3) (the u64 20) (the u64 34))))))
+      (loop ((i (the u64 0)))
+        (if (>= (* i nb) (len y)) ()
+          (do (loop ((b (the u64 0)))
+                (if (>= b nb) ()
+                  (let ((x (if (> dv 0) (/ (get tl (+ 3 b)) dv) b)))
+                    (do (set-at y (+ (* i nb) b) (dot f (+ o (* i rb)) t xq (* x n) xs (* x (/ n 32)) n)) (recur (+ b 1))))))
+              (recur (+ i 1)))))))))
+(publish (defn mvb2 :rgn (s q q2 z v) :in ((f (& s (arr u8))) (o u64) (t u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32))) (tl (& v (arr u64)))) :out (u unit) :eff (div)
+  :body (let ((nb (get tl 0)) (rb (* (/ (get tl 1) 32) (if (= t 2) (the u64 18) (if (= t 3) (the u64 20) (the u64 34))))))
+    (let ((h (/ (/ (len y) nb) 2)))
+      (split y (* h nb) y1 y2 (par (mvb-rows f o t xq xs y1 tl) (mvb-rows f (+ o (* h rb)) t xq xs y2 tl)))))))
+(publish (defn mvb4 :rgn (s q q2 z v) :in ((f (& s (arr u8))) (o u64) (t u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32))) (tl (& v (arr u64)))) :out (u unit) :eff (div)
+  :body (let ((nb (get tl 0)) (rb (* (/ (get tl 1) 32) (if (= t 2) (the u64 18) (if (= t 3) (the u64 20) (the u64 34))))))
+    (let ((h (/ (/ (len y) nb) 2)))
+      (split y (* h nb) y1 y2 (par (mvb2 f o t xq xs y1 tl) (mvb2 f (+ o (* h rb)) t xq xs y2 tl)))))))
+(publish (defn mvb8 :rgn (s q q2 z v) :in ((f (& s (arr u8))) (o u64) (t u64) (xq (& q (arr i8))) (xs (& q2 (arr f32))) (y (&! z (arr f32))) (tl (& v (arr u64)))) :out (u unit) :eff (div)
+  :body (let ((nb (get tl 0)) (rb (* (/ (get tl 1) 32) (if (= t 2) (the u64 18) (if (= t 3) (the u64 20) (the u64 34))))))
+    (let ((h (/ (/ (len y) nb) 2)))
+      (split y (* h nb) y1 y2 (par (mvb4 f o t xq xs y1 tl) (mvb4 f (+ o (* h rb)) t xq xs y2 tl)))))))
+
+(publish (defn exp-mm :doc "y[i nb + b] = row i of expert e of the tensor of slot s (left in the file) times x_b (mvb-rows; tl says
+which x and how many, nb): the first rows nb numbers of y, in 8 threads."
+  :rgn (a c e e2 z v) :in ((f (& a (arr u8))) (m (& c (arr u64))) (s u64) (e u64) (xq (& e (arr i8))) (xs (& e2 (arr f32))) (y (&! z (arr f32))) (tl (& v (arr u64))))
+  :out (u unit) :eff (div)
+  :body (let ((t (- (get m (+ 65 (* 4 s))) 100)) (n (get tl 1)) (nb (get tl 0)))
+    (let ((rows (/ (get m (+ 66 (* 4 s))) (* n (get m 27)))) (rb (* (/ n 32) (if (= t 2) (the u64 18) (if (= t 3) (the u64 20) (the u64 34))))))
+      (slice y 0 (* rows nb) ys
+        (mvb8 f (+ (+ (get m 15) (get m (+ 67 (* 4 s)))) (* (* e rows) rb)) t xq xs ys tl))))))
+
+(publish (defn qrow :doc "x[o..o+n) as quant does it, into xq[o..o+n) and xs[o/32..]."
+  :rgn (a b c) :in ((x (& a (arr f32))) (xq (&! b (arr i8))) (xs (&! c (arr f32))) (o u64) (n u64)) :out (u unit) :eff (div)
+  :body (loop ((b (the u64 0)))
+    (if (>= (* b 32) n) ()
+      (let ((amax (loop ((j (the u64 0)) (a (the f32 0.0)))
+                    (if (>= j 32) a
+                      (let ((v (get x (+ o (+ (* b 32) j)))))
+                        (let ((av (if (< v (the f32 0.0)) (- (the f32 0.0) v) v))) (recur (+ j 1) (if (> av a) av a))))))))
+        (let ((d (/ amax (the f32 127.0))))
+          (let ((id (if (= d (the f32 0.0)) (the f32 0.0) (/ (the f32 1.0) d))))
+            (do (set-at xs (+ (/ o 32) b) d)
+                (loop ((j (the u64 0)))
+                  (if (>= j 32) ()
+                    (let ((v (* (get x (+ o (+ (* b 32) j))) id)))
+                      (do (set-at xq (+ o (+ (* b 32) j)) (cast i8 (if (< v (the f32 0.0)) (- v (the f32 0.5)) (+ v (the f32 0.5))))) (recur (+ j 1))))))
+                (recur (+ b 1))))))))))
+
+(publish (defn moe-batch :doc "The routed experts of layer l for the nt tokens of a chunk (fwd4c): token t chose bsel[t nu + j] with
+weight bsw[..], its input quantized in bxq, bxs. Each expert is read once for all the tokens that chose it (gate and up
+of them all, SwiGLU, quant, down): its output for choice c = t nu + j goes to beo[c dim ..]. The same numbers as moe."
+  :rgn (r) :in ((d (&! r md)) (l u64) (nt u64)) :out (u unit) :eff (div)
+  :body
+  (let ((ne (get (. d m) 27)) (nu (get (. d m) 28)) (dim (get (. d m) 1)) (s6 (sl l 6)) (s7 (sl l 7)) (s8 (sl l 8)))
+    (let ((ffe (/ (get (. d m) (+ 66 (* 4 s6))) (* dim ne))))
+      (loop ((e (the u64 0)))
+        (if (>= e ne) ()
+          (let ((nb (loop ((c (the u64 0)) (k (the u64 0)))
+                      (if (>= c (* nt nu)) k
+                        (if (= (get (. d bsel) c) e) (do (set-at (. d tl) (+ 3 k) c) (recur (+ c 1) (+ k 1))) (recur (+ c 1) k))))))
+            (if (= nb 0) (recur (+ e 1))
+              (do
+                (set-at (. d tl) 0 nb) (set-at (. d tl) 1 dim) (set-at (. d tl) 2 nu)
+                (exp-mm (. d f) (. d m) s6 e (. d qnq) (. d qa) (. d vh) (. d tl))
+                (exp-mm (. d f) (. d m) s7 e (. d qnq) (. d qa) (. d qp) (. d tl))
+                (loop ((i (the u64 0)))
+                  (if (>= i ffe) ()
+                    (do (loop ((b (the u64 0)))
+                          (if (>= b nb) ()
+                            (let ((x (get (. d vh) (+ (* i nb) b))))
+                              (do (set-at (. d qls) (+ (* b ffe) i)
+                                    (* (/ x (+ (the f32 1.0) (cast f32 (float-exp (cast f64 (- (the f32 0.0) x)))))) (get (. d qp) (+ (* i nb) b))))
+                                  (recur (+ b 1))))))
+                        (recur (+ i 1)))))
+                (loop ((b (the u64 0))) (if (>= b nb) () (do (qrow (. d qls) (. d ocq) (. d hb) (* b ffe) ffe) (recur (+ b 1)))))
+                (set-at (. d tl) 1 ffe) (set-at (. d tl) 2 0)
+                (exp-mm (. d f) (. d m) s8 e (. d ocq) (. d hb) (. d ql) (. d tl))
+                (loop ((b (the u64 0)))
+                  (if (>= b nb) ()
+                    (let ((c (get (. d tl) (+ 3 b))))
+                      (do (loop ((i (the u64 0))) (if (>= i dim) () (do (set-at (. d ocs) (+ (* c dim) i) (get (. d ql) (+ (* i nb) b))) (recur (+ i 1)))))
+                          (recur (+ b 1))))))
+                (recur (+ e 1)))))))))))
+
+(publish (defn fwd4c :doc "fwd4 for the nt tokens of ct from position p0 on, a layer at a time for them all (a chunk, at most
+m[64-ish] cb tokens: the length of bsel / m[28]): the streams of each token are kept in brh; the attention and Gated
+DeltaNet go token by token, as fwd4; the routed experts of the layer go for the chunk at once (moe-batch), each read
+once. With out, the logits of the last token into lg. The same numbers as fwd4 token by token."
+  :rgn (r) :in ((d (&! r md)) (p0 u64) (nt u64) (out bool)) :out (u unit) :eff (div)
+  :body
+  (let ((nl (get (. d m) 0)) (fi (get (. d m) 44)) (dim (get (. d m) 1)) (pl (get (. d m) 51)) (nu (get (. d m) 28)) (ne (get (. d m) 27)))
+    (let ((h4 (len (. d rh))) (hc (get (. d m) 49)) (hs (> (get (. d m) (+ 66 (* 4 (sl 0 12)))) 0)))
+      (do
+        (if (= p0 0) (do (fill-f (. d cv) 0 (len (. d cv)) (the f32 0.0)) (fill-f (. d ss) 0 (len (. d ss)) (the f32 0.0)) (fill-f (. d pc) 0 (len (. d pc)) (the f32 0.0))) ())
+        (loop ((t (the u64 0)))
+          (if (>= t nt) ()
+            (do (embed2 (. d f) (. d x) (. d w) (. d wi) (. d wp) (. d m) (get (. d ct) (+ p0 t)))
+                (loop ((j (the u64 0))) (if (>= j h4) () (do (set-at (. d ckv) (+ (* t h4) j) (get (. d x) (mod j dim))) (recur (+ j 1)))))
+                (recur (+ t 1)))))
+        (loop ((l (the u64 0)))
+          (if (>= l nl) ()
+            (do
+              (loop ((t (the u64 0)))
+                (if (>= t nt) ()
+                  (let ((pos (+ p0 t)))
+                    (do
+                      (copy-f (. d rh) 0 (. d ckv) (* t h4) h4)
+                      (if (= (+ l 1) pl) (ple d l pos (get (. d ct) pos)) ())
+                      (hc-mix d (sl l 35) (sl l 34) (sl l 36) true)
+                      (quant (. d xb) (. d xq1) (. d xs1))
+                      (if (= (mod (+ l 1) fi) 0)
+                        (do (rope-tab (. d rp) pos (. d m)) (qattn d l (- (/ (+ l 1) fi) 1) pos))
+                        (gdn d l (- l (/ (+ l 1) fi)) pos))
+                      (hc-add (. d rh) (. d hw) (. d xb))
+                      (hc-mix d (sl l 38) (sl l 37) (sl l 39) true)
+                      (quant (. d xb) (. d xq1) (. d xs1))
+                      (moe-route d l)
+                      (loop ((j (the u64 0))) (if (>= j nu) () (do (set-at (. d bsel) (+ (* t nu) j) (get (. d sel) j)) (set-at (. d qn) (+ (* t nu) j) (get (. d sw) j)) (recur (+ j 1)))))
+                      (loop ((i (the u64 0))) (if (>= i dim) () (do (set-at (. d qnq) (+ (* t dim) i) (get (. d xq1) i)) (recur (+ i 1)))))
+                      (copy-f (. d qa) (* t (/ dim 32)) (. d xs1) 0 (/ dim 32))
+                      (if hs (do (moe-shared d l) (copy-f (. d qns) (* t dim) (. d so) 0 dim)) ())
+                      (copy-f (. d oc) (* t hc) (. d hw) 0 hc)
+                      (copy-f (. d ckv) (* t h4) (. d rh) 0 h4)
+                      (recur (+ t 1))))))
+              (moe-batch d l nt)
+              (loop ((t (the u64 0)))
+                (if (>= t nt) ()
+                  (do
+                    (fill-f (. d mo) 0 dim (the f32 0.0))
+                    (loop ((j (the u64 0)))
+                      (if (>= j nu) ()
+                        (let ((c (+ (* t nu) j)))
+                          (do (if (>= (get (. d bsel) c) ne) ()
+                                (let ((wt (get (. d qn) c)))
+                                  (loop ((i (the u64 0))) (if (>= i dim) () (do (set-at (. d mo) i (+ (get (. d mo) i) (* wt (get (. d ocs) (+ (* c dim) i))))) (recur (+ i 1)))))))
+                              (recur (+ j 1))))))
+                    (if hs (loop ((i (the u64 0))) (if (>= i dim) () (do (set-at (. d mo) i (+ (get (. d mo) i) (get (. d qns) (+ (* t dim) i)))) (recur (+ i 1))))) ())
+                    (loop ((j (the u64 0)))
+                      (if (>= j h4) ()
+                        (do (set-at (. d ckv) (+ (* t h4) j) (+ (get (. d ckv) (+ (* t h4) j)) (* (get (. d oc) (+ (* t hc) (/ j dim))) (get (. d mo) (mod j dim)))))
+                            (recur (+ j 1)))))
+                    (recur (+ t 1)))))
+              (recur (+ l 1)))))
+        (if out
+          (do (copy-f (. d rh) 0 (. d ckv) (* (- nt 1) h4) h4)
+              (hc-mix d (gslot 1) (gslot 0) (gslot 2) false)
+              (quant (. d xb) (. d xq1) (. d xs1))
+              (if (q4-or-x (get (. d m) (+ 65 (* 4 2)))) (matmul4 (. d f) (. d w) (. d wp) (. d m) 2 (. d xq1) (. d xs1) (. d lg)) (matmul (. d w) (. d wi) (. d m) 2 (. d xb) (. d xq1) (. d xs1) (. d lg))))
+          ()))))))
+
+(publish (defn fwd :doc "Run token tok at position pos through the model: its K and V go into the cache; with out, the logits
+into lg. Llama, Qwen2 (biases of q k v), Qwen3 (q and k normed by head, RoPE of NEOX, YaRN), their MoE (moe), DeepSeek
+V2/V3 (mla, moe; dense layers first); Qwen4 (fwd4)."
+  :rgn (r) :in ((d (&! r md)) (tok u64) (pos u64) (out bool)) :out (u unit) :eff (div heap (err oom))
+  :body
+  (if (= (get (. d m) 42) 4) (fwd4 d tok pos out)
+  (let ((nl (get (. d m) 0)) (hd (get (. d m) 18)) (nx (= (get (. d m) 22) 1))
+        (eps (bits-f32 (cast u32 (get (. d m) 6)))))
+    (do
+      (embed2 (. d f) (. d x) (. d w) (. d wi) (. d wp) (. d m) tok)
+      (rope-tab (. d rp) pos (. d m))
+      (loop ((l (the u64 0)))
+        (if (>= l nl) ()
+          (do
+            (rms (. d xb) (. d x) (. d w) (wo (. d m) l 0) eps)
+            (quant (. d xb) (. d xq1) (. d xs1))
+            (if (> (get (. d m) 37) 0) (mla d l pos)
+              (do
+              (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 1))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 1) (. d xq1) (. d xs1) (. d q)) (matmul (. d w) (. d wi) (. d m) (sl l 1) (. d xb) (. d xq1) (. d xs1) (. d q)))
+              (if (> (get (. d m) (+ 66 (* 4 (sl l 17)))) 0) (add-w (. d q) (. d w) (wo (. d m) l 17)) ())
+              (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 2))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 2) (. d xq1) (. d xs1) (. d k)) (matmul (. d w) (. d wi) (. d m) (sl l 2) (. d xb) (. d xq1) (. d xs1) (. d k)))
+              (if (> (get (. d m) (+ 66 (* 4 (sl l 18)))) 0) (add-w (. d k) (. d w) (wo (. d m) l 18)) ())
+              (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 3))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 3) (. d xq1) (. d xs1) (. d v)) (matmul (. d w) (. d wi) (. d m) (sl l 3) (. d xb) (. d xq1) (. d xs1) (. d v)))
+              (if (> (get (. d m) (+ 66 (* 4 (sl l 19)))) 0) (add-w (. d v) (. d w) (wo (. d m) l 19)) ())
+              (if (> (get (. d m) (+ 66 (* 4 (sl l 9)))) 0) (head-rms (. d q) (. d w) (wo (. d m) l 9) hd eps) ())
+              (if (> (get (. d m) (+ 66 (* 4 (sl l 10)))) 0) (head-rms (. d k) (. d w) (wo (. d m) l 10) hd eps) ())
+              (rope (. d q) (. d rp) hd nx) (rope (. d k) (. d rp) hd nx)
+              (put-kv (. d kv) (. d k) (. d v) (. d m) l pos)
+              (attn (. d q) (. d kv) (. d att) (. d ao) (. d m) l pos)))
+            (quant (. d ao) (. d xq3) (. d xs3))
+            (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 4))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 4) (. d xq3) (. d xs3) (. d xb)) (matmul (. d w) (. d wi) (. d m) (sl l 4) (. d ao) (. d xq3) (. d xs3) (. d xb)))
+            (add-to (. d x) (. d xb))
+            (rms (. d xb) (. d x) (. d w) (wo (. d m) l 5) eps)
+            (quant (. d xb) (. d xq1) (. d xs1))
+            (if (> (get (. d m) (+ 66 (* 4 (sl l 11)))) 0) (do (moe d l) (add-to (. d x) (. d mo)))
+              (do
+            (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 6))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 6) (. d xq1) (. d xs1) (. d hb)) (matmul (. d w) (. d wi) (. d m) (sl l 6) (. d xb) (. d xq1) (. d xs1) (. d hb)))
+            (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 7))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 7) (. d xq1) (. d xs1) (. d hb2)) (matmul (. d w) (. d wi) (. d m) (sl l 7) (. d xb) (. d xq1) (. d xs1) (. d hb2)))
+            (swiglu (. d hb) (. d hb2))
+            (quant (. d hb) (. d xq2) (. d xs2))
+            (if (q4-or-x (get (. d m) (+ 65 (* 4 (sl l 8))))) (matmul4 (. d f) (. d w) (. d wp) (. d m) (sl l 8) (. d xq2) (. d xs2) (. d xb)) (matmul (. d w) (. d wi) (. d m) (sl l 8) (. d hb) (. d xq2) (. d xs2) (. d xb)))
+                (add-to (. d x) (. d xb))))
+            (recur (+ l 1)))))
+      (if out
+        (do (rms (. d xb) (. d x) (. d w) (get (. d m) (+ 64 4)) eps)
+            (quant (. d xb) (. d xq1) (. d xs1))
+            (if (q4-or-x (get (. d m) (+ 65 (* 4 2)))) (matmul4 (. d f) (. d w) (. d wp) (. d m) 2 (. d xq1) (. d xs1) (. d lg)) (matmul (. d w) (. d wi) (. d m) 2 (. d xb) (. d xq1) (. d xs1) (. d lg))))
+        ()))))))
+
+; ---------------------------------------------------------------- answers
+(publish (deftype gen :doc "The state of one answer: pos the position of the next token in the cache; ptok, ntok the tokens of
+the prompt and of the answer so far; temp, top-p how to choose; rs the state of the random numbers; done: no more tokens."
+  :body (struct (pos u64) (ptok u64) (ntok u64) (temp f64) (top-p f64) (rs u64) (done bool))))
+
+(publish (defn model-begin
+  :doc "Begin an answer to the text txt: its tokens are run through the model, after those of the cache that are the same
+(an answer that goes on from the last one runs only what is new). A prompt too long for the cache loses its beginning:
+an eighth of the cache is kept for the answer. Qwen4's linear layers keep a state that cannot go back: unless the text goes
+on from all the cache, it is run from the start."
+  :rgn (r a c) :in ((d (&! r md)) (tz (& a map)) (txt (& c (arr u8))) (temp f64) (top-p f64) (seed u64)) :out (g gen)
+  :eff (div heap (err oom))
+  :body
+  (region h
+    (let ((ids (new-arr h (+ (len txt) 2) (the u64 0))) (s8 (new-arr h (+ (* 8 (len txt)) 64) (the u8 0))) (s64 (new-arr h (+ (len txt) 2) (the u64 0))))
+      (do
+        (encode (. d f) (. d tk) tz txt ids s8 s64 (get (. d m) 23))
+        (let ((seq (get (. d m) 19)) (n0 (get ids 0)))
+          (let ((n (if (> n0 (- seq (/ seq 8))) (- seq (/ seq 8)) n0)))
+            (let ((p0 (+ 1 (- n0 n))))
+              ; the tokens of the cache that are the same; at least the last of the prompt is run again, for its logits
+              (let ((same (loop ((i (the u64 0))) (if (and (< i n) (< i (deref (. d nc))) (= (get (. d ct) i) (get ids (+ p0 i)))) (recur (+ i 1)) i))))
+                (let ((st (if (and (= (get (. d m) 42) 4) (or (< same (deref (. d nc))) (>= same n))) 0
+                            (if (and (> n 0) (>= same n)) (- n 1) same))))
+                  (do
+                    (set! (. d nc) st)
+                    (if (= (get (. d m) 42) 4)
+                      (do (loop ((i st)) (if (>= i n) () (do (set-at (. d ct) i (get ids (+ p0 i))) (recur (+ i 1)))))
+                          (loop ((i st))
+                            (if (>= i n) ()
+                              (let ((k (if (> (- n i) (chunk)) (chunk) (- n i))))
+                                (do (fwd4c d i k (= (+ i k) n)) (set! (. d nc) (+ i k)) (recur (+ i k)))))))
+                      (loop ((i st))
+                        (if (>= i n) ()
+                          (do (set-at (. d ct) i (get ids (+ p0 i)))
+                              (fwd d (get ids (+ p0 i)) i (= (+ i 1) n))
+                              (set! (. d nc) (+ i 1))
+                              (recur (+ i 1))))))
+                    (gen n n 0 temp top-p (rng (rng (bit-or (*% (+% seed 1) 11400714819323198485) 1))) (= n 0)))))))))))))
+
+(publish (defn emit-b :doc "Push onto o the bytes that token id stands for (nothing for a control token)."
+  :rgn (s r q) :in ((o (&! q bvec)) (f (& s (arr u8))) (tk (& r (arr u64))) (id u64)) :out (u unit) :eff (div (alloc q) (err oom))
+  :body (let ((v (/ (len tk) 3)))
+    (if (= (get tk (+ (* 2 v) id)) 3) ()
+      (let ((p (get tk id)) (e (+ (get tk id) (get tk (+ v id)))))
+        (loop ((i p))
+          (if (>= i e) ()
+            (let ((c0 (cast u64 (get f i))))
+              (if (< c0 128) (do (bvec-push o (u2b c0)) (recur (+ i 1)))
+                (if (and (= (bit-and c0 224) 192) (< (+ i 1) e))
+                  (do (bvec-push o (u2b (bit-or (shl (bit-and c0 31) 6) (bit-and (cast u64 (get f (+ i 1))) 63)))) (recur (+ i 2)))
+                  (do (bvec-push o c0) (recur (+ i 1)))))))))))))
+
+(publish (defn model-step
+  :doc "Choose the next token of the answer from lg and push its text onto out, then run it through the model for the
+next. False, and nothing pushed, if the answer is over: the end token, or a control token, came, or the cache is full."
+  :rgn (r a o) :in ((d (&! r md)) (g (&! a gen)) (out (&! o bvec))) :out (more bool) :eff (heap div (alloc o) (err oom))
+  :body
+  (if (deref (. g done)) false
+    (let ((nt (pick (. d lg) (. d ki) (. d kvv) (deref (. g temp)) (deref (. g top-p)) (rng-f64 (deref (. g rs)))))
+          (v (get (. d m) 7)))
+      (do
+        (set! (. g rs) (rng (deref (. g rs))))
+        (if (or (= nt (get (. d m) 12)) (= (get (. d tk) (+ (* 2 v) nt)) 3)) (do (set! (. g done) true) false)
+          (let ((pos (deref (. g pos))))
+            (do
+              (emit-b out (. d f) (. d tk) nt)
+              (set! (. g ntok) (+ (deref (. g ntok)) 1))
+              (if (>= pos (get (. d m) 19)) (set! (. g done) true)
+                (do (set-at (. d ct) pos nt) (fwd d nt pos true) (set! (. d nc) (+ pos 1)) (set! (. g pos) (+ pos 1))))
+              true))))))))
+
+(publish (defn utf8-whole :doc "Does b end with a whole UTF-8 character (or a byte that cannot begin one)?"
+  :rgn (r) :in ((b (& r bvec))) :out (ok bool) :eff (div)
+  :body (let ((n (bvec-len b)))
+    ; the last byte that is not a continuation (10xxxxxx), at most 3 back
+    (loop ((j (the u64 1)))
+      (if (or (> j 4) (> j n)) true
+        (let ((c (bvec-get b (- n j))))
+          (if (= (bit-and c 192) 128) (recur (+ j 1))
+            (let ((want (if (= (bit-and c 224) 192) (the u64 2) (if (= (bit-and c 240) 224) 3 (if (= (bit-and c 248) 240) 4 1)))))
+              (>= j want)))))))))
+
+; ---------------------------------------------------------------- the self-check
+; A model that may be rewritten checks itself: the answers to a few prompts, recorded once by a version known to be
+; right (src/llama.ki -check-make, checked against tools/ref.py), are made again and compared, with nothing but Ki.
+
+; ---------------------------------------------------------------- the chat template
+; A turn is: chat-open, the role, chat-sep, the content, chat-close; the text begins with chat-begin. ChatML:
+; <|im_start|>ROLE\nCONTENT<|im_end|>\n; GigaChat (m[43] = 1): <s>ROLE<|role_sep|>\nCONTENT<|message_sep|>\n\n; Qwen4 (m[43] =
+; 2): ChatML after a system turn that sets the reasoning off, and the assistant's turn begins with <think></think> (chat-reply).
+; Each writes into t from o and gives where it ends; a turn takes at most chat-more bytes more than its role and content.
+(publish (defn chat-more :in () :out (n u64) :eff () :body 96))
+(publish (defn chat-begin :doc "The beginning of the text: GigaChat's BOS token, as written; Qwen4's system turn."
+  :rgn (r a) :in ((d (& r md)) (t (&! a (arr u8))) (o u64)) :out (e u64) :eff (div)
+  :body (if (= (get (. d m) 43) 2) (str-put "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n" t o)
+        (if (= (get (. d m) 43) 1)
+          (let ((v (get (. d m) 7)) (b (get (. d m) 13)))
+            (loop ((i (the u64 0))) (if (>= i (get (. d tk) (+ v b))) (+ o i) (do (set-at t (+ o i) (get (. d f) (+ (get (. d tk) b) i))) (recur (+ i 1))))))
+          o))))
+(publish (defn chat-open :rgn (r a) :in ((d (& r md)) (t (&! a (arr u8))) (o u64)) :out (e u64) :eff (div)
+  :body (if (= (get (. d m) 43) 1) o (str-put "<|im_start|>" t o))))
+(publish (defn chat-sep :rgn (r a) :in ((d (& r md)) (t (&! a (arr u8))) (o u64)) :out (e u64) :eff (div)
+  :body (let ((e (if (= (get (. d m) 43) 1) (str-put "<|role_sep|>" t o) o))) (do (set-at t e 10) (+ e 1)))))
+(publish (defn chat-close :rgn (r a) :in ((d (& r md)) (t (&! a (arr u8))) (o u64)) :out (e u64) :eff (div)
+  :body (if (= (get (. d m) 43) 1)
+          (let ((e (str-put "<|message_sep|>" t o))) (do (set-at t e 10) (set-at t (+ e 1) 10) (+ e 2)))
+          (let ((e (str-put "<|im_end|>" t o))) (do (set-at t e 10) (+ e 1))))))
+
+(publish (defn chat-reply :doc "The head of the assistant's turn, for the model to go on from (Qwen4: with its thinking, empty)."
+  :rgn (r a) :in ((d (& r md)) (t (&! a (arr u8))) (o u64)) :out (e u64) :eff (div)
+  :body (let ((e (chat-sep d t (str-put "assistant" t (chat-open d t o)))))
+    (if (= (get (. d m) 43) 2) (str-put "<think></think>" t e) e))))
+
+(publish (defn chat-put :doc "t = prompt p as the user's turn in the chat template, then the head of the assistant's turn; where
+it ends (t is at least len p + 3 chat-more + 16 long)."
+  :rgn (r a b) :in ((d (& r md)) (p (& b str)) (t (&! a (arr u8)))) :out (e u64) :eff (div)
+  :body (let ((o (chat-sep d t (str-put "user" t (chat-open d t (chat-begin d t 0))))))
+    (chat-reply d t (chat-close d t (str-put p t o))))))
+
+(publish (defn check-prompt :doc "Prompt i of the self-check." :in ((i u64)) :out (s (& static str)) :eff ()
+  :body (if (= i 0) "Write a haiku about the sea."
+          (if (= i 1) "List three prime numbers greater than 100 and explain why."
+            "Translate to French: I don't like rainy days, but I'll go anyway."))))
+
+(publish (defn check-n :doc "How many prompts the self-check has." :in () :out (n u64) :eff () :body 3))
+
+(publish (defn check-one
+  :doc "Prompt i of the self-check, n tokens, greedy: rec[3 (i n + j) ..] for step j are the token of the greatest logit,
+the bits of that logit and of its lead over the next (2^64 - 1 for a step after the answer ended). make: write them;
+else compare (dl[0] the greatest |difference| of the logits, dl[1] their sum, dl[2] how many): 0 all bit for bit the same; 1 not bit for bit, but the same tokens up to where they part at a near-tie
+(a recorded lead below 0.5), and logits within tol; 2 + 1000 j: step j is not."
+  :rgn (r a e f) :in ((d (&! r md)) (tz (& a map)) (rec (&! e (arr u64))) (i u64) (n u64) (make bool) (dl (&! f (arr f32))) (tol f32)) :out (res u64) :eff (div heap (err oom))
+  :body
+  (region h
+    (let ((sc (new-arr h (+ (len (check-prompt i)) (+ (* 3 (chat-more)) 16)) (the u8 0))) (piece (new h (bvec (new-arr h 64 (the u8 0)) 0))))
+      (let ((txt (new-arr h (chat-put d (check-prompt i) sc) (the u8 0))))
+        (let ((z (chat-put d (check-prompt i) txt))) (let ((g (new h (model-begin d tz txt 0.0 1.0 0))))
+          (loop ((j (the u64 0)) (alive true) (st (the u64 0)))
+            (if (>= j n) st
+              (let ((o (* 3 (+ (* i n) j))))
+                (if (not alive)
+                  (if make (do (set-at rec o 18446744073709551615) (recur (+ j 1) false st))
+                    (if (= (get rec o) 18446744073709551615) (recur (+ j 1) false st) (+ 2 (* 1000 j))))
+                  (do
+                    (top-k (. d lg) (. d ki) (. d kvv))
+                    (let ((tok (get (. d ki) 0)) (l (get (. d kvv) 0)) (gp (- (get (. d kvv) 0) (get (. d kvv) 1))))
+                      (if make
+                        (do (set-at rec o tok) (set-at rec (+ o 1) (cast u64 (f32-bits l))) (set-at rec (+ o 2) (cast u64 (f32-bits gp)))
+                            (bvec-clear piece) (recur (+ j 1) (model-step d g piece) st))
+                        (let ((rl (bits-f32 (cast u32 (get rec (+ o 1))))) (rg (bits-f32 (cast u32 (get rec (+ o 2))))))
+                          (if (!= tok (get rec o))
+                            (if (and (!= (get rec o) 18446744073709551615) (< rg (the f32 0.5))) (if (> st 1) st 1) (+ 2 (* 1000 j)))
+                            (if (> (if (> l rl) (- l rl) (- rl l)) tol) (+ 2 (* 1000 j))
+                              (let ((z (do (set-at dl 0 (if (> (if (> l rl) (- l rl) (- rl l)) (get dl 0)) (if (> l rl) (- l rl) (- rl l)) (get dl 0)))
+                                           (set-at dl 1 (+ (get dl 1) (if (> l rl) (- l rl) (- rl l)))) (set-at dl 2 (+ (get dl 2) (the f32 1.0)))))
+                                    (st2 (if (and (= (cast u64 (f32-bits l)) (get rec (+ o 1))) (= (cast u64 (f32-bits gp)) (get rec (+ o 2)))) st 1)))
+                                (do (bvec-clear piece) (recur (+ j 1) (model-step d g piece) st2))))))))))))))))))))
+
+(publish (defn model-check
+  :doc "The self-check: check-one for each prompt (rec holds 3 n numbers for each). The worst result: 0 bit for bit;
+1 close; 2 + 1000 j + p: prompt p is not, from step j. dl (3 numbers, zero to begin with) as check-one says.
+The logits may differ by 0.01 in a model of F32/F16/BF16 weights: there a change of rounding (an equal formula written
+otherwise) moves them by less than 0.0001, and a real fault (RoPE's base off by 1%) by 0.02. In a quantized model they
+may differ by 1.0: a change of rounding flips the rounding of the quantized input and moves them by up to 0.7, as
+much as small faults do; so a model of F16 weights is the one to check a rewritten engine with."
+  :rgn (r a e f) :in ((d (&! r md)) (tz (& a map)) (rec (&! e (arr u64))) (n u64) (make bool) (dl (&! f (arr f32)))) :out (res u64) :eff (div heap (err oom))
+  :body (loop ((i (the u64 0)) (st (the u64 0)))
+    (if (>= i (check-n)) st
+      (let ((r1 (check-one d tz rec i n make dl (if (> (get (. d m) 20) 0) (the f32 1.0) (the f32 0.01)))))
+        (if (>= r1 2) (+ r1 i) (recur (+ i 1) (if (> r1 st) r1 st))))))))

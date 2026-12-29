@@ -1,0 +1,221 @@
+; agent.ki: an agent in kios. (agent "a task") talks with Claude (the Messages API, through proxy.py) and gives it one
+; tools: ki, a Ki form done in this session as the shell does it (/ki), and spec, a section of SPEC.md (section 0 is in the
+; system prompt). Claude writes definitions and expressions, sees
+; what came of them (ok, the reports of kic, the output, = value) and goes on until it answers in words. What it
+; defines stays in the session. Each step is shown: » the form, then what came of it.
+;   (agent "Define fib and compute fib 30")       the result: how many turns it took
+
+(publish (defn agent-system :doc "What the agent is told first: where it is, how the tools work here; section 0 of the specification follows it." :in () :out (s (& static str)) :eff ()
+  :body "You are an agent that lives in kios, an operating system written in Ki, a Lisp-like language for programs written by AI. You act through two tools. ki does one Ki form in your session, as the kios shell does: a definition (defn, deftype, extern, wrapped in publish or not) is compiled once by kic into the world and, if nothing is said against it, kept for all later forms; one of a name the session has takes the place of the old one, and what uses it is compiled again; an expression of type u64 is made the body of main, compiled and run, and you see its output and its value as = N. You also see the compiler's reports (rejected with :diags: :code, :msg, :expected, :found; their :line counts from the start of the definition, or of the whole session when one is defined again), and aborted (an overflow, an index out of bounds, a division by zero) if the program stopped. spec gives you a section of the specification of Ki, when you need more than the quick reference below. Work in small steps: define, test with expressions, read the reports and fix. When the task is done, answer briefly in plain text, without calling a tool.
+
+How kios differs from the quick reference below:
+- There is no ki run, ki build, ki check, no store operations (run, prove, the tree edits) and no import: you give forms to the tool ki, one at a time. To try a function, call it in an expression: (f 41).
+- The session declares these externs and no others: os-put, os-exit, os-open, os-read, os-write, os-close, os-dents, os-rm, os-clock. Utilities (each prints and gives a u64): (ls) the files; (cat \"/f\"); (put-file \"/f\" \"text\"); (cp \"/a\" \"/b\"); (rm \"/f\"); (wget url \"/f\"); (doc \"name\") the head of a definition of the world, with its :doc; (apropos \"word\") the definitions whose names hold word, with their module; (modules) the modules of the library and what each is; (funs \"tls\") the definitions of one module (\"session\": yours). (uses \"name\") what a definition uses of the world, (used-by \"name\") what uses it: ask used-by before you change or forget one. (forget \"name\") takes a definition of yours out of the world; it is refused while another uses it, and you are told which. Use modules, funs, doc and apropos to learn what the world has before you write it again. Collections that grow, in a region g: (list-new g (the u64 0)), list-push, list-get, list-sort; tables (dict-text g (the u64 0)) with strings as keys, (dict-set d \"a\" 1), (dict-get d \"a\" 0); what takes a piece of code is given a closure that sees the variables around it: (list-each l (fn (x) (out-n (+ x k)))), (dict-change d w 0 (fn (n) (+ n 1))); (funs \"list\"), (funs \"dict\"), (funs \"strs\"), (funs \"text\"). print-u64, print-str, os-argc and the rest are not there: print bytes with (os-put c), which needs io. The session also has put-s, put-b, put-n (write a string, a byte, a number in decimal into a byte array from a place: they give the place where it ends) and min2; for the network (dial-host \"name\" port) (a TCP connection: os-write and os-read on it), (resolve \"name\"), (random-u64), (unix-time); TLS 1.3: c = (dns-dial \"host\" 443), t = (tls-start r c \"host\" (cert-roots r)), then (tls-write t \"...\"), (tls-read t b at n) (0 at the end), (tls-close t); the server's certificate is checked, and what goes wrong is raised as tls-fail ((doc \"tls-fail\") says the numbers); (net-limit c seconds) limits each wait. sha2, hmac, x25519 (crypto.ki); pk-verify-at (pk.ki). The web: (web-get \"https://...\") prints the body (64 KiB at most) and gives the status; (https-get r url) gives an https-answer in the region r with status, head and body, redirects followed, or raises https-fail; (fetch 60 \"\" \"POST\" url headers body out res) for POST and the rest: headers are lines that each end with \\r\\n, the body goes into the array out, (get res 1) is its length, the status 0 means no answer, (get res 3) says why; http:// works too.
+- A program that is to keep running is a service: (service NAME EXPR) compiles EXPR (of type u64) and runs it from now on, after each start of the machine too, with no limit of time; it is started again when it aborts, and compiled again when a definition of yours it may use changes. (services) says how each is, (service-log NAME) what it printed (look there first when it does not compile or stops), (service NAME) takes it away. (service NAME :every 60 EXPR) runs EXPR each 60 seconds instead, whether it came to its value or aborted. At most 8, 5 of them at the same moment. (sleep-ms 500) waits half a second without using the processor. These are forms by themselves, not part of an expression.
+- A web server (web.ki): (service web (http-serve 80 http-site)) serves the files whose names begin with /www/ (put-file \"/www/index.html\" \"<h1>Hi</h1>\"). For pages of your own give http-serve a function instead of http-site, its head exactly (defn site :in ((c u64)) :out (st u64) :eff (div io fs heap (err oom)) :body (region r (let ((b (new-arr r 8192 (the u8 0)))) (let ((n (http-request c b))) (if (http-is b n \"GET /hello\") (http-text c 200 \"text/plain\" \"hello\") (http-file c b n)))))): http-request reads the request (0 if none came whole; its body begins at (http-head-end b n)), http-text answers with a string, (http-send c 200 \"text/html; charset=utf-8\" o m) with the bytes o[0..m), http-file with the file under /www the path names. The user sees port 80 of kios at http://127.0.0.1:8088 on their machine.
+- What is to be kept for good goes into journals (jour.ki): entries are added, never changed or erased, and are on the disk when the call returns; files are not, until the next snapshot. A request is JSON, with ' for \\\" in a Ki string: (world \"{'do':'journals'}\") lists them; (journal \"weight\" \"what it is for\" \"{'day':'date','kg':'decimal'}\") defines one; 'do' is one of add, change, find, total, search, entry, history, after. In a program: (world-do q n out). See (funs \"jour\").
+- An expression you run must be of type u64; for a bool, (if b 1 0).
+- A program that has more than 30 s of the processor or takes more than 256 MiB of memory is stopped (you see stopped: and the limit).
+- Often missed: unit is the type of (), set-at, os-put, and of a loop or if whose branches give (). A loop run for its effect inside do ends with (), not 0: (do (loop ((j k)) (if (>= j n) () (do (set-at a j 1) (recur (+ j k))))) next).
+
+"))
+
+(publish (defn agent-tools :doc "The tools of the agent, as the Messages API takes them." :in () :out (s (& static str)) :eff ()
+  :body "[{\"name\":\"ki\",\"description\":\"Do one Ki form in the kios session, as the shell does: a definition is checked by kic and kept if accepted; a u64 expression is compiled and run. Returns what came of it: ok, the compiler's report, the program's output and = value, or aborted.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"One Ki form.\"}},\"required\":[\"code\"]}},{\"name\":\"spec\",\"description\":\"Read one section of the specification of Ki (SPEC.md): 1 syntax and representation, 2 content addressing, 3 type system, 4 effects, 5 memory model (regions, borrows, linear values), 6 specifications and proofs, 7 macros, 8 tree editing and diagnostics, 9 execution, 10 examples, 11 contested decisions, 12 status and plans. Section 0, the quick reference, is in your instructions already.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"section\":{\"type\":\"integer\",\"description\":\"The number of the section, 0 to 12.\"}},\"required\":[\"section\"]}}]"))
+
+; ---- the specification (spec-text, from SPEC.md, put into the session by build.sh)
+
+(publish (defn spec-at :doc "Where section k of spec-text begins (its line ## k.), or the length of it if there is none." :in ((k u64)) :out (p u64) :eff (div)
+  :body (let ((s (spec-text)))
+    (loop ((i (the u64 0)))
+      (if (>= (+ i 4) (len s)) (len s)
+        (if (and (or (= i 0) (= (get s (- i 1)) 10)) (= (get s i) 35) (= (get s (+ i 1)) 35) (= (get s (+ i 2)) 32)
+                 (= (loop ((j (+ i 3)) (v (the u64 0))) (if (and (< j (len s)) (>= (get s j) 48) (<= (get s j) 57)) (recur (+ j 1) (+ (* v 10) (- (cast u64 (get s j)) 48))) (if (and (< j (len s)) (= (get s j) 46) (> j (+ i 3))) v 1000000))) k))
+          i (recur (+ i 1))))))))
+(publish (defn spec-end :doc "Where the section that begins at from ends: the next line that begins with ## , or the end." :in ((from u64)) :out (p u64) :eff (div)
+  :body (let ((s (spec-text)))
+    (loop ((i (+ from 1)))
+      (if (>= (+ i 3) (len s)) (len s)
+        (if (and (= (get s i) 10) (= (get s (+ i 1)) 35) (= (get s (+ i 2)) 35) (= (get s (+ i 3)) 32)) (+ i 1) (recur (+ i 1))))))))
+(publish (defn put-json-spec :doc "Write spec-text[from..to) into b from at as the inside of a JSON string; where it ends." :rgn (g) :in ((b (&! g (arr u8))) (at u64) (from u64) (to u64)) :out (e u64) :eff (div)
+  :body (let ((s (spec-text)))
+    (loop ((i from) (w at))
+      (if (>= i to) w
+        (let ((c (cast u64 (get s i))))
+          (recur (+ i 1)
+            (if (or (= c 34) (= c 92)) (put-b b (put-b b w 92) c)
+              (if (= c 10) (put-b b (put-b b w 92) 110)
+                (if (= c 9) (put-b b (put-b b w 92) 116)
+                  (if (< c 32) (put-b b w 32) (put-b b w c))))))))))))
+(publish (defn js-num :doc "The number at i of b[0..n) (digits, in quotes or not)." :rgn (g) :in ((b (& g (arr u8))) (i u64) (n u64)) :out (v u64) :eff (div)
+  :body (loop ((j (if (and (< i n) (= (get b i) 34)) (+ i 1) i)) (v (the u64 0)))
+    (if (and (< j n) (>= (get b j) 48) (<= (get b j) 57) (< v 100000000)) (recur (+ j 1) (+ (* v 10) (- (cast u64 (get b j)) 48))) v))))
+
+; ---- JSON: what the agent needs to read a reply
+
+(publish (defn js-ws :doc "The first place from i in b[0..n) that is not a blank." :rgn (g) :in ((b (& g (arr u8))) (i u64) (n u64)) :out (p u64) :eff (div)
+  :body (loop ((j i)) (if (and (< j n) (or (= (get b j) 32) (= (get b j) 10) (= (get b j) 13) (= (get b j) 9))) (recur (+ j 1)) j))))
+(publish (defn js-skip
+  :doc "Where the JSON value at i of b[0..n) ends (just after it): a string, an object or array (with all in it), or a number, true, false, null."
+  :rgn (g) :in ((b (& g (arr u8))) (i u64) (n u64)) :out (p u64) :eff (div)
+  :body (if (>= i n) n
+    (let ((c (get b i)))
+      (if (or (= c 123) (= c 91) (= c 34))
+        (loop ((j (+ i 1)) (depth (if (= c 34) (the u64 0) 1)) (instr (= c 34)) (esc false))
+          (if (>= j n) n
+            (let ((d (get b j)))
+              (if instr
+                (if esc (recur (+ j 1) depth true false)
+                  (if (= d 92) (recur (+ j 1) depth true true)
+                    (if (= d 34) (if (= depth 0) (+ j 1) (recur (+ j 1) depth false false)) (recur (+ j 1) depth true false))))
+                (if (= d 34) (recur (+ j 1) depth true false)
+                  (if (or (= d 123) (= d 91)) (recur (+ j 1) (+ depth 1) false false)
+                    (if (or (= d 125) (= d 93)) (if (<= depth 1) (+ j 1) (recur (+ j 1) (- depth 1) false false))
+                      (recur (+ j 1) depth false false))))))))
+        (loop ((j i)) (if (or (>= j n) (= (get b j) 44) (= (get b j) 125) (= (get b j) 93) (= (get b j) 32) (= (get b j) 10)) j (recur (+ j 1)))))))))
+(publish (defn js-is
+  :doc "Is the JSON string at i of b[0..n) the string s (no escapes in it)?"
+  :rgn (g a) :in ((b (& g (arr u8))) (i u64) (n u64) (s (& a str))) :out (y bool) :eff (div)
+  :body (if (or (>= (+ i (+ (len s) 1)) n) (!= (get b i) 34)) false
+          (loop ((k (the u64 0)))
+            (if (>= k (len s)) (= (get b (+ i (+ k 1))) 34)
+              (if (= (get b (+ i (+ k 1))) (get s k)) (recur (+ k 1)) false))))))
+(publish (defn js-key
+  :doc "In the JSON object at o of b[0..n): where the value of key s begins; n if it has none."
+  :rgn (g a) :in ((b (& g (arr u8))) (o u64) (n u64) (s (& a str))) :out (p u64) :eff (div)
+  :body (if (or (>= o n) (!= (get b o) 123)) n
+    (loop ((i (js-ws b (+ o 1) n)))
+      (if (or (>= i n) (!= (get b i) 34)) n
+        (let ((c (js-ws b (js-skip b i n) n)))
+          (if (or (>= c n) (!= (get b c) 58)) n
+            (let ((v (js-ws b (+ c 1) n)))
+              (if (js-is b i n s) v
+                (let ((e (js-ws b (js-skip b v n) n)))
+                  (if (and (< e n) (= (get b e) 44)) (recur (js-ws b (+ e 1) n)) n)))))))))))
+(publish (defn js-text
+  :doc "The JSON string whose inside begins at from in b[0..n), its escapes undone (\\uXXXX as UTF-8, a pair of surrogates as one), written into out from at: where it ends there."
+  :rgn (g o) :in ((b (& g (arr u8))) (from u64) (n u64) (out (&! o (arr u8))) (at u64)) :out (e u64) :eff (div)
+  :body (loop ((i from) (w at))
+    (if (>= i n) w
+      (let ((c (cast u64 (get b i))))
+        (if (= c 34) w
+          (if (and (= c 92) (< (+ i 1) n))
+            (let ((d (cast u64 (get b (+ i 1)))))
+              (if (= d 117)
+                (let ((u0 (hex4 b (+ i 2))))
+                  (let ((two (and (>= u0 55296) (< u0 56320) (< (+ i 11) n) (= (get b (+ i 6)) 92))))
+                    (let ((u (if two (+ 65536 (+ (shl (- u0 55296) 10) (bit-and (-% (hex4 b (+ i 8)) 56320) 1023))) u0)))
+                      (recur (+ i (if two 12 6))
+                        (if (< u 128) (put-b out w u)
+                          (if (< u 2048) (put-b out (put-b out w (+ 192 (shr u 6))) (+ 128 (bit-and u 63)))
+                            (if (< u 65536) (put-b out (put-b out (put-b out w (+ 224 (shr u 12))) (+ 128 (bit-and (shr u 6) 63))) (+ 128 (bit-and u 63)))
+                              (put-b out (put-b out (put-b out (put-b out w (+ 240 (bit-and (shr u 18) 7))) (+ 128 (bit-and (shr u 12) 63))) (+ 128 (bit-and (shr u 6) 63))) (+ 128 (bit-and u 63))))))))))
+                (recur (+ i 2) (put-b out w (if (= d 110) 10 (if (= d 116) 9 (if (= d 114) 13 (if (= d 98) 8 (if (= d 102) 12 d)))))))))
+            (recur (+ i 1) (put-b out w c)))))))))
+(publish (defn put-arr :doc "Write a[from..to) into b at at; where it ends." :rgn (g a) :in ((b (&! g (arr u8))) (at u64) (a (& a (arr u8))) (from u64) (to u64)) :out (e u64) :eff (div)
+  :body (loop ((i from) (w at)) (if (>= i to) w (recur (+ i 1) (put-b b w (cast u64 (get a i))))))))
+(publish (defn put-json-arr
+  :doc "Write a[from..to) into b from at as the inside of a JSON string (quote, backslash, new line, tab escaped; other control bytes as blanks); where it ends."
+  :rgn (g a) :in ((b (&! g (arr u8))) (at u64) (a (& a (arr u8))) (from u64) (to u64)) :out (e u64) :eff (div)
+  :body (loop ((i from) (w at))
+    (if (>= i to) w
+      (let ((c (cast u64 (get a i))))
+        (recur (+ i 1)
+          (if (or (= c 34) (= c 92)) (put-b b (put-b b w 92) c)
+            (if (= c 10) (put-b b (put-b b w 92) 110)
+              (if (= c 9) (put-b b (put-b b w 92) 116)
+                (if (< c 32) (put-b b w 32) (put-b b w c)))))))))))
+(publish (defn say-arr :doc "Print a[from..to)." :rgn (g) :in ((a (& g (arr u8))) (from u64) (to u64)) :out (u unit) :eff (div io)
+  :body (loop ((i from)) (if (>= i to) () (do (os-put (cast u64 (get a i))) (recur (+ i 1)))))))
+(publish (defn say-str :doc "Print s." :rgn (a) :in ((s (& a str))) :out (u unit) :eff (div io)
+  :body (loop ((i (the u64 0))) (if (>= i (len s)) () (do (os-put (cast u64 (get s i))) (recur (+ i 1)))))))
+
+; ---- HTTP
+
+(publish (defn http-status :doc "The status of the HTTP reply in b[0..n), 0 if there is none." :rgn (g) :in ((b (& g (arr u8))) (n u64)) :out (s u64) :eff ()
+  :body (if (< n 12) 0
+          (+ (* 100 (bit-and (-% (cast u64 (get b 9)) 48) 15)) (+ (* 10 (bit-and (-% (cast u64 (get b 10)) 48) 15)) (bit-and (-% (cast u64 (get b 11)) 48) 15))))))
+(publish (defn http-body :doc "Where the body of the HTTP reply in b[0..n) begins (after the blank line), or n." :rgn (g) :in ((b (& g (arr u8))) (n u64)) :out (p u64) :eff (div)
+  :body (loop ((i (the u64 0))) (if (>= (+ i 3) n) n (if (and (= (get b i) 13) (= (get b (+ i 1)) 10) (= (get b (+ i 2)) 13) (= (get b (+ i 3)) 10)) (+ i 4) (recur (+ i 1)))))))
+(publish (defn messages-post
+  :doc "POST body[0..bn) to /v1/messages through proxy.py at port; the whole reply into resp: how many bytes (0 if there was no connection)."
+  :rgn (g) :in ((port u64) (body (& g (arr u8))) (bn u64) (head (&! g (arr u8))) (resp (&! g (arr u8)))) :out (n u64) :eff (div fs heap (err oom))
+  :body (let ((h1 (put-crlf head (put-s head 0 "POST /v1/messages HTTP/1.1"))))
+    (let ((h2 (put-crlf head (put-s head h1 "Host: api.anthropic.com"))))
+      (let ((h3 (put-crlf head (put-s head h2 "Content-Type: application/json"))))
+        (let ((h4 (put-crlf head (put-s head h3 "anthropic-version: 2026-10-21"))))
+          (let ((h5 (put-crlf head (put-s head h4 "Connection: close"))))
+            (let ((hn (put-crlf head (put-crlf head (put-n head (put-s head h5 "Content-Length: ") bn)))))
+              (let ((fd (dial port)))
+                (if (> fd 9223372036854775807) 0
+                  (let ((n (if (and (write-all fd head hn) (write-all fd body bn)) (read-all fd resp) 0)))
+                    (do (os-close fd) n))))))))))))
+
+; ---- the loop
+
+(publish (defn agent-tool-uses
+  :doc "Go through the content (an array at c of resp[0..n)) of a reply: its text is printed; each use of the tool ki is done (ki-run), shown, and its result written into res as a tool_result. How many bytes of res."
+  :rgn (g) :in ((resp (& g (arr u8))) (c u64) (n u64) (code (&! g (arr u8))) (out (&! g (arr u8))) (res (&! g (arr u8)))) :out (rn u64) :eff (div io fs heap (err oom))
+  :body (loop ((i (js-ws resp (+ c 1) n)) (rn (the u64 0)))
+    (if (or (>= i n) (!= (get resp i) 123)) rn
+      (let ((ie (js-skip resp i n)) (ty (js-key resp i n "type")))
+        (let ((rn2
+                (if (js-is resp ty n "text")
+                  (let ((t (js-key resp i n "text")))
+                    (do (if (< t n) (let ((e (say-json resp (+ t 1) n))) (os-put 10)) ()) rn))
+                  (if (and (js-is resp ty n "tool_use") (js-is resp (js-key resp i n "name") n "spec"))
+                    (let ((id (js-key resp i n "id")) (k (js-num resp (js-key resp (js-key resp i n "input") n "section") n)))
+                      (let ((from (spec-at k)))
+                        (let ((to (spec-end from)))
+                          (do (say-str "» spec ") (let ((e (put-n out 0 k))) (say-arr out 0 e))
+                              (if (< from to) (do (say-str " (") (let ((e (put-n out 0 (- to from)))) (say-arr out 0 e)) (say-str " bytes)")) (say-str ": no such section"))
+                              (os-put 10)
+                              (let ((r1 (put-s res (if (= rn 0) rn (put-s res rn ",")) "{\"type\":\"tool_result\",\"tool_use_id\":")))
+                                (let ((r2 (put-arr res r1 resp id (js-skip resp id n))))
+                                  (put-s res (if (< from to) (put-json-spec res (put-s res r2 ",\"content\":\"") from to) (put-s res r2 ",\"content\":\"no such section; they are 0 to 12")) "\"}")))))))
+                  (if (js-is resp ty n "tool_use")
+                    (let ((id (js-key resp i n "id")) (inp (js-key resp i n "input")))
+                      (let ((cd (js-key resp inp n "code")))
+                        (let ((cn (if (< cd n) (js-text resp (+ cd 1) n code 0) 0)))
+                          (let ((m (ki-run code cn out)))
+                            (do (say-str "» ") (say-arr code 0 cn) (os-put 10)
+                                (say-arr out 0 m)
+                                (let ((r1 (put-s res (if (= rn 0) rn (put-s res rn ",")) "{\"type\":\"tool_result\",\"tool_use_id\":")))
+                                  (let ((r2 (put-arr res r1 resp id (js-skip resp id n))))
+                                    (put-s res (put-json-arr res (put-s res r2 ",\"content\":\"") out 0 m) "\"}"))))))))
+                    rn)))))
+          (let ((e (js-ws resp ie n)))
+            (recur (if (and (< e n) (= (get resp e) 44)) (js-ws resp (+ e 1) n) e) rn2))))))))
+
+(publish (defn agent-run
+  :doc "Work on task with model (claude-opus-5-5, or another that speaks the Messages API) through proxy.py at port, with the tool ki, until it answers without the tool (30 turns at most). The conversation is kept and sent whole each turn, the replies as they came (thinking included). The result: how many turns (0 if the first could not be made)."
+  :rgn (a b) :in ((port u64) (model (& b str)) (task (& a str))) :out (turns u64) :eff (div io fs heap (err oom))
+  :body (region h
+    (let ((hist (new-arr h 1048576 (the u8 0))) (req (new-arr h 1179648 (the u8 0))) (resp (new-arr h 1048576 (the u8 0)))
+          (head (new-arr h 1024 (the u8 0))) (code (new-arr h 65536 (the u8 0))) (out (new-arr h 65536 (the u8 0))) (res (new-arr h 262144 (the u8 0))))
+      (let ((hn0 (put-s hist (put-json hist (put-s hist 0 "{\"role\":\"user\",\"content\":\"") task) "\"}")))
+        (loop ((hn hn0) (turn (the u64 1)))
+          (if (> turn 30) (do (say-str "agent: 30 turns, stopped") (os-put 10) 30)
+            (let ((rn (put-s req (put-arr req (put-s req (put-s req (put-s req (let ((q0 (spec-at 0))) (put-json-spec req (put-json req (put-s req (put-s req (put-s req 0 "{\"model\":\"") model) "\",\"max_tokens\":16000,\"system\":\"") (agent-system)) q0 (spec-end q0))) "\",\"tools\":") (agent-tools)) ",\"messages\":[") hist 0 hn) "]}")))
+              (let ((n (messages-post port req rn head resp)))
+                (let ((st (http-status resp n)) (bs (http-body resp n)))
+                  (if (!= st 200)
+                    (do (say-str "agent: the reply was ") (if (= n 0) (say-str "not there (no connection to proxy.py)") (do (say-str "HTTP ") (let ((e (put-n out 0 st))) (say-arr out 0 e)) (os-put 10) (say-arr resp bs n))) (os-put 10)
+                        (- turn 1))
+                    (let ((o (js-ws resp bs n)))
+                      (let ((c (js-key resp o n "content")) (sr (js-key resp o n "stop_reason")))
+                        (if (>= c n) (do (say-str "agent: a reply with no content") (os-put 10) (say-arr resp bs n) (os-put 10) turn)
+                          (let ((ce (js-skip resp c n)))
+                            (let ((hn2 (put-s hist (put-arr hist (put-s hist hn ",{\"role\":\"assistant\",\"content\":") resp c ce) "}")))
+                              (let ((tn (agent-tool-uses resp c n code out res)))
+                                (if (> tn 0)
+                                  (recur (put-s hist (put-arr hist (put-s hist hn2 ",{\"role\":\"user\",\"content\":[") res 0 tn) "]}") (+ turn 1))
+                                  (do (if (js-is resp sr n "end_turn") ()
+                                        (do (say-str "agent: stopped: ") (say-arr resp sr (js-skip resp sr n)) (os-put 10)))
+                                      turn)))))))))))))))))))
+
+(publish (defn agent-at :doc "agent-run with Claude (claude-opus-5-5)." :rgn (a) :in ((port u64) (task (& a str))) :out (turns u64) :eff (div io fs heap (err oom))
+  :body (agent-run port "claude-opus-5-5" task)))
+
+(publish (defn agent :doc "agent-at the port proxy.py listens on by default (8080)." :rgn (a) :in ((task (& a str))) :out (turns u64) :eff (div io fs heap (err oom))
+  :body (agent-at 8080 task)))

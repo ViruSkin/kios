@@ -1,0 +1,227 @@
+; wg.ki: WireGuard (its paper of 2020; the handshake Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s, no preshared key), as net.ki
+; uses it to be a machine of the owner's network. Here is no input or output: messages are made in arrays and read from them.
+; P (bytes) holds the keys: 0 our private key, 32 our public key, then 1024 for each peer from 1024: 0 its public key, 32 the
+; secret of both static keys, 64 the chaining key and 96 the hash of a handshake we began, 128 its ephemeral key, 160 the
+; time in the last handshake it began, 256 the keys of 4 sessions: 32 to send with, 32 to receive with.
+; N (words) holds 64 for each peer: 0 is it one, 1 its address in the network, 2 and 3 its address outside and port (0: none),
+; 4 when UDP last came from it, 5 since when it is tried by UDP, 6 when we last began a handshake, 7 since when we ask with no
+; answer (0: we do not), 8 the number of that handshake (0: none), 9 when we last sent, 10 when anything last came, 11 12 13 which
+; session is the one in use, the one before and the next (4: none), 14 when data was sent that nothing has answered yet, 15 bytes
+; come, 48 bytes sent, 49 when the last handshake was done; from 16 the sessions, 8 each: 0 is it one, 1 our number of it, 2 theirs,
+; 3 messages sent, 4 the highest number come + 1, 5 which of the 64 before it came, 6 when it was made, 7 did we begin it.
+; Times are in milliseconds. Not here: cookies (what a machine under attack answers with; the handshake is then tried again).
+
+(publish (defn b2-iv :in () :out (t (& static (arr u64))) :eff () :body (arr-of u64 1779033703 3144134277 1013904242 2773480762 1359893119 2600822924 528734635 1541459225)))
+(publish (defn b2-sig :doc "The order of the words in the 10 rounds of BLAKE2s." :in () :out (t (& static (arr u64))) :eff () :body (arr-of u64
+  0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15   14 10 4 8 9 15 13 6 1 12 0 2 11 7 5 3   11 8 12 0 5 2 15 13 10 14 3 6 7 1 9 4   7 9 3 1 13 12 11 14 2 6 5 10 4 0 15 8
+  9 0 5 7 2 4 10 15 14 1 11 12 6 8 3 13   2 12 6 10 0 11 8 3 4 13 7 5 15 14 1 9   12 5 1 15 14 13 4 10 0 7 6 3 9 2 8 11   13 11 7 14 12 1 3 9 5 0 15 4 8 6 2 10
+  6 15 14 9 11 3 0 8 12 2 13 7 1 4 10 5   10 2 8 4 7 6 1 5 15 11 9 14 3 12 13 0)))
+(publish (defn b2-g :rgn (g) :in ((v (&! g (arr u64))) (a u64) (b u64) (c u64) (d u64) (x u64) (y u64)) :out (u unit) :eff ()
+  :body (do (set-at v a (cr-m32 (+ (+ (get v a) (get v b)) x))) (set-at v d (rotl32 (bit-xor (get v d) (get v a)) 16))
+            (set-at v c (cr-m32 (+ (get v c) (get v d)))) (set-at v b (rotl32 (bit-xor (get v b) (get v c)) 20))
+            (set-at v a (cr-m32 (+ (+ (get v a) (get v b)) y))) (set-at v d (rotl32 (bit-xor (get v d) (get v a)) 24))
+            (set-at v c (cr-m32 (+ (get v c) (get v d)))) (set-at v b (rotl32 (bit-xor (get v b) (get v c)) 25)))))
+(publish (defn blake2s
+  :doc "BLAKE2s (RFC 7693) with key[0..kn) (kn 0: none) of msg[from..from+n): on bytes (at most 32) into out from oat."
+  :rgn (k g o) :in ((key (& k (arr u8))) (kn u64) (msg (& g (arr u8))) (from u64) (n u64) (out (&! o (arr u8))) (oat u64) (on u64)) :out (u unit) :eff (div heap (err oom))
+  :body (region r
+    (let ((h (new-arr r 8 (the u64 0))) (v (new-arr r 16 (the u64 0))) (w (new-arr r 16 (the u64 0))) (bl (new-arr r 64 (the u8 0))) (iv (b2-iv)) (sg (b2-sig))
+          (kb (the u64 (if (> kn 0) 64 0))))
+      (let ((total (+ kb n)))
+        (do
+          (loop ((i (the u64 0))) (if (>= i 8) () (do (set-at h i (get iv i)) (recur (+ i 1)))))
+          (set-at h 0 (bit-xor (get h 0) (bit-xor 16842752 (bit-xor (shl kn 8) on))))
+          (loop ((at (the u64 0)))
+            (let ((last (<= total (+ at 64))))
+              (do
+                (loop ((i (the u64 0)))
+                  (if (>= i 64) ()
+                    (let ((p (+ at i)))
+                      (do (set-at bl i (if (< p kb) (if (< p kn) (get key p) 0) (if (< p total) (get msg (+ from (- p kb))) 0))) (recur (+ i 1))))))
+                (loop ((i (the u64 0))) (if (>= i 16) () (do (set-at w i (cr-le32 bl (* 4 i))) (recur (+ i 1)))))
+                (loop ((i (the u64 0))) (if (>= i 8) () (do (set-at v i (get h i)) (set-at v (+ 8 i) (get iv i)) (recur (+ i 1)))))
+                (set-at v 12 (bit-xor (get v 12) (cr-m32 (if last total (+ at 64)))))
+                (if last (set-at v 14 (bit-xor (get v 14) 4294967295)) ())
+                (loop ((q (the u64 0)))
+                  (if (>= q 160) ()
+                    (do (b2-g v 0 4 8 12 (get w (get sg q)) (get w (get sg (+ q 1)))) (b2-g v 1 5 9 13 (get w (get sg (+ q 2))) (get w (get sg (+ q 3))))
+                        (b2-g v 2 6 10 14 (get w (get sg (+ q 4))) (get w (get sg (+ q 5)))) (b2-g v 3 7 11 15 (get w (get sg (+ q 6))) (get w (get sg (+ q 7))))
+                        (b2-g v 0 5 10 15 (get w (get sg (+ q 8))) (get w (get sg (+ q 9)))) (b2-g v 1 6 11 12 (get w (get sg (+ q 10))) (get w (get sg (+ q 11))))
+                        (b2-g v 2 7 8 13 (get w (get sg (+ q 12))) (get w (get sg (+ q 13)))) (b2-g v 3 4 9 14 (get w (get sg (+ q 14))) (get w (get sg (+ q 15))))
+                        (recur (+ q 16)))))
+                (loop ((i (the u64 0))) (if (>= i 8) () (do (set-at h i (bit-xor (get h i) (bit-xor (get v i) (get v (+ 8 i))))) (recur (+ i 1)))))
+                (if last () (recur (+ at 64))))))
+          (loop ((i (the u64 0))) (if (>= i on) () (do (set-at out (+ oat i) (cast% u8 (shr (get h (/ i 4)) (* 8 (mod i 4))))) (recur (+ i 1)))))))))))
+
+(publish (defn b2-hmac :doc "HMAC with BLAKE2s of key (32 bytes) and msg[0..n), into out from oat." :rgn (k g o) :in ((key (& k (arr u8))) (msg (& g (arr u8))) (n u64) (out (&! o (arr u8))) (oat u64)) :out (u unit) :eff (div heap (err oom))
+  :body (region r (let ((a (new-arr r (+ 64 n) (the u8 54))) (b (new-arr r 96 (the u8 92))))
+    (do (loop ((i (the u64 0))) (if (>= i 32) () (do (set-at a i (bit-xor (get key i) 54)) (set-at b i (bit-xor (get key i) 92)) (recur (+ i 1)))))
+        (let ((e (tls-cp a 64 msg 0 n))) ())
+        (blake2s key 0 a 0 (+ 64 n) b 64 32)
+        (blake2s key 0 b 0 96 out oat 32))))))
+
+; ---- the handshake: its chaining key and hash are c and h, arrays of 32 bytes
+
+(publish (defn wg-mix :doc "h: the hash of h and m[from..from+n)." :rgn (h m) :in ((h (&! h (arr u8))) (m (& m (arr u8))) (from u64) (n u64)) :out (u unit) :eff (div heap (err oom))
+  :body (region r (let ((a (new-arr r (+ 32 n) (the u8 0)))) (do (let ((e (tls-cp a (tls-cp a 0 h 0 32) m from n))) ()) (blake2s a 0 a 0 (+ 32 n) h 0 32))))))
+(publish (defn wg-kdf :doc "The chaining key c goes on with m[0..n); then k (of 64 bytes) holds the two keys that come of it after." :rgn (c m k) :in ((c (&! c (arr u8))) (m (& m (arr u8))) (n u64) (k (&! k (arr u8)))) :out (u unit) :eff (div heap (err oom))
+  :body (region r (let ((p (new-arr r 32 (the u8 0))) (t (new-arr r 33 (the u8 0))) (one (new-arr r 1 (the u8 1))))
+    (do (b2-hmac c m n p 0)
+        (b2-hmac p one 1 c 0)
+        (let ((e (tls-cp t 0 c 0 32))) (set-at t 32 2)) (b2-hmac p t 33 k 0)
+        (let ((e (tls-cp t 0 k 0 32))) (set-at t 32 3)) (b2-hmac p t 33 k 32))))))
+(publish (defn wg-part :doc "The n bytes of P from at, in an array of their own." :rgn (r p) :in ((p (& p (arr u8))) (at u64) (n u64)) :out (a (&! r (arr u8))) :eff (div heap (alloc r) (err oom))
+  :body (let ((a (new-arr r n (the u8 0)))) (do (let ((e (tls-cp a 0 p at n))) ()) a))))
+(publish (defn wg-nonce :doc "The nonce of message number c: 4 bytes 0, c with its lowest byte first." :rgn (r) :in ((c u64)) :out (a (&! r (arr u8))) :eff (div heap (alloc r) (err oom))
+  :body (let ((a (new-arr r 12 (the u8 0)))) (do (cr-putle32 a 4 (bit-and c 4294967295)) (cr-putle32 a 8 (shr c 32)) a))))
+(publish (defn wg-put :doc "Encrypt b[from..from+n) with the first 32 bytes of k for message 0 and the hash h, its tag after it, and mix both into h." :rgn (k h b) :in ((k (& k (arr u8))) (h (&! h (arr u8))) (b (&! b (arr u8))) (from u64) (n u64)) :out (u unit) :eff (div heap (err oom))
+  :body (region r (do (let ((s (chacha-poly (wg-part r k 0 32) (wg-nonce r 0) h b from n true))) ()) (wg-mix h b from (+ n 16))))))
+(publish (defn wg-take :doc "The other way: b[from..from+n) and the tag after it, mixed into h and then decrypted; false if it is not of k and h." :rgn (k h b) :in ((k (& k (arr u8))) (h (&! h (arr u8))) (b (&! b (arr u8))) (from u64) (n u64)) :out (ok bool) :eff (div heap (err oom))
+  :body (region r (let ((h0 (wg-part r h 0 32))) (do (wg-mix h b from (+ n 16)) (chacha-poly (wg-part r k 0 32) (wg-nonce r 0) h0 b from n false))))))
+(publish (defn wg-dh :doc "The secret of our private key sk[sa..sa+32) and the public key pk[pa..pa+32); false if it is 0 (a public key that is no point to use)." :rgn (o a b) :in ((out (&! o (arr u8))) (sk (& a (arr u8))) (sa u64) (pk (& b (arr u8))) (pa u64)) :out (ok bool) :eff (div heap (err oom))
+  :body (region r (do (x25519 out (wg-part r sk sa 32) (wg-part r pk pa 32)) (loop ((i (the u64 0)) (d (the u64 0))) (if (>= i 32) (!= d 0) (recur (+ i 1) (bit-or d (cast u64 (get out i))))))))))
+(publish (defn wg-pub :doc "The public key of sk, into out." :rgn (o a) :in ((out (&! o (arr u8))) (sk (& a (arr u8)))) :out (u unit) :eff (div heap (err oom))
+  :body (region r (let ((n (new-arr r 32 (the u8 0)))) (do (set-at n 0 9) (x25519 out sk n))))))
+(publish (defn wg-begin :doc "The chaining key and the hash a handshake begins with, for the one whose public key is pk[pa..pa+32) to answer." :rgn (c h p) :in ((c (&! c (arr u8))) (h (&! h (arr u8))) (pk (& p (arr u8))) (pa u64)) :out (u unit) :eff (div heap (err oom))
+  :body (region r (let ((b (new-arr r 64 (the u8 0))))
+    (do (let ((n (put-s b 0 "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s"))) (blake2s b 0 b 0 n c 0 32))
+        (let ((e (tls-cp h 0 c 0 32))) ())
+        (let ((n (put-s b 0 "WireGuard v1 zx2c4 Jason@zx2c4.com"))) (wg-mix h b 0 n))
+        (wg-mix h pk pa 32))))))
+(publish (defn wg-mac :doc "The first mac of the message m[0..n), for the one whose public key is pk[pa..pa+32), into out from oat." :rgn (o p m) :in ((out (&! o (arr u8))) (oat u64) (pk (& p (arr u8))) (pa u64) (m (& m (arr u8))) (from u64) (n u64)) :out (u unit) :eff (div heap (err oom))
+  :body (region r (let ((b (new-arr r 40 (the u8 0))) (k (new-arr r 32 (the u8 0))))
+    (do (let ((e (tls-cp b (put-s b 0 "mac1----") pk pa 32))) ()) (blake2s b 0 b 0 40 k 0 32) (blake2s k 32 m from n out oat 16))))))
+(publish (defn wg-mac-ok :doc "Is the first mac at m[from+n..) the one of m[from..from+n) for us?" :rgn (p m) :in ((P (& p (arr u8))) (m (& m (arr u8))) (from u64) (n u64)) :out (ok bool) :eff (div heap (err oom))
+  :body (region r (let ((a (new-arr r 16 (the u8 0)))) (do (wg-mac a 0 P 32 m from n) (tls-same a 0 m (+ from n) 16))))))
+
+; ---- the peers
+
+(publish (defn pw :doc "Word f of peer i." :rgn (n) :in ((N (& n (arr u64))) (i u64) (f u64)) :out (v u64) :eff () :body (get N (+ (* 64 i) f))))
+(publish (defn pw! :rgn (n) :in ((N (&! n (arr u64))) (i u64) (f u64) (v u64)) :out (u unit) :eff () :body (set-at N (+ (* 64 i) f) v)))
+(publish (defn wg-key-at :doc "Where the bytes of peer i begin in P." :in ((i u64)) :out (a u64) :eff () :body (+ 1024 (* 1024 i))))
+(publish (defn wg-most :doc "How many peers there is room for." :rgn (n) :in ((N (& n (arr u64)))) :out (m u64) :eff (div) :body (/ (len N) 64)))
+(publish (defn wg-find :doc "The peer with the public key k[at..at+32), or wg-most." :rgn (p n k) :in ((P (& p (arr u8))) (N (& n (arr u64))) (k (& k (arr u8))) (at u64)) :out (i u64) :eff (div)
+  :body (loop ((i (the u64 0))) (if (>= i (wg-most N)) i (if (and (= (pw N i 0) 1) (tls-same P (wg-key-at i) k at 32)) i (recur (+ i 1)))))))
+(publish (defn wg-by-ip :doc "The peer to which the address ip of the network belongs (its word 1, by the mask in its word 55; the narrowest if there are several), or wg-most." :rgn (n) :in ((N (& n (arr u64))) (ip u64)) :out (i u64) :eff (div)
+  :body (loop ((i (the u64 0)) (best (wg-most N)) (bm (the u64 0)))
+    (if (>= i (wg-most N)) best
+      (let ((m (pw N i 55)))
+        (if (and (= (pw N i 0) 1) (= (bit-and ip m) (bit-and (pw N i 1) m)) (or (= best (wg-most N)) (> m bm))) (recur (+ i 1) i m) (recur (+ i 1) best bm)))))))
+(publish (defn wg-add :doc "A peer more, with the public key k[at..at+32): its number; wg-most if there is no room or the key is none." :rgn (p n k) :in ((P (&! p (arr u8))) (N (&! n (arr u64))) (k (& k (arr u8))) (at u64)) :out (i u64) :eff (div heap (err oom))
+  :body (let ((i (loop ((i (the u64 0))) (if (or (>= i (wg-most N)) (= (pw N i 0) 0)) i (recur (+ i 1))))))
+    (if (>= i (wg-most N)) i
+      (region r (let ((s (new-arr r 32 (the u8 0))))
+        (if (not (wg-dh s P 0 k at)) (wg-most N)
+          (let ((b (wg-key-at i)))
+            (do (loop ((j (the u64 0))) (if (>= j 1024) () (do (set-at P (+ b j) 0) (recur (+ j 1)))))
+                (loop ((j (the u64 0))) (if (>= j 64) () (do (pw! N i j 0) (recur (+ j 1)))))
+                (let ((e (tls-cp P (tls-cp P b k at 32) s 0 32))) ())
+                (pw! N i 11 4) (pw! N i 12 4) (pw! N i 13 4) (pw! N i 0 1) i)))))))))
+(publish (defn wg-index :doc "A new number for a session or a handshake of peer i: the peer in its lowest 10 bits, never 0." :in ((i u64)) :out (x u64) :eff (div fs heap (err oom))
+  :body (bit-or (shl (bit-or (bit-and (random-u64) 2097151) 2097152) 10) i)))
+(publish (defn wg-slot :doc "A session of peer i that is not in use, cleared." :rgn (n) :in ((N (&! n (arr u64))) (i u64)) :out (s u64) :eff (div)
+  :body (let ((s (loop ((s (the u64 0))) (if (and (< s 3) (or (= s (pw N i 11)) (= s (pw N i 12)) (= s (pw N i 13)))) (recur (+ s 1)) s))))
+    (do (loop ((j (the u64 0))) (if (>= j 8) () (do (pw! N i (+ 16 (+ (* 8 s) j)) 0) (recur (+ j 1))))) s))))
+(publish (defn wg-keys :doc "A new session of peer i of the chaining key c, our number of it mine, theirs: its slot. first: we began it." :rgn (p n c) :in ((P (&! p (arr u8))) (N (&! n (arr u64))) (i u64) (c (&! c (arr u8))) (mine u64) (theirs u64) (first bool) (now u64)) :out (s u64) :eff (div heap (err oom))
+  :body (region r (let ((k (new-arr r 64 (the u8 0))) (s (wg-slot N i)))
+    (let ((w (+ 16 (* 8 s))) (b (+ (wg-key-at i) (+ 256 (* 64 s)))))
+      (do (wg-kdf c (new-arr r 1 (the u8 0)) 0 k)
+          ; the first key that comes of it is the one of who began to send with
+          (let ((e (if first (tls-cp P (tls-cp P b c 0 32) k 0 32) (tls-cp P (tls-cp P b k 0 32) c 0 32)))) ())
+          (pw! N i (+ w 1) mine) (pw! N i (+ w 2) theirs) (pw! N i (+ w 6) now) (pw! N i (+ w 7) (the u64 (if first 1 0))) (pw! N i w 1)
+          (pw! N i 49 now) s))))))
+
+(publish (defn wg-hello :doc "Begin a handshake with peer i: its first message, 148 bytes, into o from at. false if there are no random bytes."
+  :rgn (p n o) :in ((P (&! p (arr u8))) (N (&! n (arr u64))) (i u64) (o (&! o (arr u8))) (at u64) (now u64)) :out (ok bool) :eff (div fs heap (err oom))
+  :body (region r (let ((b (wg-key-at i)) (c (new-arr r 32 (the u8 0))) (h (new-arr r 32 (the u8 0))) (e (new-arr r 32 (the u8 0))) (ep (new-arr r 32 (the u8 0))) (k (new-arr r 64 (the u8 0))) (s (new-arr r 32 (the u8 0)))
+                      (m (new-arr r 148 (the u8 0))) (x (wg-index i)) (ns (unix-ns)))
+    (if (not (random-fill e)) false
+      (do (wg-begin c h P b) (wg-pub ep e)
+          (set-at m 0 1) (cr-putle32 m 4 x) (let ((q (tls-cp m 8 ep 0 32))) ())
+          (wg-kdf c ep 32 k) (wg-mix h ep 0 32)
+          (if (not (wg-dh s e 0 P b)) false
+            (do (wg-kdf c s 32 k)
+                (let ((q (tls-cp m 40 P 32 32))) ()) (wg-put k h m 40 32)
+                (wg-kdf c (wg-part r P (+ b 32) 32) 32 k)
+                (cr-put64 m 88 (+ 4611686018427387914 (/ ns 1000000000))) (cr-put32 m 96 (mod ns 1000000000)) (wg-put k h m 88 12)
+                (wg-mac m 116 (wg-part r P b 32) 0 (wg-part r m 0 116) 0 116)
+                (let ((q (tls-cp P (+ b 64) c 0 32))) ()) (let ((q (tls-cp P (+ b 96) h 0 32))) ()) (let ((q (tls-cp P (+ b 128) e 0 32))) ())
+                (pw! N i 8 x) (pw! N i 6 now)
+                (let ((q (tls-cp o at m 0 148))) ()) true)))))))) 
+
+(publish (defn wg-hear-hello :doc "The first message of a handshake, m[at..at+148): the peer it is of, our answer (92 bytes) in o from oat; wg-most if it is of no peer, not right, or not newer than its last."
+  :rgn (p n m o) :in ((P (&! p (arr u8))) (N (&! n (arr u64))) (m (&! m (arr u8))) (at u64) (o (&! o (arr u8))) (oat u64) (now u64)) :out (i u64) :eff (div fs heap (err oom))
+  :body (if (not (wg-mac-ok P m at 116)) (wg-most N)
+    (region r (let ((c (new-arr r 32 (the u8 0))) (h (new-arr r 32 (the u8 0))) (k (new-arr r 64 (the u8 0))) (s (new-arr r 32 (the u8 0))) (th (wg-part r m (+ at 8) 32)))
+      (do (wg-begin c h P 32) (wg-kdf c th 32 k) (wg-mix h th 0 32)
+        (if (not (wg-dh s P 0 th 0)) (wg-most N)
+          (do (wg-kdf c s 32 k)
+            (if (not (wg-take k h m (+ at 40) 32)) (wg-most N)
+              (let ((i (wg-find P N m (+ at 40))))
+                (if (>= i (wg-most N)) i
+                  (let ((b (wg-key-at i)) (sp (wg-part r m (+ at 40) 32)))
+                    (do (wg-kdf c (wg-part r P (+ b 32) 32) 32 k)
+                      (if (not (wg-take k h m (+ at 88) 12)) (wg-most N)
+                        (if (not (loop ((j (the u64 0))) (if (>= j 12) false (let ((x (get m (+ (+ at 88) j))) (y (get P (+ (+ b 160) j)))) (if (= x y) (recur (+ j 1)) (> x y)))))) (wg-most N)
+                          (let ((e (new-arr r 32 (the u8 0))) (ep (new-arr r 32 (the u8 0))) (q (new-arr r 92 (the u8 0))) (z (new-arr r 32 (the u8 0))) (x (wg-index i)))
+                            (if (not (random-fill e)) (wg-most N)
+                              (do (let ((v (tls-cp P (+ b 160) m (+ at 88) 12))) ())
+                                  (wg-pub ep e) (set-at q 0 2) (cr-putle32 q 4 x) (let ((v (tls-cp q 8 m (+ at 4) 4))) ()) (let ((v (tls-cp q 12 ep 0 32))) ())
+                                  (wg-kdf c ep 32 k) (wg-mix h ep 0 32)
+                                  (if (not (and (wg-dh s e 0 th 0) (do (wg-kdf c s 32 k) (wg-dh s e 0 sp 0)))) (wg-most N)
+                                    (do (wg-kdf c s 32 k) (wg-kdf c z 32 k) (wg-mix h k 0 32)
+                                        (wg-put (wg-part r k 32 32) h q 44 0)
+                                        (wg-mac q 60 sp 0 (wg-part r q 0 60) 0 60)
+                                        (let ((sl (wg-keys P N i c x (cr-le32 m (+ at 4)) false now))) (pw! N i 13 sl))
+                                        (let ((v (tls-cp o oat q 0 92))) ()) i)))))))))))))))))))) 
+
+(publish (defn wg-hear-answer :doc "The answer to a handshake we began, m[at..at+92): the peer it is of, with a session to use now; wg-most if it is not right."
+  :rgn (p n m) :in ((P (&! p (arr u8))) (N (&! n (arr u64))) (m (&! m (arr u8))) (at u64) (now u64)) :out (i u64) :eff (div heap (err oom))
+  :body (let ((x (cr-le32 m (+ at 8)))) (let ((i (bit-and x 1023)))
+    (if (or (>= i (wg-most N)) (= x 0) (!= (pw N i 0) 1) (!= (pw N i 8) x) (not (wg-mac-ok P m at 60))) (wg-most N)
+      (region r (let ((b (wg-key-at i)) (k (new-arr r 64 (the u8 0))) (s (new-arr r 32 (the u8 0))) (z (new-arr r 32 (the u8 0))) (th (wg-part r m (+ at 12) 32)))
+        (let ((c (wg-part r P (+ b 64) 32)) (h (wg-part r P (+ b 96) 32)))
+          (do (wg-kdf c th 32 k) (wg-mix h th 0 32)
+            (if (not (and (wg-dh s P (+ b 128) th 0) (do (wg-kdf c s 32 k) (wg-dh s P 0 th 0)))) (wg-most N)
+              (do (wg-kdf c s 32 k) (wg-kdf c z 32 k) (wg-mix h k 0 32)
+                (if (not (wg-take (wg-part r k 32 32) h m (+ at 44) 0)) (wg-most N)
+                  (let ((sl (wg-keys P N i c x (cr-le32 m (+ at 4)) true now)))
+                    (do (loop ((j (the u64 64))) (if (>= j 160) () (do (set-at P (+ b j) 0) (recur (+ j 1)))))
+                        (pw! N i 8 0) (pw! N i 7 0) (pw! N i 12 (pw N i 11)) (pw! N i 11 sl) i)))))))))))))) 
+
+; ---- what goes through a session
+
+(publish (defn wg-live :doc "Is there a session of peer i to send with (180 s old at most)?" :rgn (n) :in ((N (& n (arr u64))) (i u64) (now u64)) :out (y bool) :eff () :body (let ((s (pw N i 11))) (and (< s 4) (< now (+ (pw N i (+ 22 (* 8 s))) 180000))))))
+(publish (defn wg-seal :doc "Encrypt b[from..from+n) for peer i (wg-live), with zeros after it up to 16 bytes, its head in the 16 bytes before from: how long the message is that begins at from - 16."
+  :rgn (p n b) :in ((P (& p (arr u8))) (N (&! n (arr u64))) (i u64) (b (&! b (arr u8))) (from u64) (n u64) (now u64)) :out (m u64) :eff (div heap (err oom))
+  :body (region r (let ((s (pw N i 11)) (l (* 16 (/ (+ n 15) 16))))
+    (let ((w (+ 16 (* 8 s)))) (let ((ct (pw N i (+ w 3))))
+      (do (loop ((j n)) (if (>= j l) () (do (set-at b (+ from j) 0) (recur (+ j 1)))))
+          (cr-putle32 b (- from 16) 4) (cr-putle32 b (- from 12) (pw N i (+ w 2))) (cr-putle32 b (- from 8) (bit-and ct 4294967295)) (cr-putle32 b (- from 4) (shr ct 32))
+          (let ((ok (chacha-poly (wg-part r P (+ (wg-key-at i) (+ 256 (* 64 s))) 32) (wg-nonce r ct) (new-arr r 0 (the u8 0)) b from l true))) ())
+          (pw! N i (+ w 3) (+ ct 1)) (pw! N i 9 now) (pw! N i 48 (+ (pw N i 48) (+ l 32)))
+          (if (and (> n 0) (= (pw N i 14) 0)) (pw! N i 14 now) ())
+          (+ l 32))))))))
+(publish (defn wg-new :doc "Is message number c new to the session at word w of peer i? It is no more after this." :rgn (n) :in ((N (&! n (arr u64))) (i u64) (w u64) (c u64)) :out (y bool) :eff ()
+  :body (let ((top (pw N i (+ w 4))) (map (pw N i (+ w 5))))
+    (if (>= c top)
+      (let ((d (- (+ c 1) top))) (do (pw! N i (+ w 5) (bit-or (if (>= d 64) 0 (shl map d)) 1)) (pw! N i (+ w 4) (+ c 1)) true))
+      (let ((d (- (- top 1) c)))
+        (if (>= d 64) false (if (!= (bit-and (shr map d) 1) 0) false (do (pw! N i (+ w 5) (bit-or map (shl 1 d))) true))))))))
+(publish (defn wg-open :doc "The message of data m[at..at+n), decrypted in place from at + 16: 2^32 times the peer it is of + how long it is with the zeros after it; 2^63 if it is of no session, wrong, or came before."
+  :rgn (p n m) :in ((P (& p (arr u8))) (N (&! n (arr u64))) (m (&! m (arr u8))) (at u64) (n u64) (now u64)) :out (v u64) :eff (div heap (err oom))
+  :body (if (< n 32) 9223372036854775808
+    (let ((x (cr-le32 m (+ at 4))) (ct (bit-or (cr-le32 m (+ at 8)) (shl (cr-le32 m (+ at 12)) 32))))
+      (let ((i (bit-and x 1023)))
+        (if (or (>= i (wg-most N)) (= x 0) (!= (pw N i 0) 1) (>= ct 18446744073709543423)) 9223372036854775808
+          (let ((s (loop ((s (the u64 0))) (if (or (>= s 4) (and (= (pw N i (+ 16 (* 8 s))) 1) (= (pw N i (+ 17 (* 8 s))) x))) s (recur (+ s 1))))))
+            (if (>= s 4) 9223372036854775808
+              (let ((w (+ 16 (* 8 s))))
+                (if (> now (+ (pw N i (+ w 6)) 180000)) 9223372036854775808
+                  (region r
+                    (if (not (chacha-poly (wg-part r P (+ (wg-key-at i) (+ 288 (* 64 s))) 32) (wg-nonce r ct) (new-arr r 0 (the u8 0)) m (+ at 16) (- n 32) false)) 9223372036854775808
+                      (if (not (wg-new N i w ct)) 9223372036854775808
+                        (do ; the first message of a session they began: it is the one to use now
+                            (if (= (pw N i 13) s) (do (pw! N i 12 (pw N i 11)) (pw! N i 11 s) (pw! N i 13 4) (pw! N i 7 0)) ())
+                            (pw! N i 10 now) (pw! N i 14 0) (pw! N i 15 (+ (pw N i 15) n))
+                            (bit-or (shl i 32) (- n 32)))))))))))))))) 

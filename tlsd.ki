@@ -1,0 +1,333 @@
+;; tlsd.ki: the server's side of TLS 1.3 (RFC 8446), so that a service of kios is reached over HTTPS:
+;;   (service https (https-serve 443 80 "192.168.1.20 kios.lan"))
+;; takes connections at port 443, and what they say goes to port 80 of this machine, to the service there, which knows
+;; nothing of it. On tls, pk and x25519 of Ki: the key exchange X25519, the cipher suites TLS_CHACHA20_POLY1305_SHA256 and
+;; TLS_AES_128_GCM_SHA256, a certificate of a key on the curve P-256. The key is made here at the first start
+;; (/etc/tls.key: 32 bytes) with a certificate signed by itself for the names given (/etc/tls.der); its SHA-256 is said in
+;; the log of the service: a client that keeps this certificate trusts this machine and no other. For a certificate of an
+;; authority: put its DER, then those of the authorities between, into /etc/tls.der, the key into /etc/tls.key, and "" for
+;; the names. Not here: other groups (HelloRetryRequest), certificates of clients, resumption.
+
+; ---- signing with ECDSA on P-256 (pk.ki of Ki has the arithmetic; its slots)
+
+(publish (defn ec-mulg
+  :doc "The point k G of P-256 for the number k in k[kat..kat+32), between 1 and n - 1: its X and Y, 32 bytes each, into out from oat. The same steps for every k (k + n or k + 2n, whose highest bit is the 257th, each bit doubled and added), so that the time says nothing of k."
+  :rgn (g a o) :in ((ws (&! g (arr u64))) (k (& a (arr u8))) (kat u64) (out (&! o (arr u8))) (oat u64)) :out (u unit) :eff (div)
+  :body (do
+    (pk-num-hex ws 10 (pk-ec-hex 1 1)) (pk-num-load ws 8 9 k kat 32)
+    (let ((c (pk-num-add ws 8 9 9 10))) (let ((x (pk-num-add-if ws 8 9 10 (- 1 c)))) ()))
+    (pk-num-hex ws 0 (pk-ec-hex 1 0)) (pk-num-setup ws 8)
+    (pk-num-hex ws 11 (pk-ec-hex 1 2)) (pk-num-hex ws 12 (pk-ec-hex 1 3)) (pk-num-mont ws 8 11 11 1) (pk-num-mont ws 8 12 12 1) (pk-num-mont ws 8 13 2 1)
+    (pk-num-zero ws 17) (pk-num-zero ws 18) (pk-num-zero ws 19) (pk-num-zero ws 20) (pk-num-zero ws 21) (pk-num-zero ws 22)
+    (pk-ec-put ws 8 20 11)
+    (loop ((i (the u64 256)))
+      (if (= i 0) ()
+        (let ((b (pk-num-bit ws 9 (- i 1))))
+          (do (pk-ec-dbl ws 8 20 20)
+              (pk-ec-add ws 8 17 20 11)
+              (loop ((s (the u64 0)))
+                (if (>= s 3) ()
+                  (do (loop ((j (the u64 0)))
+                        (if (>= j 8) ()
+                          (do (set-at ws (pk-word (+ 20 s) j) (+ (* b (get ws (pk-word (+ 17 s) j))) (* (- 1 b) (get ws (pk-word (+ 20 s) j))))) (recur (+ j 1)))))
+                      (recur (+ s 1)))))
+              (recur (- i 1))))))
+    ; X = x / z^2, Y = y / z^3
+    (pk-num-mont ws 8 14 22 2) (pk-num-copy ws 8 15 0) (pk-num-small ws 16 2) (let ((x (pk-num-sub ws 8 15 15 16))) ())
+    (pk-num-exp ws 8 16 14 15) (pk-num-mulm ws 8 14 16 16)
+    (pk-num-mont ws 8 15 20 2) (pk-num-mulm ws 8 15 15 14)
+    (pk-num-mulm ws 8 14 14 16) (pk-num-mont ws 8 16 21 2) (pk-num-mulm ws 8 16 16 14)
+    (pk-num-store ws 15 out oat 32) (pk-num-store ws 16 out (+ oat 32) 32))))
+
+(publish (defn ec-key-new :doc "A new key of P-256 (a number between 1 and n - 1) into k[0..32): false if there are no random bytes."
+  :rgn (g a) :in ((ws (&! g (arr u64))) (k (&! a (arr u8)))) :out (ok bool) :eff (div fs heap (err oom))
+  :body (region r (let ((b (new-arr r 32 (the u8 0))))
+    (loop ((left (the u64 64)))
+      (if (or (= left 0) (not (random-fill b))) false
+        (do (pk-num-hex ws 0 (pk-ec-hex 1 1)) (pk-num-load ws 8 3 b 0 32)
+            (if (or (pk-num-is0 ws 8 3) (!= (pk-num-cmp ws 8 3 0) 2)) (recur (- left 1))
+              (let ((e (tls-cp k 0 b 0 32))) true)))))))))
+
+(publish (defn der-num :doc "Write the number b[at..at+32) as an INTEGER of DER into o from p: where it ends."
+  :rgn (g o) :in ((b (& g (arr u8))) (at u64) (o (&! o (arr u8))) (p u64)) :out (e u64) :eff (div)
+  :body (let ((z (loop ((i (the u64 0))) (if (or (>= i 31) (!= (get b (+ at i)) 0)) i (recur (+ i 1))))))
+    (let ((pad (the u64 (if (>= (get b (+ at z)) 128) 1 0))))
+      (let ((q (put-b o (put-b o p 2) (+ pad (- 32 z)))))
+        (tls-cp o (if (= pad 1) (put-b o q 0) q) b (+ at z) (- 32 z)))))))
+(publish (defn der-wrap :doc "Put the tag and the length before o[from..e), which moves up to make room: where it ends now."
+  :rgn (o) :in ((o (&! o (arr u8))) (from u64) (e u64) (tag u64)) :out (e2 u64) :eff (div)
+  :body (let ((n (- e from)))
+    (let ((h (the u64 (if (< n 128) 2 (if (< n 256) 3 4)))))
+      (do (loop ((i n)) (if (= i 0) () (do (set-at o (+ (+ from h) (- i 1)) (get o (+ from (- i 1)))) (recur (- i 1)))))
+          (let ((p (put-b o from tag)))
+            (let ((q (if (= h 2) (put-b o p n) (if (= h 3) (put-b o (put-b o p 129) n) (tls-p16 o (put-b o p 130) n))))) (+ q n))))))))
+
+(publish (defn ecdsa-sign
+  :doc "Sign the hash h[0..32) with the key d[0..32) of P-256 (ECDSA; a new random number each time): the signature in DER (SEQUENCE of r and s, 72 bytes at most) into o from p; where it ends, p if there are no random bytes."
+  :rgn (a b o) :in ((d (& a (arr u8))) (h (& b (arr u8))) (o (&! o (arr u8))) (p u64)) :out (e u64) :eff (div fs heap (err oom))
+  :body (region r
+    (let ((ws (new-arr r (pk-room) (the u64 0))) (k (new-arr r 32 (the u8 0))) (pt (new-arr r 64 (the u8 0))) (rs (new-arr r 64 (the u8 0))))
+      (loop ((left (the u64 8)))
+        (if (or (= left 0) (not (ec-key-new ws k))) p
+          (do (ec-mulg ws k 0 pt 0)
+              ; mod n: r = X, s = (h + r d) / k
+              (pk-num-hex ws 0 (pk-ec-hex 1 1)) (pk-num-setup ws 8)
+              (pk-num-load ws 8 3 pt 0 32) (if (!= (pk-num-cmp ws 8 3 0) 2) (let ((x (pk-num-sub ws 8 3 3 0))) ()) ())
+              (pk-num-load ws 8 4 d 0 32) (pk-num-load ws 8 5 k 0 32)
+              (pk-num-load ws 8 8 h 0 32) (if (!= (pk-num-cmp ws 8 8 0) 2) (let ((x (pk-num-sub ws 8 8 8 0))) ()) ())
+              (pk-num-copy ws 8 6 0) (pk-num-small ws 7 2) (let ((x (pk-num-sub ws 8 6 6 7))) ())
+              (pk-num-zero ws 7) (pk-num-exp ws 8 7 5 6)
+              (pk-num-zero ws 9) (pk-num-mulm ws 8 9 3 4) (pk-num-addm ws 8 9 9 8) (pk-num-mulm ws 8 9 9 7)
+              (if (or (pk-num-is0 ws 8 3) (pk-num-is0 ws 8 9)) (recur (- left 1))
+                (do (pk-num-store ws 3 rs 0 32) (pk-num-store ws 9 rs 32 32)
+                    (let ((e1 (der-num rs 0 o p))) (let ((e2 (der-num rs 32 o e1))) (der-wrap o p e2 48))))))))))))
+
+; ---- the certificate
+
+(publish (defn cert-make
+  :doc "A certificate (X.509, DER) of the key d, signed by itself, for the names in s (host names and addresses a.b.c.d, a blank between them), from 2026 to 2049, into o (1024 bytes or more and those of s): how long it is, 0 if there are no random bytes."
+  :rgn (a b o) :in ((d (& a (arr u8))) (s (& b str)) (o (&! o (arr u8)))) :out (n u64) :eff (div fs heap (err oom))
+  :body (region r
+    (let ((ws (new-arr r (pk-room) (the u64 0))) (xy (new-arr r 65 (the u8 4))) (id (new-arr r 32 (the u8 0))) (h (new-arr r 32 (the u8 0))) (w (new-arr r (+ (len s) 1) (the u8 0))))
+      (do (ec-mulg ws d 0 xy 1) (sha2 256 xy 0 65 id 0)
+        (if (not (random-fill h)) 0
+          (do (set-at h 0 (bit-or (bit-and (get h 0) 63) 64))
+            (let ((e (hex-into o 0 "a0030201020210")))
+            (let ((e (tls-cp o e h 0 16)))
+            (let ((e (hex-into o e "300a06082a8648ce3d040302300f310d300b06035504030c046b696f73301e170d")))
+            (let ((e (put-s o (hex-into o (put-s o e "260101000000Z") "170d") "491231235959Z")))
+            (let ((e (tls-cp o (hex-into o e "300f310d300b06035504030c046b696f733059301306072a8648ce3d020106082a8648ce3d030107034200") xy 0 65)))
+            ; extensions: an authority (of itself), what the key is for, whose it is, for servers, the names
+            (let ((x e) (e (hex-into o e "300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020284301d0603551d0e04160414")))
+            (let ((e (hex-into o (tls-cp o e id 0 20) "301306" )))
+            (let ((e (hex-into o e "03551d25040c300a06082b06010505070301")))
+            (let ((sx (hex-into o e "0603551d11")))
+            (let ((se (loop ((i (the u64 0)) (q sx))
+                        (if (>= i (len s)) q
+                          (if (= (get s i) 32) (recur (+ i 1) q)
+                            (let ((m (loop ((j i)) (if (or (>= j (len s)) (= (get s j) 32)) (- j i) (do (set-at w (- j i) (get s j)) (recur (+ j 1)))))))
+                              (let ((ip (ipv4-of w m)))
+                                (recur (+ i m)
+                                  (if (< ip 4294967296) (tls-p16 o (tls-p16 o (put-b o (put-b o q 135) 4) (shr ip 16)) (bit-and ip 65535))
+                                    (tls-cp o (put-b o (put-b o q 130) (bit-and m 127)) w 0 (bit-and m 127)))))))))))
+            (let ((e (der-wrap o e (der-wrap o sx (der-wrap o sx se 48) 4) 48)))
+            (let ((e (der-wrap o 0 (der-wrap o x (der-wrap o x e 48) 163) 48)))
+              (do (sha2 256 o 0 e h 0)
+                (let ((a (put-b o (hex-into o e "300a06082a8648ce3d040302") 0)))
+                  (let ((z (ecdsa-sign d h o a)))
+                    (if (= z a) 0 (der-wrap o 0 (der-wrap o (- a 1) z 3) 48))))))))))))))))))))))))
+
+; ---- the handshake, on the records, keys and messages of tls.ki of Ki
+
+(publish (defn tls-alert :doc "Tell the other side in an alert why it ends (40 no way in common, 50 a message that is wrong, 51 a Finished that is)." :rgn (r) :in ((t (&! r tls)) (why u64)) :out (u unit) :eff (fs io div heap (err oom))
+  :body (region g
+    (let a (text-new g))
+    (when (= (deref (. t stage)) 0) (bvec-push a 21) (tls-u16 a 771) (tls-u16 a 2))
+    (bvec-push a 2) (bvec-push a why)
+    (try (if (= (deref (. t stage)) 0) (tls-put t (text-done g a)) (tls-send t 21 (text-done g a) 0 2)) (catch (e tls-fail) ())))))
+
+(publish (defn tls-offer
+  :doc "The ClientHello at 0 of b: the suite chosen (1 AES-128-GCM, 2 ChaCha20-Poly1305), its share of X25519 into peer; 0 if there is no way in common (TLS 1.3, one of the two suites, X25519, ECDSA with P-256)."
+  :rgn (g p) :in ((b (& g (arr u8))) (peer (&! p (arr u8)))) :out (suite u64) :eff (div)
+  :body
+  (let end (min2 (len b) (+ 4 (tls-n24 b 1))))
+  (let sl (cast u64 (get b 38)))
+  (if (or (> sl 32) (< end 46) (> (+ sl 41) end)) 0
+    (do
+      (let p (+ 39 sl))
+      (let ce (+ (+ p 2) (tls-n16 b p)))
+      (if (>= ce end) 0
+        (do
+          (let suite (loop ((i (+ p 2)) (s (the u64 0))) (if (>= (+ i 1) ce) s (let ((v (tls-n16 b i))) (if (= v 4867) 2 (recur (+ i 2) (the u64 (if (= v 4865) 1 s))))))))
+          (let got (loop ((x (+ (+ ce 3) (cast u64 (get b ce)))) (got (the u64 0)))
+            (if (> (+ x 4) end) got
+              (let ((et (tls-n16 b x)) (e (+ (+ x 4) (tls-n16 b (+ x 2)))))
+                (if (> e end) got
+                  (recur e
+                    (cond
+                      ((= et 43) (loop ((i (+ x 5))) (if (> (+ i 2) e) got (if (= (tls-n16 b i) 772) (bit-or got 1) (recur (+ i 2))))))
+                      ((= et 13) (loop ((i (+ x 6))) (if (> (+ i 2) e) got (if (= (tls-n16 b i) 1027) (bit-or got 4) (recur (+ i 2))))))
+                      ((= et 51) (loop ((i (+ x 6)))
+                        (if (> (+ i 4) e) got
+                          (let ((n (tls-n16 b (+ i 2))))
+                            (if (and (= (tls-n16 b i) 29) (= n 32) (<= (+ i 36) e)) (do (let ((c (tls-cp peer 0 b (+ i 4) 32))) ()) (bit-or got 2))
+                              (recur (+ (+ i 4) n)))))))
+                      (else got))))))))
+          (if (= got 7) suite 0)))))))
+
+(publish (defn tls-new :doc "The state of a connection fd on which nothing was said yet, in r." :rgn (r) :in ((fd u64)) :out (t (&! r tls)) :eff ((alloc r) (err oom))
+  :body (tls-state r fd 0)))
+(publish (defn tls-again :doc "The state t is that of a new connection fd." :rgn (r) :in ((t (&! r tls)) (fd u64)) :out (u unit) :eff ()
+  :body (do (set! (. t fd) fd) (set! (. t kind) 0) (set! (. t got) 0) (set! (. t sent) 0) (set! (. t stage) 0) (set! (. t n) 0) (set! (. t at) 0) (set! (. t logn) 0) (set! (. t from) 0) (set! (. t to) 0) (set! (. t until) 0) (set! (. t heldn) 0))))
+
+(publish (defn tls-accept
+  :doc "The handshake of TLS 1.3 as the server, on the connection of t (tls-new), with the certificates crt (DER, ours first; 15000 bytes at most) and our key d. Raises tls-fail: 1 the connection broke off, 2 the client sent an alert (it does not trust the certificate, say), 3 what came is not TLS, 4 there is no way in common."
+  :rgn (r a k) :in ((t (&! r tls)) (crt (& a str)) (d (& k (arr u8)))) :out (u unit) :eff (fs io div heap (err oom) (err tls-fail))
+  :body
+  (region g
+    (let secret (tls-random g))
+    (when (> (len crt) 15000) (raise (tls-fail 3 0)))
+    (when (or (!= (tls-message t) 1) (!= (deref (. t to)) (deref (. t logn))) (> (deref (. t to)) 32768) (< (deref (. t to)) 46)) (tls-alert t 50) (raise (tls-fail 3 0)))
+    (let peer (new-arr g 32 (the u8 0)))
+    (let suite (tls-offer (text-part g (. t log) 0 (deref (. t to))) peer))
+    (when (= suite 0) (tls-alert t 40) (raise (tls-fail 4 0)))
+    (set! (. t kind) suite)
+    (let public (try (x25519-public g secret) (catch (e x25519-bad) (raise (tls-fail 3 0)))))
+    (let shared (try (x25519-shared g secret peer) (catch (e x25519-bad) (do (tls-alert t 40) (raise (tls-fail 3 0))))))
+    ; ServerHello: the session id of the client given back; supported_versions 1.3; our share. Then a ChangeCipherSpec for the boxes between
+    (let sl (cast u64 (get (. t log) 38)))
+    (let m (text-new g))
+    (bvec-push m 2) (bvec-push m 0) (tls-u16 m (+ 86 sl)) (tls-u16 m 771) (text-add m (tls-random g))
+    (bvec-push m sl) (text-add m (text-part g (. t log) 39 (+ 39 sl)))
+    (tls-u16 m (if (= suite 1) 4865 4867)) (bvec-push m 0)
+    (tls-u16 m 46) (tls-u16 m 43) (tls-u16 m 2) (tls-u16 m 772) (tls-u16 m 51) (tls-u16 m 36) (tls-u16 m 29) (tls-u16 m 32) (text-add m public)
+    (let hello (text-done g m))
+    (let first (text-new g))
+    (bvec-push first 22) (tls-u16 first 771) (tls-u16 first (len hello)) (text-add first hello) (text-add first (arr-of u8 20 3 3 0 1 1))
+    (tls-put t (text-done g first))
+    (tls-note t hello)
+    (let zero (new-arr g 32 (the u8 0)))
+    (let none (sha-256 g ""))
+    (let first-keys (sha-hmac-256 g (tls-label g (sha-hmac-256 g zero zero) "derived" none 32) shared))
+    (let said (tls-digest g t (deref (. t to))))
+    (let its (tls-label g first-keys "c hs traffic" said 32))
+    (let mine (tls-label g first-keys "s hs traffic" said 32))
+    (let main (sha-hmac-256 g (tls-label g first-keys "derived" none 32) zero))
+    (tls-key t true its) (tls-key t false mine)
+    (set! (. t stage) 1)
+    ; EncryptedExtensions (none), Certificate, CertificateVerify, Finished, in one record
+    (let certs (text-new g))
+    (loop ((x (the u64 0)))
+      (when (< x (len crt))
+        (let e (pk-der-next crt x))
+        (when (or (< e (+ x 4)) (> e (len crt))) (raise (tls-fail 3 0)))
+        (bvec-push certs 0) (tls-u16 certs (- e x)) (text-add-part certs crt x e) (tls-u16 certs 0)
+        (recur e)))
+    (let cl (bvec-len certs))
+    (let big (text-new g))
+    (let c (text-new g))
+    (text-add c (arr-of u8 8 0 0 2 0 0))
+    (bvec-push c 11) (bvec-push c 0) (tls-u16 c (+ cl 4)) (bvec-push c 0) (bvec-push c 0) (tls-u16 c cl) (text-add c (text-done g certs))
+    (let c1 (text-done g c))
+    (tls-note t c1) (text-add big c1)
+    (let v (text-new g))
+    (loop ((i (the u64 0))) (when (< i 64) (bvec-push v 32) (recur (+ i 1))))
+    (text-add v "TLS 1.3, server CertificateVerify") (bvec-push v 0) (text-add v (tls-digest g t (deref (. t to))))
+    (let sig (new-arr g 80 (the u8 0)))
+    (let sn (ecdsa-sign d (sha-256 g (text-done g v)) sig 0))
+    (when (= sn 0) (raise (tls-fail 1 0)))
+    (let s (text-new g))
+    (bvec-push s 15) (bvec-push s 0) (tls-u16 s (+ sn 4)) (tls-u16 s 1027) (tls-u16 s sn) (text-add-part s sig 0 sn)
+    (let s1 (text-done g s))
+    (tls-note t s1) (text-add big s1)
+    (let f (text-new g))
+    (bvec-push f 20) (bvec-push f 0) (tls-u16 f 32) (text-add f (tls-finished g mine (tls-digest g t (deref (. t to)))))
+    (let f1 (text-done g f))
+    (tls-note t f1) (text-add big f1)
+    (let all (text-done g big))
+    (tls-send t 22 all 0 (len all))
+    ; the secrets of the data, from what was said up to here; then the client's Finished
+    (let done (tls-digest g t (deref (. t to))))
+    (let want (tls-finished g its done))
+    (when (or (!= (tls-message t) 20) (!= (deref (. t to)) (deref (. t logn)))) (tls-alert t 50) (raise (tls-fail 3 0)))
+    (when (not (sha-same (text-part g (. t log) (+ (deref (. t from)) 4) (deref (. t to))) want)) (tls-alert t 51) (raise (tls-fail 3 0)))
+    (tls-key t true (tls-label g main "c ap traffic" done 32))
+    (tls-key t false (tls-label g main "s ap traffic" done 32))
+    (set! (. t n) 0) (set! (. t at) 0)
+    (set! (. t stage) 2))))
+
+; ---- the service
+
+(publish (defn hang-up :doc "End the connection in the file fd when all that was written to it is sent; one that waits to read from it gets 0. It is still to be closed (os-close)." :in ((fd u64)) :out (u unit) :eff (div fs heap (err oom))
+  :body (region h (let ((p (new-arr h 40 (the u8 0)))) (let ((e (put-n p (put-s p 0 "/net/hangup/") fd))) (let ((r (os-open p 0 0))) ()))))))
+
+(publish (defn relay-more
+  :doc "The next bytes the client said, into the record of t (from 5 on): how many, 0 at the end. It only reads: another thread writes to the connection, with a state of its own, so a client that asks for new keys of ours too does not get them."
+  :rgn (r) :in ((t (&! r tls))) :out (n u64) :eff (fs io div heap (err oom) (err tls-fail))
+  :body
+  (loop ()
+    (let kind (tls-record t))
+    (cond
+      ((= kind 23) (if (= (deref (. t n)) 0) (recur) (deref (. t n))))
+      ((= kind 21) 0)
+      ((and (= kind 22) (= (deref (. t n)) 5) (= (get (. t rec) 5) 24))
+        (region g (tls-key t true (tls-label g (text-part g (. t rsec) 0 32) "traffic upd" "" 32)))
+        (recur))
+      (else (raise (tls-fail 3 0)))))))
+(publish (defn relay-in :doc "What the client says on t goes to the connection s; one that ends with nothing said ends s." :rgn (g) :in ((t (&! g tls)) (s u64)) :out (u unit) :eff (div io fs heap)
+  :body (try
+      (loop ((some false))
+        (let ((n (try (relay-more t) (catch (e tls-fail) (the u64 0)))))
+          (if (= n 0) (if some () (hang-up s))
+            (if (try (region h (do (file-put s (text-part h (. t rec) 5 (+ 5 n))) true)) (catch (e file-fail) false)) (recur true) ()))))
+    (catch (e oom) (try (hang-up s) (catch (e oom) ()))))))
+(publish (defn relay-out :doc "What comes on the connection s goes to the client on t; when it ends, so does the client's." :rgn (g) :in ((t (&! g tls)) (s u64)) :out (u unit) :eff (div io fs heap)
+  :body (try (region h (let ((b (new-arr h 16384 (the u8 0))))
+      (do (loop ()
+            (let ((n (os-read s b 0 16384)))
+              (if (or (= n 0) (> n 16384)) () (if (try (do (tls-send t 23 b 0 n) true) (catch (e tls-fail) false)) (recur) ()))))
+          (try (tls-send t 21 (arr-of u8 1 0) 0 2) (catch (e tls-fail) ()))
+          (hang-up (deref (. t fd))))))
+    (catch (e oom) (try (hang-up (deref (. t fd))) (catch (e oom) ()))))))
+
+(publish (defn https-one
+  :doc "Serve the connection c: TLS, then what it says goes to port to of this machine, and what comes back to it. 0, or 1000 * why + more of tls-fail."
+  :rgn (a k) :in ((c u64) (to u64) (crt (& a str)) (d (& k (arr u8)))) :out (r u64) :eff (div io fs heap (err oom))
+  :body
+  (try
+    (region h
+      (let t (tls-new h c))
+      (tls-accept t crt d)
+      (let s (dial-ip 2130706433 to))
+      (if (> s 1000000) 1000
+        (do
+          ; the one that writes has a state of its own
+          (let t2 (tls-new h c))
+          (set! (. t2 kind) (deref (. t kind))) (set! (. t2 stage) 2)
+          (let e (tls-cp (. t2 wkey) 0 (. t wkey) 0 44))
+          (par (relay-in t s) (relay-out t2 s))
+          (os-close s)
+          0)))
+    (catch (e tls-fail) (match e ((tls-fail why more) (+ (* 1000 why) more)))))))
+
+(publish (defn https-work :doc "Take the connections that come to port one after another (https-one), until nothing listens there." :rgn (a k) :in ((port u64) (to u64) (crt (& a str)) (d (& k (arr u8)))) :out (u unit) :eff (div io fs heap)
+  :body (loop ()
+    (let ((c (try (http-accept port) (catch (e oom) 18446744073709551615))))
+      (if (> c 1000000) ()
+        (do (try (let ((r (https-one c to crt d)))
+                   (if (= r 0) () (region h (let ((l (new-arr h 64 (the u8 0)))) (let ((e (put-n l (put-s l 0 "no TLS: ") r))) (http-say c l e))))))
+              (catch (e oom) ()))
+            (os-close c)
+            (recur)))))))
+(publish (defn https-team :doc "2^n of https-work at the same time." :rgn (a k) :in ((port u64) (to u64) (crt (& a str)) (d (& k (arr u8))) (n u64)) :out (u unit) :eff (div io fs heap)
+  :body (if (= n 0) (https-work port to crt d) (par (https-team port to crt d (- n 1)) (https-team port to crt d (- n 1))))))
+
+(publish (defn save-file :doc "Make the file named path hold b[0..n): did it go?" :rgn (a g) :in ((path (& a str)) (b (& g (arr u8))) (n u64)) :out (ok bool) :eff (div fs heap (err oom))
+  :body (region h (let ((p (new-arr h (+ (len path) 1) (the u8 0))))
+    (let ((e (put-s p 0 path))) (let ((fd (os-open p 577 384))) (if (> fd 1000000) false (let ((ok (write-all fd b n))) (do (os-close fd) ok)))))))))
+(publish (defn tls-id :doc "The SHA-256 of b[0..n) in 64 hexadecimal digits into o." :rgn (g h) :in ((b (& g (arr u8))) (n u64) (o (&! h (arr u8)))) :out (u unit) :eff (div heap (err oom))
+  :body (region r (let ((d (new-arr r 32 (the u8 0))))
+    (do (sha2 256 b 0 n d 0)
+        (loop ((i (the u64 0))) (if (>= i 32) () (do (let ((x (cast u64 (get d i)))) (let ((z (put-x o (put-x o (* 2 i) (shr x 4)) (bit-and x 15)))) ())) (recur (+ i 1)))))))))) 
+(publish (defn tls-own
+  :doc "The key and the certificates of this machine, from /etc/tls.key (into d) and /etc/tls.der (into crt): how long the certificates are. With names (as for cert-make) other than those of the last time (/etc/tls.names), or with no key yet, they are made. 0 if it cannot be."
+  :rgn (g h a) :in ((d (&! g (arr u8))) (crt (&! h (arr u8))) (names (& a str))) :out (cn u64) :eff (div fs heap (err oom))
+  :body (region r
+    (let ((ws (new-arr r (pk-room) (the u64 0))) (o (new-arr r (+ (len names) 1) (the u8 0))) (w (new-arr r (+ (len names) 1) (the u8 0))))
+      (let ((n (put-s w 0 names)) (n0 (read-file "/etc/tls.names" o)) (kn (read-file "/etc/tls.key" d)) (cn (read-file "/etc/tls.der" crt)))
+        (if (and (= kn 32) (> cn 0) (or (= n 0) (and (= n n0) (tls-same w 0 o 0 n)))) cn
+          (if (or (= n 0) (and (!= kn 32) (not (ec-key-new ws d)))) 0
+            (let ((c2 (cert-make d names crt)))
+              (if (and (> c2 0) (and (save-file "/etc/tls.key" d 32) (and (save-file "/etc/tls.der" crt c2) (save-file "/etc/tls.names" w n)))) c2 0)))))))))
+
+(publish (defn https-serve
+  :doc "HTTPS for a service of this machine: connections to port are taken in TLS 1.3, and what they say goes to the service that listens at port to (http-serve, door-serve, llama-serve), 16 at the same time. names: the names and addresses this machine is reached by, for its certificate, which it signs itself (a client is to keep it: GET it from the log's SHA-256); \"\" if /etc/tls.der is one of an authority. (service https (https-serve 443 80 \"192.168.1.20\"))"
+  :rgn (a) :in ((port u64) (to u64) (names (& a str))) :out (n u64) :eff (div io fs heap (err oom))
+  :body (region h
+    (let ((d (new-arr h 32 (the u8 0))) (crt (new-arr h (+ 16384 (* 4 (len names))) (the u8 0))) (id (new-arr h 64 (the u8 0))))
+      (let ((cn (tls-own d crt names)))
+        (if (= cn 0) (do (out-s "no key or certificate (/etc/tls.key, /etc/tls.der)\n") 1)
+          (let ((l (http-listen port)))
+            (if (> l 1000000) (do (out-s "cannot listen at port ") (out-n port) (os-put 10) (- 0 port))
+              (do (tls-id crt cn id) (out-s "certificate: SHA-256 ") (out-b id 0 64) (os-put 10)
+                  (https-team port to (text-part h crt 0 cn) d 4) 0)))))))))
