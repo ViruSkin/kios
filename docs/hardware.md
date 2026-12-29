@@ -14,7 +14,7 @@ What it needs: x86-64 with UEFI, a network card with a cable (or a telephone, be
 
 For Wi-Fi there is one card, Qualcomm QCA6174 ([below](#wi-fi)). There is no driver for NVMe or a USB keyboard: a system is entered over the network.
 
-It has as many processors as the kernel has slots for (8).
+All its processors run programs, but the first, which is the kernel's (up to 4093: those that the tables of the firmware name).
 
 ```sh
 sh build.sh && sh x86/build.sh                   # out/x86/kios.efi; MODEL=NAME.gguf puts a language model in

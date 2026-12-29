@@ -76,7 +76,7 @@
 (publish (defn sleep-ms :doc "Sleep ms milliseconds: the processor is free for others meanwhile." :in ((ms u64)) :out (u unit) :eff (div io fs heap)
   :body (sleep-until (+ (os-clock) (* ms 1000000)))))
 
-(publish (defn much :doc "How long an array is made for what nobody knows the length of before: 4 GiB; 64 MiB in a thread that has no room for that (of a program with more than 500 threads at the same time). An array of zeros takes memory only where it is written, so it costs nothing to ask for much." :in () :out (n u64) :eff (div heap)
+(publish (defn much :doc "How long an array is made for what nobody knows the length of before: 4 GiB; 64 MiB in a thread that has no room for that (of a program with some hundreds of threads at the same time). An array of zeros takes memory only where it is written, so it costs nothing to ask for much." :in () :out (n u64) :eff (div heap)
   :body (try (region h (let ((z (new-arr h 34359738368 (the u8 0)))) (the u64 4294967296))) (catch (e oom) (the u64 67108864)))))
 (publish (defn files-after :doc "Wait until files were written and closed, made or removed (by anyone) since the call that gave seen, ms at most (0: as long as it takes): the number to ask with the next time. To wait for a file: look for it, then this, then look again; begin with 0. The processor is free for others meanwhile." :in ((seen u64) (ms u64)) :out (now u64) :eff (div fs heap)
   :body (try (region h (let ((p (new-arr h 16 (the u8 0)))) (let ((e (put-s p 0 "/dev/after"))) (os-open p ms seen)))) (catch (e oom) seen))))

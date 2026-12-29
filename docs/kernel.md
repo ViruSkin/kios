@@ -42,12 +42,12 @@ typed between the slices.
 process, a copy of its table of files), wakes and waits for them with `futex`, and gives each the memory `mmap`
 finds from 4 GiB up (pages given as they are touched, freed by `munmap` or when the process ends). There is no number of threads they
 end at, each taking turns with the processes; if there is no memory for one more, a `par` runs its two branches one after the other.
-A thread has 128 GiB of addresses for its arrays, as the first one has, so `map-file` shows a thread a file of any length. Programs have 127 TiB of addresses (a thread that finds the first 64 taken has 1 GiB for its arrays): pieces up to
-2 GiB lie below the stack while there is room, larger ones from 1 TiB on. Addresses cost no memory: only pages that are touched do.
+The first thread has 16 TiB of addresses for its arrays (128 GiB in an image with drivers, `HW=1`: there the window on the devices lies in that place). Another asks for 256 GiB in one piece, half of it for arrays, and for less when the 127 TiB
+of a program get full: some 3000 threads at the same time. Under each stack 1 MiB is no memory (`mprotect`), so that a recursion without an end stops there. Pieces up to 2 GiB lie below the stack while there is room, larger ones from 1 TiB on. Addresses cost no memory: only pages that are touched do.
 A thread's frames count against its process's limit (`:limit`); `exit` ends a thread, `exit_group` (and a fault or
 an abort in any thread) the program; `split` gives the two branches the two parts of one array.
 
-Several processors (harts): `run.sh` starts qemu with 4 (`KIOS_HARTS=…`, up to 8). Hart 0 is the
+Several processors (harts): `run.sh` starts qemu with 4 (`KIOS_HARTS=…`). Hart 0 is the
 kernel's: the shell, the network, the disk, the system calls and the faults of pages of every process. The others
 only run processes and threads: hart 0 gives one a slot that may run and runs nowhere else (`hw-start` of `kic`) with
 its slice of 10 ms on that hart's timer; when it stops (a system call, a fault, the timer), the hart wakes hart 0,
@@ -187,10 +187,10 @@ another may take its place (`(model "NAME")`).
 | 0xC3100000 | bytes going to and from the disk (1 MiB) |
 | 0xC3FFF000 | the length and the name of the model, if there is one (`run.sh`) |
 | 0xC4000000 – 0xF0000000 | frames for the processes (page tables and pages), taken from a list of the free ones |
-| 0xF0000000 | the mailboxes of harts 1 to 7 (4 KiB each, their stacks at the top), as `kic`'s start-up has them |
+| 0xF0000000 | the mailboxes of the harts from 1 on (4 KiB each, their stacks at the top), as `kic`'s start-up has them |
 | below 0xFF000000 | the stack of the kernel |
 | 0x100000000 | the model, put there by qemu (`KIOS_MODEL`): frozen, read only |
 
 A process sees its program where Linux would put it (the code at 0x400000, that of a form of a session at 0x50000000; its memory from 0x7ff000 to 0x42000000) and its stack
-below 0x3FFFFFF000; what is larger than 2 GiB from `mmap` is seen from 0x10000000000 (1 TiB) to 0x110000000000. The code can be read and run, nothing else can be run, and the code is never written: not by the program, nor by a system call for it, and `mmap` and
+below 0x3FFFFFF000; what is larger than 2 GiB from `mmap` is seen from 0x10000000000 (1 TiB) to 0x7F0000000000 (127 TiB). The code can be read and run, nothing else can be run, and the code is never written: not by the program, nor by a system call for it, and `mmap` and
 `munmap` do not take it. The code of a file that may change (all but the frozen ones) is taken into memory when the program starts. So what runs is what kic wrote.

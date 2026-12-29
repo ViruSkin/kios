@@ -93,15 +93,15 @@
 (publish (defspec ok-k
   :doc "The arrays of the state are as long as main makes them. The invariant of the type (:inv): it is in the :pre of every function that takes the state, and in the :post of those that may write to it."
   :in ((k kst)) :out (r bool) :inv true
-  :body (and (= (len (. k m)) 16) (= (len (. k ctx)) 68) (= (len (. k pctx)) 544)
+  :body (and (= (len (. k m)) 16) (= (len (. k ctx)) 68) (= (len (. k pctx)) 278528)
              (= (len (. k g)) 32)
              (= (len (. k nt)) 1024) (= (len (. k pi)) 2048) (= (len (. k po)) 2048)
-             (= (len (. k ub)) 4096) (= (len (. k hs)) 312))))
+             (= (len (. k ub)) 4096) (= (len (. k hs)) 12288))))
 
 (publish (defspec ok-n
   :doc "The numbers of the state that others are found by are in their bounds: an invariant of the type too."
   :in ((k kst)) :out (r bool) :inv true
-  :body (and (<= 1 (deref (. k nhart))) (<= (deref (. k nhart)) 8))))
+  :body (and (<= 1 (deref (. k nhart))) (<= (deref (. k nhart)) 4096))))
 
 
 
@@ -477,7 +477,7 @@
 ; its m (below), 16 to 83 its registers (hw-user), 84 the hart + 1 that runs it (0: none), 85 until when it may finish its work after a stop (ticks; 0: it is not so, see fail-group), then 86 the
 ; job + 1 it had, 87 1 if others go first (/dev/low), 88 1 if it is a driver (hw-open), 89 the next slot (0: the last; of a free one the next that is free); of a process, tables that grow (tab-at): 90 its files, three
 ; words each [file, position, open], 92 the pieces of memory it took with mmap (rg-find), 94 the files it has mapped (mget); 96 the files are below this number, 97 how many pieces, 98 the mapped files are
-; below this number, 99 no file below this one is free, 100 until when it waits for a file (/dev/after), 101 the socket it waits for (nt 698) and 102 how often something had happened to that. From 1024 on: the floating point registers, on x86. nt: 687 the first slot, 688 the last, 689 the first free one. No slot is the number 0.
+; below this number, 99 no file below this one is free, 100 until when it waits for a file (/dev/after), 101 the socket it waits for (nt 698) and 102 how often something had happened to that. 103: there is no room for a piece of so many bytes from va-far on (0: not known), 104 the piece taken last, if that was so already before it. From 1024 on: the floating point registers, on x86. nt: 687 the first slot, 688 the last, 689 the first free one. No slot is the number 0.
 
 (publish (defn pw :doc "Word i of slot s; 0 of none." :in ((s u64) (i u64)) :out (v u64) :eff (dev) :total true :body (if (= s 0) 0 (pk64 (+% (shl s 11) (*% 8 i))))))
 (publish (defn pw! :in ((s u64) (i u64) (v u64)) :out (u unit) :eff (dev) :total true :body (if (= s 0) () (po64 (+% (shl s 11) (*% 8 i)) v))))
@@ -575,21 +575,24 @@
   :body (let ((c (pw p 97)) (at (+% (rg-find p a) 1)))
     (if (or (>= c 4294967295) (not (tw-room k p 92 (*% 2 c) 2))) false
       (do (loop ((i c)) :dec (i) (if (or (<= i at) (= i 0)) () (do (tw! p 92 (*% 2 i) (tw p 92 (*% 2 (- i 1)))) (tw! p 92 (+% (*% 2 i) 1) (tw p 92 (+% (*% 2 (- i 1)) 1))) (recur (- i 1)))))
-          (tw! p 92 (*% 2 at) a) (tw! p 92 (+% (*% 2 at) 1) n) (pw! p 97 (+% c 1)) true)))))
+          (tw! p 92 (*% 2 at) a) (tw! p 92 (+% (*% 2 at) 1) n) (pw! p 97 (+% c 1)) (pw! p 104 a) true)))))
 (publish (defn rg-drop :doc "The piece of process p that begins at a is one no more." :in ((p u64) (a u64)) :out (u unit) :eff (dev) :total true
   :body (let ((i (rg-find p a)) (c (pw p 97)))
     (if (or (>= i c) (!= (tw p 92 (*% 2 i)) a)) ()
-      (do (loop ((j i) (left c)) :dec (left) (if (or (= left 0) (>= (+% j 1) c)) () (do (tw! p 92 (*% 2 j) (tw p 92 (+% (*% 2 j) 2))) (tw! p 92 (+% (*% 2 j) 1) (tw p 92 (+% (*% 2 j) 3))) (recur (+% j 1) (- left 1)))))
+      (do (if (= a (pw p 104)) () (pw! p 103 0)) (pw! p 104 0)
+          (loop ((j i) (left c)) :dec (left) (if (or (= left 0) (>= (+% j 1) c)) () (do (tw! p 92 (*% 2 j) (tw p 92 (+% (*% 2 j) 2))) (tw! p 92 (+% (*% 2 j) 1) (tw p 92 (+% (*% 2 j) 3))) (recur (+% j 1) (- left 1)))))
           (pw! p 97 (-% c 1)))))))
+(publish (defn rg-n :doc "How many bytes piece i of process p has. (The low bits of that word say where 1 MiB of it is no memory, sys-mprotect: 0 nowhere, 1 at its start, else 2 to that power from there.)" :in ((p u64) (i u64)) :out (n u64) :eff (dev) :total true :body (bit-and (tw p 92 (+% (*% 2 i) 1)) 18446744073709547520)))
 (publish (defn in-region :doc "Is va in memory the program at hand took with mmap?" :rgn (r) :in ((k (& r kst)) (va u64)) :out (y bool) :eff (dev) :total true
-  :body (let ((p (grp k))) (let ((i (rg-find p va))) (if (= i 18446744073709551615) false (< (-% va (bit-and (tw p 92 (*% 2 i)) 18446744073709551614)) (tw p 92 (+% (*% 2 i) 1))))))))
+  :body (let ((p (grp k))) (let ((i (rg-find p va))) (if (= i 18446744073709551615) false (let ((o (-% va (bit-and (tw p 92 (*% 2 i)) 18446744073709551614))) (g (bit-and (tw p 92 (+% (*% 2 i) 1)) 63)))
+    (and (< o (rg-n p i)) (or (= g 0) (>= (-% o (the u64 (if (= g 1) 0 (shl 1 g)))) 1048576)))))))))
 
 (publish (defn in-loaded :doc "Do the n bytes at va reach into code the program at hand has loaded (load-fn of Ki: below 4 GiB, memory it took with mmap and made code with mprotect)?" :rgn (r) :in ((k (& r kst)) (va u64) (n u64)) :out (y bool) :eff (dev) :total true
   :body (if (or (>= va 4294967296) (= n 0)) false (let ((p (grp k)))
     ; from the last piece that begins before their end down to one that ends before them
     (loop ((i (+% (rg-find p (let ((e (+% va (-% n 1)))) (if (< e va) 18446744073709551615 e))) 1)) (left (the u64 4294967295))) :dec (left)
       (if (or (= i 0) (= left 0)) false
-        (let ((s1 (tw p 92 (*% 2 (-% i 1)))) (m (tw p 92 (+% (*% 2 (-% i 1)) 1))))
+        (let ((s1 (tw p 92 (*% 2 (-% i 1)))) (m (rg-n p (-% i 1))))
           (let ((s (bit-and s1 18446744073709551614)))
             (if (<= (+% s m) va) false (if (!= s1 s) true (recur (-% i 1) (- left 1))))))))))))
 
@@ -1854,15 +1857,15 @@
   :body (let ((ns (if (= (get (. k ctx) 10) 0) (rtc-ns) (*% (hw-time) 100))) (ts (get (. k ctx) 11)))
     (if (and (put-user64 k ts (/ ns 1000000000)) (put-user64 k (+% ts 8) (mod ns 1000000000))) 0 (-% 0 14)))))
 
-(publish (defn hart-gone :doc "Hart h runs slot s and does not stop: it stands in a read of a device that never answers. It is given up (its place in hs is 2^60 + the process, then 1) until it does; the memory of its program stays taken (end-proc)." :rgn (r) :in ((k (&! r kst)) (h u64) (s u64)) :out (u unit) :eff (dev) :total true :pre (< h 8)
+(publish (defn hart-gone :doc "Hart h runs slot s and does not stop: it stands in a read of a device that never answers. It is given up (its place in hs is 2^60 + the process, then 1) until it does; the memory of its program stays taken (end-proc)." :rgn (r) :in ((k (&! r kst)) (h u64) (s u64)) :out (u unit) :eff (dev) :total true :pre (< h 4096)
   :body (do (set-at (. k hs) h (+% 1152921504606846976 (grp-of k s))) (pw! s 84 0))))
 (publish (defn gone-of :doc "Does a hart that was given up stand in program p? It is counted once." :rgn (r) :in ((k (&! r kst)) (p u64)) :out (y bool) :eff () :total true
-  :body (loop ((h (the u64 1)) (y false)) :dec ((- 8 h)) (if (>= h 8) y (if (= (get (. k hs) h) (+% 1152921504606846976 p)) (do (set-at (. k hs) h 1) (recur (+ h 1) true)) (recur (+ h 1) y))))))
+  :body (loop ((h (the u64 1)) (y false)) :dec ((- 4096 h)) (if (or (>= h 4096) (>= h (deref (. k nhart)))) y (if (= (get (. k hs) h) (+% 1152921504606846976 p)) (do (set-at (. k hs) h 1) (recur (+ h 1) true)) (recur (+ h 1) y))))))
 (publish (defn stop-group
   :doc "The slots of process p that run on other harts (the process and its threads) are stopped: the timer of each such hart made due at once, and waited for, 2 s at most (hart-gone); their registers are kept, they run no more."
   :rgn (r) :in ((k (&! r kst)) (p u64)) :out (u unit) :eff (dev div)
-  :body (loop ((h (the u64 1))) :dec ((- 8 h))
-    (if (>= h 8) ()
+  :body (loop ((h (the u64 1))) :dec ((- 4096 h))
+    (if (or (>= h 4096) (>= h (deref (. k nhart)))) ()
       (do (let ((s (get (. k hs) h)))
             (if (and (hart-runs? s) (= (grp-of k s) p))
               (do (hart-until h 0)
@@ -2550,7 +2553,7 @@
           (recur (+ j 1)))))))))
 
 ; what the kernel is at, told by numbers to a program that opens /dev/look with the number of the question as the flags: so the door can say it when the shell does not answer
-(publish (defn look :doc "Answer w: from 2^32 on, of job (w - 2^32) / 8: 0 its state (0 none, 1 checking, 2 compiling, 3 running, 8 it waits), 1 its number, 2 1 if it is a form of /ki (2 a service), 3 bytes said, 4 ms since it began, 5 ms of the processor its program had, 6 0 it may run, 1 it waits, 2 + h it is on processor h, 7 1 if it is a driver. 128 + h: processor h: 0 none, 1 free, 2 at work, 3 given up. 136: the free memory in MiB. 137: how many places for jobs there are. 256: end the forms of /ki that are being done (forms-late)." :rgn (r) :in ((k (&! r kst)) (w u64)) :out (v u64) :eff (dev) :total true
+(publish (defn look :doc "Answer w: from 2^32 on, of job (w - 2^32) / 8: 0 its state (0 none, 1 checking, 2 compiling, 3 running, 8 it waits), 1 its number, 2 1 if it is a form of /ki (2 a service), 3 bytes said, 4 ms since it began, 5 ms of the processor its program had, 6 0 it may run, 1 it waits, 2 + h it is on processor h, 7 1 if it is a driver. 4096 + h, below 8192: processor h: 0 none, 1 free, 2 at work, 3 given up. 136: the free memory in MiB. 137: how many places for jobs there are. 256: end the forms of /ki that are being done (forms-late)." :rgn (r) :in ((k (&! r kst)) (w u64)) :out (v u64) :eff (dev) :total true
   :body (if (>= w 4294967296)
     (let ((j (shr (- w 4294967296) 3)) (i (bit-and w 7)))
       (let ((p (jj k j 1)) (st (jj k j 0)) (now (hw-time)))
@@ -2560,8 +2563,8 @@
             (if (= i 5) (/ (pw p 11) 10000)
             (if (= i 7) (pw p 88)
               (let ((h (pw p 84))) (if (!= h 0) (+% h 1) (if (= (pw p 9) 0) 0 1))))))))))))))
-    (if (< w 128) (-% 0 22) (if (< w 136)
-      (let ((h (- w 128))) (if (>= h (deref (. k nhart))) 0 (if (= h 0) 2 (let ((q (get (. k hs) h))) (if (= q 0) 1 (if (hart-runs? q) 2 3))))))
+    (if (< w 128) (-% 0 22) (if (and (>= w 4096) (< w 8192))
+      (let ((h (- w 4096))) (if (>= h (deref (. k nhart))) 0 (if (= h 0) 2 (let ((q (get (. k hs) h))) (if (= q 0) 1 (if (hart-runs? q) 2 3))))))
       (if (= w 136) (shr (deref (. k nfree)) 8) (if (= w 137) (jobs k)
         (if (= w 256) (do (set-at (. k nt) 752 1) 0) (-% 0 22)))))))))
 
@@ -2842,19 +2845,19 @@
 
 (publish (defn pstate :doc "The state of slot p: 0 none, 1 runs, 2 ended." :rgn (r) :in ((k (& r kst)) (p u64)) :out (s u64) :eff (dev) :total true :body (pw p 0)))
 
-; ---- several harts: hart 0 is the kernel's; harts 1 to 7 (as many as qemu has, -smp) run the processes and threads,
+; ---- several harts: hart 0 is the kernel's; harts from 1 on (as many as the machine has, 4095 at most) run the processes and threads,
 ; each given its registers by hw-start and taken back with what stopped it by hw-hart (kic's start-up keeps them
-; waiting at their mailboxes); a hart done wakes hart 0 (its software interrupt). hs: 0..7 the slot each hart runs
-; (0 none, 1 it was given up, 2^60 + the process it was given up with: hart-gone), 296 + h when hart h was given it, 304 + h when its slice ends. The registers of a slot that a hart runs are in
+; waiting at their mailboxes); a hart done wakes hart 0 (its software interrupt). hs: h the slot hart h runs
+; (0 none, 1 it was given up, 2^60 + the process it was given up with: hart-gone), 4096 + h when hart h was given it, 8192 + h when its slice ends. The registers of a slot that a hart runs are in
 ; pctx, 68 words a hart. With nhart 1 hart 0 is alone and runs them itself (step)
 
 (publish (defn hart-runs? :doc "Is v, of hs, a slot?" :in ((v u64)) :out (y bool) :eff () :total true :body (and (> v 1) (< v 1152921504606846976))))
-(publish (defn hart-on :doc "Hart h (1 to 7) runs slot q from now on." :rgn (r) :in ((k (&! r kst)) (h u64) (q u64)) :out (u unit) :eff (dev) :total true :pre (< h 8)
+(publish (defn hart-on :doc "Hart h (from 1 on) runs slot q from now on." :rgn (r) :in ((k (&! r kst)) (h u64) (q u64)) :out (u unit) :eff (dev) :total true :pre (< h 4096)
   :body (do (loop ((i (the u64 0))) :dec ((- 68 i)) (if (>= i 68) () (do (set-at (. k pctx) (+ (* 68 h) i) (pw q (+ 16 i))) (recur (+ i 1)))))
             (set-at (. k hs) h q) (pw! q 84 (+ h 1))
-            (hart-until h (get (. k hs) (+ 304 h)))
+            (hart-until h (get (. k hs) (+ 8192 h)))
             (let ((ok (hw-start h (. k pctx) (* 68 h)))) ()))))
-(publish (defn hart-off :doc "Hart h does not run slot q any more: its registers are the slot's again." :rgn (r) :in ((k (&! r kst)) (h u64) (q u64)) :out (u unit) :eff (dev) :total true :pre (< h 8)
+(publish (defn hart-off :doc "Hart h does not run slot q any more: its registers are the slot's again." :rgn (r) :in ((k (&! r kst)) (h u64) (q u64)) :out (u unit) :eff (dev) :total true :pre (< h 4096)
   :body (do (loop ((i (the u64 0))) :dec ((- 68 i)) (if (>= i 68) () (do (pw! q (+ 16 i) (get (. k pctx) (+ (* 68 h) i))) (recur (+ i 1)))))
             (set-at (. k hs) h 0) (pw! q 84 0))))
 
@@ -2872,12 +2875,12 @@
 (publish (defn own-slot :doc "The slot after p that hart 0 is to run itself; 0 if there is none. Where there are other harts it passes over the drivers (word 88), which are not for it." :rgn (r) :in ((k (& r kst)) (p u64)) :out (q u64) :eff (dev) :total true
   :body (next-slot k p false (> (deref (. k nhart)) 1))))
 
-(publish (defn hart-slice :doc "Hart h was given its slot at t, for quantum." :rgn (r) :in ((k (&! r kst)) (h u64) (t u64) (quantum u64)) :out (u unit) :eff () :total true :pre (< h 8) :body (do (set-at (. k hs) (+ 296 h) t) (set-at (. k hs) (+ 304 h) (+% t quantum)))))
+(publish (defn hart-slice :doc "Hart h was given its slot at t, for quantum." :rgn (r) :in ((k (&! r kst)) (h u64) (t u64) (quantum u64)) :out (u unit) :eff () :total true :pre (< h 4096) :body (do (set-at (. k hs) (+ 4096 h) t) (set-at (. k hs) (+ 8192 h) (+% t quantum)))))
 (publish (defn hart-give
   :doc "Give each hart that is idle the next slot that may run and runs nowhere, after the one given last: its slice from now (the hart's timer)."
   :rgn (r) :in ((k (&! r kst)) (quantum u64)) :out (u unit) :eff (dev) :total true
-  :body (loop ((h (the u64 1))) :dec ((- 8 h))
-    (if (or (>= h 8) (>= h (deref (. k nhart)))) ()
+  :body (loop ((h (the u64 1))) :dec ((- 4096 h))
+    (if (or (>= h 4096) (>= h (deref (. k nhart)))) ()
       (if (!= (get (. k hs) h) 0) (recur (+ h 1))
         (let ((q (next-slot k (deref (. k last)) (and (> h 1) (= (+ h 1) (deref (. k nhart)))) false)))
           (if (= q 0) ()      ; none for the other harts either
@@ -3010,21 +3013,43 @@
   :body (loop ((a a0) (i (let ((x (rg-find p a0))) (if (= x 18446744073709551615) 0 x))) (left (the u64 4294967295))) :dec (left)
     (if (or (= left 0) (or (> a 139637976727552) (> (+% a n) 139637976727552))) 0      ; va-end
       (if (and (< a (va-far)) (> (+% a n) 274810793984)) (if only 0 (recur (va-far) i (- left 1)))      ; stack-lo
-      (if (and (< a 18691697672192) (> (+% a n) 18141941858304)) (if only 0 (recur 18691697672192 i (- left 1)))      ; hw-win?
+      (if (and (hw-win? 18141941858304) (and (< a 18691697672192) (> (+% a n) 18141941858304))) (if only 0 (recur 18691697672192 i (- left 1)))      ; hw-win?
         (if (>= i (pw p 97)) a
-          (let ((s (bit-and (tw p 92 (*% 2 i)) 18446744073709551614)) (m (tw p 92 (+% (*% 2 i) 1))))
+          (let ((s (bit-and (tw p 92 (*% 2 i)) 18446744073709551614)) (m (rg-n p i)))
             (if (<= (+% s m) a) (recur a (+% i 1) (- left 1))
               (if (>= s (+% a n)) a (if only 0 (recur (+% s m) (+% i 1) (- left 1)))))))))))))
+(publish (defn mmap-far
+  :doc "Where process p has n bytes free from va-far on (0: nowhere): behind its last piece, or else in the first gap that is large enough. A thread of Ki asks for its addresses in halves until it gets some: what was refused is refused at once (word 103) until a piece is given back."
+  :in ((p u64) (n u64)) :out (a u64) :eff (dev) :total true
+  :body (let ((no (pw p 103)) (c (pw p 97)))
+    (if (and (!= no 0) (>= n no)) 0
+      (let ((e (if (= c 0) 0 (+% (bit-and (tw p 92 (*% 2 (-% c 1))) 18446744073709551614) (rg-n p (-% c 1))))))
+        (let ((a (mmap-at p (max2 e (va-far)) n false)))
+          (if (!= a 0) a
+            (let ((b (mmap-at p (va-far) n false))) (do (if (= b 0) (do (pw! p 103 n) (pw! p 104 0)) ()) b)))))))))
+(publish (defn untouched?
+  :doc "Has the program at hand no page in [a, e)? Then none of its threads can have one in its TLB, and none has to be stopped before that is given back."
+  :rgn (r) :in ((k (& r kst)) (a u64) (e u64)) :out (y bool) :eff (dev) :total true
+  :body (loop ((va a) (left (the u64 4096))) :dec (left)
+    (if (>= va e) true (if (= left 0) false
+      (let ((e3 (pk64 (+% (get (. k m) 1) (* 8 (bit-and (shr va 39) 511))))))
+        (if (= (bit-and e3 1) 0) (recur (+% (bit-and va 18446743523953737728) 549755813888) (- left 1))
+      (let ((e2 (pk64 (+% (pte-pa e3) (* 8 (bit-and (shr va 30) 511))))))
+        (if (= (bit-and e2 1) 0) (recur (+% (bit-and va 18446744072635809792) 1073741824) (- left 1))
+          (let ((e1 (pk64 (+% (pte-pa e2) (* 8 (bit-and (shr va 21) 511))))))
+            (if (= (bit-and e1 1) 0) (recur (+% (bit-and va 18446744073707454464) 2097152) (- left 1))
+              (if (= (bit-and (pk64 (+% (pte-pa e1) (* 8 (bit-and (shr va 12) 511)))) 1) 0) (recur (+% va 4096) (- left 1)) false))))))))))))
 (publish (defn sys-mmap
-  :doc "mmap(addr, n, prot, flags, fd, off) of memory of no file (MAP_ANONYMOUS; of a file: mmap-file), where the kernel finds room from 4 GiB up (addr is not heeded, but with MAP_FIXED_NOREPLACE: the 176 GiB at 64 GiB a program of Ki asks for at its start, for its arrays and the cells of box, and the memory of load-fn below 4 GiB), its pages zero and given as they are touched: where it is, or -12 (ENOMEM) with no room (16 TiB from va-far on, where goes what is larger than 2 GiB, as the 128 GiB a thread of Ki asks for), -17 (EEXIST) for a place that is taken."
+  :doc "mmap(addr, n, prot, flags, fd, off) of memory of no file (MAP_ANONYMOUS; of a file: mmap-file), its pages zero and given as they are touched: where it is, from 4 GiB up, or, larger than 2 GiB, from va-far on, or -12 (ENOMEM) with no room. addr is heeded with MAP_FIXED_NOREPLACE only (what a program of Ki asks for at its start, for its arrays and the cells of box: 32 TiB at 16 TiB, 176 GiB at 64 GiB; the memory of load-fn, below 4 GiB): there, or -17 (EEXIST) if that is taken."
   :rgn (r) :in ((k (&! r kst))) :out (a u64) :eff (dev) :total true
-  :body (let ((n (bit-and (+% (get (. k ctx) 11) 4095) 18446744073709547520)) (fl (get (. k ctx) 13)) (gp (grp k)) (here (get (. k ctx) 10)) (big (and (= (get (. k ctx) 10) 68719476736) (!= (bit-and fl 1048576) 0))) (low (and (!= (bit-and fl 1048576) 0) (and (= (bit-and (get (. k ctx) 10) 4095) 0) (and (>= (get (. k ctx) 10) 65536) (< (get (. k ctx) 10) 4294967296))))))
+  :body (let ((n (bit-and (+% (get (. k ctx) 11) 4095) 18446744073709547520)) (fl (get (. k ctx) 13)) (gp (grp k)) (here (get (. k ctx) 10)))
+    (let ((fix (!= (bit-and fl 1048576) 0)))
     (if (= (bit-and fl 32) 0) (-% 0 19)
-      (if (or (= n 0) (> n (if big 188978561024 139637976727552))) (-% 0 12)
-        (let ((at (mmap-at gp (the u64 (if big 68719476736 (if low here (if (> n 2147483648) (va-far) 4294967296)))) n (or big low))))
-          ; the 128 GiB of a thread come from the first 64 TiB: then one gets 1 GiB (Ki asks for that next), and of those there is room for tens of thousands
-          (if (or (or (= at 0) (and (not big) (and (>= n 68719476736) (and (< n 1099511627776) (> (+% at n) 70368744177664))))) (and low (or (> (+% at n) 4294967296) (in-code k at n)))) (-% 0 (the u64 (if low 17 12)))
-            (if (rg-put k gp at n) at (-% 0 12)))))))))
+      (if (or (= n 0) (> n 139637976727552)) (-% 0 12)
+      (if (and fix (or (!= (bit-and here 4095) 0) (< here 65536))) (-% 0 22)
+        (let ((at (if (and (not fix) (> n 2147483648)) (mmap-far gp n) (mmap-at gp (the u64 (if fix here 4294967296)) n fix))))
+          (if (or (= at 0) (and (< at 4294967296) (or (> (+% at n) 4294967296) (in-code k at n)))) (-% 0 (the u64 (if fix 17 12)))
+            (if (rg-put k gp at n) at (-% 0 12)))))))))))
 
 (publish (defn sys-fstat
   :doc "fstat(fd, st): the 128 bytes of a stat, of which only the kind of the file (st_mode) and its length (st_size) are told: 0, or -9 (EBADF) for no file of fs."
@@ -3073,25 +3098,30 @@
   :rgn (r) :in ((k (&! r kst))) :out (z u64) :eff (dev div)
   :body (let ((a (get (. k ctx) 10)) (n (bit-and (+% (get (. k ctx) 11) 4095) 18446744073709547520)) (gp (grp k)))
     (if (or (!= (bit-and a 4095) 0) (= n 0) (> a 139637976727552) (> n 139637976727552) (> (+ a n) 139637976727552) (in-code k a n)) (-% 0 22)
-      (do (stop-group k gp)      ; no thread of the program runs on another hart with the pages freed still in its TLB
+      (do (if (untouched? k a (+ a n)) () (stop-group k gp))      ; no thread of the program runs on another hart with the pages freed still in its TLB
           (free-range k a (+ a n))
           (map-drop k gp a n)
           (rg-drop gp a)
           0)))))
 
 (publish (defn sys-mprotect
-  :doc "mprotect(addr, n, PROT_READ | PROT_EXEC) of all of a piece of memory from mmap below 4 GiB, as load-fn of Ki asks for it when the code is there: from now on it is read and run, and written no more (in-loaded): 0, or -22 (EINVAL) for anything else."
+  :doc "mprotect(addr, n, PROT_READ | PROT_EXEC) of all of a piece of memory from mmap below 4 GiB, as load-fn of Ki asks for it when the code is there: from now on it is read and run, and written no more (in-loaded). Or mprotect(addr, 1 MiB, PROT_NONE), as Ki asks for it under each stack: no memory from now on (rg-n), at the start of a piece or a power of two from there. 0, or -22 (EINVAL) for anything else."
   :rgn (r) :in ((k (&! r kst))) :out (z u64) :eff (dev div)
   :body (let ((a (get (. k ctx) 10)) (n (bit-and (+% (get (. k ctx) 11) 4095) 18446744073709547520)) (gp (grp k)))
     (let ((x (rg-find gp a)))
-      (if (or (= x 18446744073709551615) (or (!= (tw gp 92 (*% 2 x)) a) (!= (tw gp 92 (+% (*% 2 x) 1)) n))) (-% 0 22) (if (or (!= (get (. k ctx) 12) 5) (or (= n 0) (or (!= (bit-and a 4095) 0) (>= a 4294967296)))) (-% 0 22)
+      (if (and (= (get (. k ctx) 12) 0) (and (= n 1048576) (!= x 18446744073709551615)))
+        (let ((o (-% a (bit-and (tw gp 92 (*% 2 x)) 18446744073709551614))) (m (rg-n gp x)))
+          (let ((e (if (= o 0) (the u64 1) (loop ((i (the u64 12))) :dec ((- 63 i)) (if (>= i 63) 0 (if (= (shl 1 i) o) i (recur (+ i 1))))))))
+            (if (or (= e 0) (or (>= o m) (< (-% m o) n))) (-% 0 22)
+              (do (if (untouched? k a (+% a n)) () (stop-group k gp)) (free-range k a (+% a n)) (tw! gp 92 (+% (*% 2 x) 1) (bit-or m e)) 0))))
+      (if (or (= x 18446744073709551615) (or (!= (tw gp 92 (*% 2 x)) a) (!= (rg-n gp x) n))) (-% 0 22) (if (or (!= (get (. k ctx) 12) 5) (or (= n 0) (or (!= (bit-and a 4095) 0) (>= a 4294967296)))) (-% 0 22)
         (do (stop-group k gp)      ; as sys-munmap
             (tw! gp 92 (*% 2 x) (bit-or a 1))
             (loop ((o (the u64 0)) (left (shr n 12))) :dec (left)
               (if (= left 0) ()
                 (do (let ((e (walk k (+% a o) false))) (if (= e 0) () (let ((v (pk64 e))) (if (= (bit-and v 1) 0) () (po64 e (pte-rx (pte-pa v)))))))
                     (recur (+% o 4096) (- left 1)))))
-            0)))))))
+            0))))))))
 
 (publish (defn own-file
   :doc "The file of fs that is open as fd of the program at hand; 64 if there is none, or one it may not write to."
@@ -3161,7 +3191,7 @@
                 (do (if (!= (fget k (+% (*% 3 fd) 2)) 0) (fd-close k fd) ())
                     (recur (+ fd 1)))))
             (if (gone-of k p) () (if (!= (get (. k m) 1) 0) (unmap k (get (. k m) 1) 3) ()))
-            (set-at (. k m) 1 0) (set-at (. k m) 0 2) (set-at (. k m) 8 code) (pw! p 85 0) (pw! p 96 0) (pw! p 97 0) (pw! p 98 0) (pw! p 99 0)
+            (set-at (. k m) 1 0) (set-at (. k m) 0 2) (set-at (. k m) 8 code) (pw! p 85 0) (pw! p 96 0) (pw! p 97 0) (pw! p 98 0) (pw! p 99 0) (pw! p 103 0) (pw! p 104 0)
             (tab-free k (+% (shl p 11) 720)) (tab-free k (+% (shl p 11) 736)) (tab-free k (+% (shl p 11) 752))
             (swap-out k p))))
 
@@ -4039,9 +4069,9 @@
               (let ((o (out-of k qj ql))) (do (hart-off k h q)
                   (set! (. k out) o)
                   (swap-in k q) (set! (. k cur) q)
-                  (let ((w (on-trap k q tmp c (get (. k hs) (+ 296 h)))))
+                  (let ((w (on-trap k q tmp c (get (. k hs) (+ 4096 h)))))
                     (do (if (= w 0)
-                          (if (>= (hw-time) (get (. k hs) (+ 304 h))) (swap-out k q)      ; its slice is over: a program that does one call after another may never see the timer
+                          (if (>= (hw-time) (get (. k hs) (+ 8192 h))) (swap-out k q)      ; its slice is over: a program that does one call after another may never see the timer
                           ; on with what is left of its slice: the hart's timer is put off whenever it stops
                           (do (swap-out k q) (hart-on k h q)))
                           (if (= w 2) (if (>= qj 4294967295) (pw! ql 0 0) (job-next k qj ql kic tmp)) ()))
@@ -4063,7 +4093,7 @@
 (publish (defn drivers-end
   :doc "When every processor but the kernel's own was given up, no driver can run any more (hart 0 does not run them): those that may run are ended, so that nobody waits for them for ever."
   :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div io heap (err oom))
-  :body (if (loop ((h (the u64 1))) :dec ((- 8 h)) (if (or (>= h 8) (>= h (deref (. k nhart)))) false (let ((q (get (. k hs) h))) (if (or (= q 0) (hart-runs? q)) true (recur (+ h 1)))))) ()
+  :body (if (loop ((h (the u64 1))) :dec ((- 4096 h)) (if (or (>= h 4096) (>= h (deref (. k nhart)))) false (let ((q (get (. k hs) h))) (if (or (= q 0) (hart-runs? q)) true (recur (+ h 1)))))) ()
     (loop ((j (the u64 0)))
       (if (>= j (jobs k)) ()
         (let ((st (jj k j 0)) (p (jj k j 1)))
@@ -4088,12 +4118,12 @@
   ; nt 624: when this was looked at last, 625: since when the kernel has been looking all the time: while it was away itself (a snapshot on a slow stick) it took no hart back
   :body (let ((now (hw-time))) (do (if (< (-% now (get (. k nt) 624)) 5000000) () (set-at (. k nt) 625 now)) (set-at (. k nt) 624 now)
    (loop ((h (the u64 1)))
-    (if (or (>= h 8) (>= h (deref (. k nhart)))) ()
+    (if (or (>= h 4096) (>= h (deref (. k nhart)))) ()
       (let ((q (get (. k hs) h)))
         (do
           (if (= q 0) ()
           (if (not (hart-runs? q)) (if (= (hw-hart h) 18446744073709551615) () (do (set-at (. k hs) h 0) (say "hart ") (say-num h) (say " has come back") (os-put 10)))
-          (if (or (<= (-% now (get (. k nt) 625)) 20000000) (<= now (+% (get (. k hs) (+ 304 h)) 20000000))) ()
+          (if (or (<= (-% now (get (. k nt) 625)) 20000000) (<= now (+% (get (. k hs) (+ 8192 h)) 20000000))) ()
             (let ((ql (grp-of k q)))
               (let ((qj (job-of k ql)))
                 (let ((o (out-of k qj ql))) (do
@@ -4183,12 +4213,12 @@
   :body
   (region g
     (let ((k (new g (kst (new-arr g 16 (the u64 0)) (new-arr g 68 (the u64 0))
-                         (new-arr g 544 (the u64 0))
+                         (new-arr g 278528 (the u64 0))
                          (new-arr g 32 (the u64 0))
                          (new-arr g 1024 (the u64 0))
                          (new-arr g 2048 (the u8 0)) (new-arr g 2048 (the u8 0))
                          (new-arr g 4096 (the u8 0))
-                         (new-arr g 312 (the u64 0))
+                         (new-arr g 12288 (the u64 0))
                          0 4294967295 4294967295 0 0 1 0 0)))
           (tmp (new-arr g 4096 (the u8 0))))
       (do
@@ -4200,8 +4230,8 @@
           (do (say "net: none") (os-put 10)))
         (if (rng-init k) (do (say "rng: there is one") (os-put 10)) (do (say "rng: none (/dev/random fails)") (os-put 10)))
         (let ((t (/ (rtc-ns) 1000000000))) (do (say "time: ") (say-num t) (say " s since 1970") (os-put 10)))
-        ; the harts: those kic's start-up keeps waiting (qemu -smp, up to 8)
-        (let ((nh (loop ((h (the u64 1))) :dec ((- 8 h)) (if (or (>= h 8) (= (hw-hart h) 18446744073709551613)) h (recur (+ h 1))))))
+        ; the harts: those kic's start-up keeps waiting (qemu -smp; 4096 with hart 0 at most)
+        (let ((nh (loop ((h (the u64 1))) :dec ((- 4096 h)) (if (or (>= h 4096) (= (hw-hart h) 18446744073709551613)) h (recur (+ h 1))))))
           (do (set! (. k nhart) nh)
               (say "harts: ") (say-num nh) (if (> nh 1) (do (say " (hart 0 the kernel's, ") (say-num (- nh 1)) (say " to run programs)")) ()) (os-put 10)))
         ; the free frames (from 0xC4000000 to 0xF0000000 on this machine); the shell waits for no job

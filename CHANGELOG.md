@@ -3,6 +3,15 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.1.2 (2026-12-30)
+
+Written in Ki 0.59.2, which it needs to be built.
+
+- **Processors**: as many as the machine has, up to 4093 on x86-64 and 4095 on RISC-V (8 before). A kernel that was started by an older one, by an update, has 8 at most until the machine is started again.
+- **Threads**: some 3000 in one program at the same time, and the first thread has 16 TiB of addresses for its arrays (128 GiB in an image with drivers). A thread starts faster: none of the others is stopped for it.
+- A recursion without an end stops at the end of its stack, also where the machine has more memory than that.
+- `(look (+ 4096 h))` is processor h (`(+ 128 h)` before).
+
 ## 0.1.1 (2026-12-29)
 
 **No numbers to run into.** What the kernel had a fixed number of is bound by the memory of the machine only:

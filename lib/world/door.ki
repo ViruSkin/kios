@@ -140,15 +140,15 @@
       (let ((e (if (>= at 2) (put-n o (put-s o d ", on processor ") (- at 2)) (put-s o d (if (= at 1) ", waits" ", may run")))))
         (put-s o e (if (= (look (+ 4294967303 (* 8 j))) 1) ", a driver\n" "\n")))))))))))
 (publish (defn door-now :doc "What the machine is at, into o: its processors, then a line for each form that is being done and each service. Asked of the kernel, so it is there when the shell does not answer." :rgn (o) :in ((o (&! o (arr u8)))) :out (n u64) :eff (div fs heap (err oom))
-  :body (let ((n0 (loop ((h (the u64 0)) (n (put-s o 0 "processors:"))) (if (>= h 8) n
-              (recur (+ h 1) (let ((s (look (+ 128 h)))) (if (= s 0) n (put-s o n (if (= s 1) " free" (if (= s 2) " works" " GIVEN-UP"))))))))))
+  :body (let ((n0 (loop ((h (the u64 0)) (n (put-s o 0 "processors:"))) (if (>= h 4096) n
+              (recur (+ h 1) (let ((s (look (+ 4096 h)))) (if (= s 0) n (put-s o n (if (= s 1) " free" (if (= s 2) " works" " GIVEN-UP"))))))))))
     (loop ((j (the u64 0)) (n (put-s o (put-n o (put-s o n0 "\nfree memory, MiB: ") (look 136)) "\n"))) (if (>= j (look 137)) n
       (recur (+ j 1) (door-job o n j)))))))
 (publish (defn door-sys :doc "The owner asks about the machine: b[0..n) is {do} and perhaps {name}. The answer is what the shell says to the form it stands for." :rgn (h) :in ((c u64) (b (& h (arr u8))) (n u64)) :out (st u64) :eff (div io fs heap (err oom))
   :body (let ((d (js-has b 0 n "do")) (nm (js-has b 0 n "name")))
     ; now and stop ask the kernel, not the shell
     (if (and (< d n) (or (js-is b d n "now") (js-is b d n "stop")))
-      (region r (let ((o (new-arr r (+ 8192 (* 256 (look 137))) (the u8 0)))) (let ((z (if (js-is b d n "stop") (look 256) 0))) (http-send c 200 "text/plain; charset=utf-8" o (if (js-is b d n "stop") (put-s o 0 "the forms that were being done are ended\n") (door-now o))))))
+      (region r (let ((o (new-arr r (+ 65536 (* 256 (look 137))) (the u8 0)))) (let ((z (if (js-is b d n "stop") (look 256) 0))) (http-send c 200 "text/plain; charset=utf-8" o (if (js-is b d n "stop") (put-s o 0 "the forms that were being done are ended\n") (door-now o))))))
     (region r (let ((f (new-arr r 320 (the u8 0))))
       (let ((fn (if (>= d n) 0
                 (cond ((js-is b d n "services") (put-s f 0 "(services)")) ((js-is b d n "machine") (put-s f 0 "(machine)"))

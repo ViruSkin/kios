@@ -1,7 +1,7 @@
 # Build and run
 
-Needs `qemu-system-riscv64`, Python 3 and the [Ki repository](https://github.com/ViruSkin/kilang) next to this one (`../kilang`, or `KILANG=…`), built (`sh examples/build.sh` there; Ki 0.55.0 or later; this version is built with
-0.57.0), and `ki-check` of the same version: from the release of Ki in `PATH`, built in `../kilang/proof` (`lake build`), or named by `KI_CHECK=…`. Not with a later one yet: a thread of Ki 0.59 takes 512 GiB of addresses, so a program could have some 250 at most.
+Needs `qemu-system-riscv64`, Python 3 and the [Ki repository](https://github.com/ViruSkin/kilang) next to this one (`../kilang`, or `KILANG=…`), built (`sh examples/build.sh` there; Ki 0.59.2 or later; this version is built with
+0.59.2), and `ki-check` of the same version: from the release of Ki in `PATH`, built in `../kilang/proof` (`lake build`), or named by `KI_CHECK=…`.
 
 ```sh
 sh build.sh       # out/kernel (the kernel), out/kic (kic for Linux riscv64, which the kernel runs), out/lib.kil (the library of the sessions), out/roots.bin
@@ -45,7 +45,7 @@ line, in `(machine)` and in the panel under Overview:
 
 ```
 ki> (machine)
-kios: 0.1.1, written in Ki 0.57.0
+kios: 0.1.2, written in Ki 0.59.2
 build: 1798533684
 …
 ```
@@ -61,7 +61,7 @@ release: it holds the key its updates are signed with and its owner's token, so 
 - The journals are not encrypted on the disk, and are kept on this machine only. (Decided: the world lives in memory, the disk is a last resort.)
 - Programs cannot read the terminal (only files and connections): the system belongs to the agent, not to someone who types.
 - The shell prints results of type `u64` only; a file a program writes is on the disk only after the next snapshot (`:save`).
-- 8 processors at most (Ki starts no more); 32 000 fields in a journal, names of 60 letters; an answer is 4 GiB long at most, the network has a million machines; the library has 12 MiB of room (2.6 taken; the build says so if it is more). IPv4 only; of TLS only 1.3, with no
+- 4093 processors on x86-64, 4095 on RISC-V; some 3000 threads in a program at the same time (its 47 bits of addresses); 32 000 fields in a journal, names of 60 letters; an answer is 4 GiB long at most, the network has a million machines; the library has 12 MiB of room (2.6 taken; the build says so if it is more). IPv4 only; of TLS only 1.3, with no
   revocation of certificates.
 - `/key/` is in the snapshot on the disk as it is, not encrypted.
 - RISC-V and x86-64 only (`hw-user` is not there for AArch64).
