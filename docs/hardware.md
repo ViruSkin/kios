@@ -1,6 +1,6 @@
 # On a machine of its own (x86-64)
 
-`x86/` is kios for a PC with UEFI: one file, `kios.efi`, that the firmware starts from a disk, a stick or the network. No Linux, no emulator. `x86/over.ki` holds the definitions that take the place of
+`x86/` is kios for a PC with UEFI: one file, `kios.efi`, that the firmware starts from a disk, a stick or the network. No Linux, no emulator. `kernel/x86/over.ki` holds the definitions that take the place of
 those of `kernel.ki`; `pc.ki` finds out about the machine, `nic.ki` is the network card (`igb.ki`, `rtl.ki`, or `usbnet.ki` on USB), `usb.ki` a disk on USB, `dhcp.ki` asks for an address.
 
 What it needs: x86-64 with UEFI, a network card with a cable (or a telephone, below), and to keep anything a disk at SATA (AHCI) or on USB. It was built for a Supermicro X11SSL-F and runs there, and on a laptop from a stick.
@@ -60,7 +60,7 @@ there is then as good as its door: `python3 tools/ki.py http://ADDRESS:8070 out/
 ## A driver written while kios runs
 
 An image made with `HW=1` (`HW=1 sh x86/live.sh`, or `x86/pack.sh`) lets the programs of the session be drivers of devices: `hw.ki` has for them the functions the kernel's own drivers
-stand on (`pci-find`, `pci-bar`, `pr32`, `pw32` and the rest of `x86/pc.ki`), under the same names. A definition is changed by sending it again; nothing is built, put on a stick or started anew.
+stand on (`pci-find`, `pci-bar`, `pr32`, `pw32` and the rest of `kernel/x86/pc.ki`), under the same names. A definition is changed by sending it again; nothing is built, put on a stick or started anew.
 
 ```sh
 python3 tools/ki.py ADDRESS out/live.token driver.ki        # each form of the file done there, what kios says of it here; it stops at the first refused
@@ -81,12 +81,12 @@ are started, and those the world had are in the file `/services.held`.
 ### A network card whose driver is a program
 
 A driver of the session can be the network card of the system: it shares 1052672 bytes of `(hw-ram)` with the kernel, two rings of 256 frames, and gives them to it with
-`(os-open (arr-of u8 47 100 101 118 47 104 119 0) ADDRESS 1)`; how they lie is told at `card-take` in `x86/over.ki`. The program asks for the address (DHCP) itself. If it ends, or stands still for a second or two,
+`(os-open (arr-of u8 47 100 101 118 47 104 119 0) ADDRESS 1)`; how they lie is told at `card-take` in `kernel/x86/over.ki`. The program asks for the address (DHCP) itself. If it ends, or stands still for a second or two,
 the kernel lets the card go, and takes another, or the same again. While there is another card the answer is -16.
 
 ## Wi-Fi
 
-`x86/qca.ki` is such a driver, for Qualcomm QCA6174 (168c:003e), run by `(service wifi (wifi-serve))`. It enters a network with WPA2 and a password (AES), at the rates of 802.11a, up to 54 Mbit/s; not WPA3,
+`drivers/qca.ki` is such a driver, for Qualcomm QCA6174 (168c:003e), run by `(service wifi (wifi-serve))`. It enters a network with WPA2 and a password (AES), at the rates of 802.11a, up to 54 Mbit/s; not WPA3,
 not a hidden network. When it is sent away, or hears nothing for 30 s, it begins anew.
 
 The chip needs a program by Qualcomm, which is not in this repository: `firmware-6.bin` and `board-2.bin` of `ath10k/QCA6174/hw3.0` in linux-firmware, taken apart into `/fw/wifi/fw`, `otp` and `board`.

@@ -48,34 +48,65 @@ Cut the power at any point: what was answered is there, and what was begun and n
 
 ## Two machines, one kernel
 
-`kernel.ki` is written for the machine `virt` of qemu (RISC-V). For x86-64 `x86/overlay.py` puts it together with the drivers and with `x86/over.ki`, whose definitions take the place of those of the same name. Processes, the network
+`kernel.ki` is written for the machine `virt` of qemu (RISC-V). For x86-64 `x86/overlay.py` puts it together with the drivers and with `kernel/x86/over.ki`, whose definitions take the place of those of the same name. Processes, the network
 above the card, the journals and the shell are the same text on both.
 
 ## Where to find what
 
+```
+kernel/            the kernel
+  x86/             what of it is another on a PC
+drivers/           network cards, Wi-Fi, USB
+lib/               the library, compiled into every session
+  base/  net/  crypto/  world/  model/  telegram/  agent/
+apps/assistant/    an example of a program on top
+build.sh  run.sh   the build for RISC-V, and its start in qemu
+x86/               the build for a PC, and how it gets there: a stick, a server, the network
+tools/             what runs on your machine: forms from afar, updates, a run in qemu
+docs/
+```
+
 | File | |
 |---|---|
-| **the kernel** | |
+| **kernel/** | |
 | `kernel.ki` | all of it, in sections: memory, files, network, the disk, the journal's part, processes, harts, system calls, the shell, services |
 | `x86/over.ki` | what is another on a PC: the start, SATA, models on the disk, the place for a new system |
 | `x86/pc.ki` | what the firmware tells, ACPI, PCI |
-| `x86/igb.ki` `rtl.ki` `usbnet.ki` `nic.ki` `dhcp.ki` | network cards: Intel, Realtek, on USB; which one it is; an address |
-| `x86/usb.ki` `qca.ki` | the USB controller and disks on it; Wi-Fi, which is a program and not part of the kernel |
-| `x86/boot.py` | the start code of Ki with what kios adds: a new system on trial, the way back |
-| **the library, in every session** | |
+| **drivers/** | for x86-64; those of qemu's RISC-V machine are in `kernel.ki` |
+| `nic.ki` | the network card, whichever it is |
+| `igb.ki` `rtl.ki` `usbnet.ki` | cards of Intel, of Realtek, on USB |
+| `dhcp.ki` | an address for it |
+| `usb.ki` | the USB controller and disks on it |
+| `qca.ki` | Wi-Fi: a program, not part of the kernel (the module `wifi` of the library) |
+| **lib/base/** | |
 | `sys.ki` `lib.ki` `util.ki` | the system calls; the helpers; the utilities of the shell |
-| `tcp.ki` `fetch.ki` `tlsd.ki` `web.ki` | connections, the web as a client, TLS and HTTP as a server |
-| `crypto.ki` `wg.ki` `net.ki` | cryptography, WireGuard, the private network |
-| `jour.ki` `door.ki` `resident.ki` | the requests of the journals, the doors, the agent |
-| `live.ki` `update.ki` `reach.ki` `hw.ki` | code replaced while it serves, a new system, calling out when nobody can call in, drivers as programs |
-| `model.ki` `llama.ki` | the engine for language models, the server on it |
-| `mtproto.ki` `tl.ki` `telegram.ki` `telegram.tl` | Telegram |
+| `live.ki` `update.ki` `hw.ki` | code replaced while it serves; a new system; drivers as programs |
+| **lib/net/** | |
+| `tcp.ki` `fetch.ki` `gzip.ki` | connections and names; the web as a client; unpacking |
+| `web.ki` | a server of HTTP |
+| `wg.ki` `net.ki` | WireGuard; the private network made with it |
+| `reach.ki` | calling out when nobody can call in |
+| **lib/crypto/** | |
+| `crypto.ki` `tlsd.ki` `roots.pem` | cryptography; TLS as a server; the certificate authorities trusted |
+| **lib/world/** | |
+| `jour.ki` | the journals and their requests |
+| `door.ki` `door.html` | who comes in from outside; the panel |
+| `resident.ki` | the agent that lives there |
+| **lib/model/** | |
+| `model.ki` `llama.ki` | the engine for language models; the server on it |
+| **lib/telegram/** | |
+| `mtproto.ki` `tl.ki` `telegram.tl` `telegram.ki` | the protocol; its data; the table of what can be said; what is read |
+| **lib/agent/** | |
 | `agent.ki` | the agent of the shell |
-| **the rest** | |
-| `door.html` | the panel |
-| `apps/assistant/` | an example of a program on top |
-| `build.sh` `x86/build.sh` `x86/pack.sh` | the builds, and the image of a machine |
-| `x86/live.sh` `x86/server.sh` `x86/pxe.sh` `x86/serve.py` | a stick, a server, a start over the network, the machine that has the updates |
-| `tools/` | `ki.py` forms from afar, `update.py` a new system, `try.py` a run in qemu, `keep.py` the rehearsal of an update, `lib.py` puts the library together |
+| **x86/** | |
+| `build.sh` `overlay.py` `boot.py` `pack.sh` | the build; the kernel put together; the start code with a new system on trial and the way back; the image |
+| `live.sh` `server.sh` `pxe.sh` `serve.py` | a stick; a server; a start over the network; the machine that has the updates |
+| **tools/** | |
+| `lib.py` | puts the library together. The order of the modules is there: a module sees those before it |
+| `ki.py` `update.py` | forms from afar; a new system |
+| `try.py` `keep.py` | a run in qemu; the rehearsal of an update |
+| `proxy.py` | the way to Claude for a key that is not to enter kios |
+
+The rest of the library (JSON, lists, TLS as a client and more) is Ki's own and comes from its repository. To add a module, put `NAME.ki` into a folder of `lib/` and its name into the list in `tools/lib.py`.
 
 Each function has a `:doc` that says what it promises. A comment at the top of a file says why it is there.

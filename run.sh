@@ -1,6 +1,6 @@
 #!/bin/sh
 # Start kios in qemu (after sh build.sh): the shell is on this terminal; :q ends it (or Ctrl-A X).
-# The network is qemu's own (user): kios is 10.0.2.15, this machine 10.0.2.2 (python3 proxy.py: Claude, see lib.ki).
+# The network is qemu's own (user): kios is 10.0.2.15, this machine 10.0.2.2 (python3 tools/proxy.py: Claude, see lib.ki).
 # Port 80 of kios (a service: web.ki) is http://127.0.0.1:8088 on this machine (KIOS_WEB names another port), port 443 (https-serve) https://127.0.0.1:8443 (KIOS_HTTPS).
 # The world is kept on a disk (virtio-blk): disk.img, made at the first start (KIOS_DISK names another).
 # 4 harts (KIOS_HARTS): hart 0 is the kernel's, the others run the programs.

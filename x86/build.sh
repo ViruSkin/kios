@@ -11,7 +11,7 @@ check=${KI_CHECK:-$kilang/proof/.lake/build/bin/ki-check}
 check=$(realpath "$check")
 mkdir -p out/x86
 # the kernel: pc.ki, the drivers, dhcp.ki, then kernel.ki with the definitions of over.ki in place of its own
-python3 x86/overlay.py kernel.ki x86/over.ki x86/pc.ki x86/igb.ki x86/rtl.ki x86/usb.ki x86/usbnet.ki x86/nic.ki x86/dhcp.ki > out/x86/kernel.ki
+python3 x86/overlay.py kernel/kernel.ki kernel/x86/over.ki kernel/x86/pc.ki drivers/igb.ki drivers/rtl.ki drivers/usb.ki drivers/usbnet.ki drivers/nic.ki drivers/dhcp.ki > out/x86/kernel.ki
 "$kic" x86_64 "$kilang/compiler/kic.ki" out/x86/kic & a=$!
 "$kic" x86_64 out/lib.ki out/x86/lib.kil lib & b=$!
 "$kic" x86_64-efi out/x86/kernel.ki out/x86/kernel

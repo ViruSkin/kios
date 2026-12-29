@@ -12,13 +12,13 @@ check=${KI_CHECK:-$kilang/proof/.lake/build/bin/ki-check}
 [ -x "$kic" ] || { echo "there is no $kic: sh examples/build.sh in the repository of Ki, next to this one (docs/build.md)"; exit 1; }
 mkdir -p out
 app=${APP-$(cat .app 2>/dev/null || true)}
-"$kic" riscv64-virt kernel.ki out/kernel
+"$kic" riscv64-virt kernel/kernel.ki out/kernel
 # every check that kic left out of the kernel is shown again by ki-check, the proved checker of Ki (proof/ there: lake build);
 # one it cannot confirm ends the build. It takes half a minute, so what it confirmed last (out/kernel.ok) is not shown again
 # (it runs while the rest is built)
 (
-  "$kic" riscv64-virt kernel.ki out/kernel.txt why 2> out/kernel.why
-  python3 stops.py out/kernel.txt out/kernel.why
+  "$kic" riscv64-virt kernel/kernel.ki out/kernel.txt why 2> out/kernel.why
+  python3 tools/stops.py out/kernel.txt out/kernel.why
   sum=$(cat out/kernel.txt out/kernel.why "$check" | sha256sum)
   if [ "$sum" != "$(cat out/kernel.ok 2>/dev/null)" ]; then
     "$check" out/kernel.txt out/kernel.why
@@ -37,12 +37,12 @@ building=$!
 # :w and apropos find the modules by them
 python3 tools/lib.py "$kilang" $app
 "$kic" riscv64 out/lib.ki out/lib.kil lib
-# the roots of trust (roots.pem: Mozilla's, as curl.se gives them) for TLS: "kiroots1", their length (8 bytes, the lowest
+# the roots of trust (lib/crypto/roots.pem: Mozilla's, as curl.se gives them) for TLS: "kiroots1", their length (8 bytes, the lowest
 # first), then the certificates in DER one after another; qemu puts it at 0xC2E00000 and the kernel makes it /etc/roots.der
 python3 -c '
 import base64, re, struct, sys
 d = b"".join(base64.b64decode("".join(b.split())) for b in re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", "".join(open(p).read() for p in sys.argv[1:]), re.S))
-open("out/roots.bin", "wb").write(b"kiroots1" + struct.pack("<Q", len(d)) + d)' roots.pem $(cat out/app.roots)
+open("out/roots.bin", "wb").write(b"kiroots1" + struct.pack("<Q", len(d)) + d)' lib/crypto/roots.pem $(cat out/app.roots)
 wait $building
 wait $checking
 echo "out/kernel: $(wc -c < out/kernel) bytes, out/kic: $(wc -c < out/kic) bytes, out/lib.kil: $(wc -c < out/lib.kil) bytes, out/roots.bin: $(wc -c < out/roots.bin) bytes"

@@ -252,7 +252,7 @@ ms.push({role:'assistant',content:a})}catch(x){p.textContent=a+' ['+x.message+']
                         (recur (+ k 1))))))))))
       (catch (x model-bad) (do (say-bad (borrow x xq (deref (. xq code)))) 0)))))))
 
-; ---- models of the disk of the machine: (models), (model "NAME"), (model-rm "NAME") are forms of the kernel (x86/over.ki)
+; ---- models of the disk of the machine: (models), (model "NAME"), (model-rm "NAME") are forms of the kernel (kernel/x86/over.ki)
 
 (publish (defn ki-says :doc "Do the form f[0..n) (ki-run): does what came of it begin with s? If not, it is printed." :rgn (g a) :in ((f (& g (arr u8))) (n u64) (s (& a str))) :out (y bool) :eff (div io fs heap (err oom))
   :body (region h (let ((o (new-arr h 4096 (the u8 0)))) (let ((m (ki-run f n o))) (if (ci-is o 0 s) true (do (out-b o 0 m) false)))))))

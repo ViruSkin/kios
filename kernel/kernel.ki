@@ -176,7 +176,7 @@
 (publish (defn s32 :rgn (g) :in ((a (&! g (arr u8))) (i u64) (v u64)) :out (u unit) :eff () :total true :body (do (s16 a i (shr v 16)) (s16 a (+% i 2) v))))
 (publish (defn s48 :rgn (g) :in ((a (&! g (arr u8))) (i u64) (v u64)) :out (u unit) :eff () :total true :body (do (s16 a i (shr v 32)) (s32 a (+% i 2) v))))
 
-; ---- what is of the machine: for x86-64 these, and the devices, are those of x86/over.ki (x86/build.sh)
+; ---- what is of the machine: for x86-64 these, and the devices, are those of kernel/x86/over.ki (x86/build.sh)
 
 (publish (defn arch :doc "The machine programs are compiled for, as kic names it." :in () :out (s (& static str)) :eff () :total true :body "kic riscv64"))
 (publish (defn pte-pa :doc "The physical address of the page or table that an entry of the tables names." :in ((v u64)) :out (a u64) :eff (dev) :total true :body (shl (shr v 10) 12)))
@@ -365,7 +365,7 @@
                 (po64 e (if (in-code k pg 1) (pte-rx f) (pte-rw f)))
                 f))))))))))))
 
-; the memory of devices, for a program that is a driver (x86/over.ki; hw.ki): this machine shows none
+; the memory of devices, for a program that is a driver (kernel/x86/over.ki; hw.ki): this machine shows none
 (publish (defn hw-win? :doc "Is va in the window in which programs see the memory of devices?" :in ((va u64)) :out (y bool) :eff (dev) :total true :body false))
 (publish (defn hw-page :doc "Let the program at hand see the page of the window that va is in (w: it wants to write): 0 if it may not." :rgn (r) :in ((k (&! r kst)) (va u64) (w bool)) :out (ok u64) :eff (dev) :total true :body 0))
 (publish (defn hw-open :doc "What the opening of /dev/hw gives (hw.ki)." :rgn (r) :in ((k (&! r kst)) (pa u64) (n u64)) :out (v u64) :eff (dev) :total true :body (-% 0 19)))

@@ -26,7 +26,7 @@ echo "apps/assistant ../my-agent" > .app         # what APP is when it is not gi
   A comment at the top of the file is what `(modules)` and `apropos` say of it.
 - `pages`: files of `pages/`, JavaScript, the sections it adds to the panel ([panel.md](panel.md)).
 - `services`: what a machine begins with when its image is made by `x86/server.sh`. Of two of one name, the last one counts.
-- `roots`: more certificates (PEM) the machine is to trust, beside those of `roots.pem`.
+- `roots`: more certificates (PEM) the machine is to trust, beside those of `lib/crypto/roots.pem`.
 - `utc`: how many minutes the local time of the owner is ahead of UTC.
 
 All but `name` may be left out.

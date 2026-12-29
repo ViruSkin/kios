@@ -1,9 +1,9 @@
 """out/lib.ki: the library of every session, of the modules of kios, those of Ki and those of the programs on top (APP: directories with an app.json, docs/apps.md).
   python3 tools/lib.py KILANG [APP ...]        build.sh runs it. It writes too: out/app.services (what the image starts with), out/app.roots (more roots of trust)"""
-import json, os, re, sys
+import glob, json, os, re, sys
 apps = [(d, json.load(open(os.path.join(d, "app.json")))) for d in sys.argv[2:]]
 mods = "sys lib crypto util web float buf bytes fmt map vec json text list strs dict nums own-list kept sha base file ed25519 x25519 aead pk tcp hw cert tls http https fetch reach tlsd update live model spec agent jour door llama resident wg net gzip tl mtproto telegram wifi".split()
-path_of = {}
+path_of = {os.path.basename(p)[:-3]: p for p in glob.glob("lib/*/*.ki")}; path_of.update(wifi="drivers/qca.ki", spec="out/spec.ki")      # where each lies: the order is that of mods
 for d, a in apps:
     for m in a.get("modules", []):
         if m in mods: sys.exit("two modules are named " + m)
@@ -11,7 +11,7 @@ for d, a in apps:
 ki = "float buf bytes fmt map vec json text list strs dict nums own-list kept sha base file ed25519 x25519 aead pk cert tls http https".split()      # modules of Ki itself (lib/ there), as they are but for their imports and what sys.ki has
 texts, docs, externs = {}, {}, set()
 for m in mods:
-    path = path_of[m] if m in path_of else "x86/qca.ki" if m == "wifi" else "out/spec.ki" if m == "spec" else sys.argv[1] + "/lib/" + m + ".ki" if m in ki else m + ".ki"
+    path = sys.argv[1] + "/lib/" + m + ".ki" if m in ki else path_of[m]
     text = open(path).read()
     if m in ki: text = re.sub(r"(?m)^\(import .*\)$", "", text)
     # a call of the system is declared once
@@ -19,15 +19,15 @@ for m in mods:
     externs.update(re.findall(r"(?m)^\(publish \(extern (\S+) ", text))
     # a function of a library may be used as a value, so its :pre must be one that can be computed, of unsigned numbers (E-FN-PRE); without it the body checks itself
     if m in ki: text = re.sub(r"(?m)^ +:pre \(and \(>= \w+ -.*$\n", "", text)
-    # its address the Wi-Fi card asks for as the kernel does (x86/dhcp.ki), over its own nic-send and nic-recv
-    if m == "wifi": text = text.replace(";;DHCP\n", re.sub(r"(?m)^\(import .*\)$|^\(publish \(defn say-ip .*$", "", open("x86/dhcp.ki").read()))
-    # a driver in the session has the functions of the kernel's (x86/pc.ki), which see the memory of devices through the window of x86/over.ki
+    # its address the Wi-Fi card asks for as the kernel does (drivers/dhcp.ki), over its own nic-send and nic-recv
+    if m == "wifi": text = text.replace(";;DHCP\n", re.sub(r"(?m)^\(import .*\)$|^\(publish \(defn say-ip .*$", "", open("drivers/dhcp.ki").read()))
+    # a driver in the session has the functions of the kernel's (kernel/x86/pc.ki), which see the memory of devices through the window of kernel/x86/over.ki
     if m == "hw":
-        pc = {x: y for y, x in re.findall(r"(?ms)^(\(publish \(defn ([^\s()]+).*?)(?=^\(publish|^; ----|\Z)", open("x86/pc.ki").read())}
+        pc = {x: y for y, x in re.findall(r"(?ms)^(\(publish \(defn ([^\s()]+).*?)(?=^\(publish|^; ----|\Z)", open("kernel/x86/pc.ki").read())}
         pc["pci-bar"] = re.sub(r"\(let \(\(v \(hw-call.*", "0))))\n", pc["pci-bar"])
         # the 20 ms it waits: so many looks at the device, as the clock would be one effect more than in the kernel
         w = "(let ((t (hw-time))) (loop () (if (< (-% (hw-time) t) 200000) (recur) ())))"
-        if w not in pc["pci-wake"]: sys.exit("pci-wake of x86/pc.ki waits in another way now: see tools/lib.py")
+        if w not in pc["pci-wake"]: sys.exit("pci-wake of kernel/x86/pc.ki waits in another way now: see tools/lib.py")
         pc["pci-wake"] = pc["pci-wake"].replace(w, "(loop ((i (the u64 0))) (if (>= i 200000) () (let ((v (pr32 r))) (recur (+ i 1)))))")
         for x in "pr8 pr16 pr32 pr64 pw8 pw16 pw32 pw64 pwq say say-num say-digits info map-word acpi-find pci-ecam pci-find pci-real pci-bar pci-on pci-cap pci-wake".split():
             text += pc[x].replace("(+% 549755813888 a)", "(+% 18141941858304 a)").replace("1107300352", "18691696623616").replace("1107304448", "18691696627712")
@@ -40,10 +40,10 @@ for m in mods:
     if m == "door":
         page = lambda name, doc, t: "(publish (defn " + name + " :doc \"" + doc + "\" :in () :out (s (& static str)) :eff () :body \"" + t.replace("\\", "\\\\").replace("\"", "\\\"") + "\"))\n"
         js = "".join("// " + p + "\n" + open(os.path.join(d, "pages", p)).read() for d, a in apps for p in a.get("pages", []))
-        text = page("door-page", "The panel: a page for the browser of the owner.", open("door.html").read()) + page("app-pages", "The sections of the panel that the programs on top of kios bring (JavaScript).", js) + text
-    if m == "tl": text = "(publish (defn tl-table :doc \"The table telegram.tl.\" :in () :out (s (& static str)) :eff () :body \"" + open("telegram.tl").read() + "\"))\n" + text
+        text = page("door-page", "The panel: a page for the browser of the owner.", open("lib/world/door.html").read()) + page("app-pages", "The sections of the panel that the programs on top of kios bring (JavaScript).", js) + text
+    if m == "tl": text = "(publish (defn tl-table :doc \"The table telegram.tl.\" :in () :out (s (& static str)) :eff () :body \"" + open("lib/telegram/telegram.tl").read() + "\"))\n" + text
     if m == "jour":
-        for d, a in apps:
+        for _, a in apps:
             if "utc" in a: text = re.sub(r"(defn tz-offset .*:body )\d+\)", lambda x: x[1] + str(a["utc"] * 60 % 2**64) + ")", text)
     texts[m], docs[m] = text, d[0].upper() + d[1:]
 # the forms of a text: (name, the words of the form outside strings and comments)

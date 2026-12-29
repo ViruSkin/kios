@@ -25,7 +25,7 @@ kernel's arrays and the bounds of the numbers in its state (the slot at hand, th
 - the shell, which reads what is typed, and the snapshot.
 
 What a program can reach has no check left either where it is not marked: its traps and its end, the harts, the scheduler, the
-jobs. A check could only stop the kernel there. `stops.py` looks at that in each build: the 219 checks that are left are in 38
+jobs. A check could only stop the kernel there. `tools/stops.py` looks at that in each build: the 219 checks that are left are in 38
 functions of the shell, the disk and the start, and one anywhere else ends the build.
 
 What `:total` does not say: that the answer is right, that a write to an address (`po8`, `po64`) goes where it should, or that

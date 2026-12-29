@@ -15,7 +15,7 @@ ver = (os.environ.get("VERSION") or str(int(time.time()))).encode(); key = open(
 f = [(0xC2000000, open("out/x86/kic", "rb").read()), (0xC2800000, open(os.environ.get("LIB") or "out/x86/lib.kil", "rb").read()), (0xC2E00000, open("out/roots.bin", "rb").read()),
      (0xC2F80000, b"kiupdat1" + struct.pack("<QQQ", len(ver), len(key), int(bool(os.environ.get("HW")))) + ver.ljust(32, b"\0") + key)]
 if os.environ.get("SERVICES"): s = os.environ["SERVICES"].encode() + b"\n"; f.append((0xC2F81000, b"kiservs1" + struct.pack("<Q", len(s)) + s))
-if os.environ.get("FILES"):     # NAME=PATH ...: files it begins with, read only but for keys (first-files in x86/over.ki)
+if os.environ.get("FILES"):     # NAME=PATH ...: files it begins with, read only but for keys (first-files in kernel/x86/over.ki)
     g = [x.split("=", 1) for x in os.environ["FILES"].split()]; h, d = b"kifiles1" + struct.pack("<Q", len(g)), b""
     for n, p in g: c = open(p, "rb").read(); h += n.encode().ljust(64, b"\0") + struct.pack("<QQ", 4096 + len(d), len(c)); d += c + bytes(-len(c) % 4096)
     if len(d) > 1044480 or len(g) > 16 or any(len(n) > 60 for n, p in g): sys.exit("FILES: 16 of them, 1 MiB in all")

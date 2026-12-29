@@ -37,7 +37,7 @@ definitions out of the world too (and is told what uses one it may not take).
 ### Other models
 
 `(agent-run PORT "MODEL" "task")` is the same with another model that speaks the Messages API, behind a gateway:
-`proxy.py --upstream URL` sends every request there, and the key in `ANTHROPIC_API_KEY` goes with it as `x-api-key`.
+`tools/proxy.py --upstream URL` sends every request there, and the key in `ANTHROPIC_API_KEY` goes with it as `x-api-key`.
 Run on real models through such a gateway (2026-12-18), before SPEC.md was given to them:
 
 - `deepseek-flash`: "Define fib (iterative, u64), compute fib 30, check fib 90": 3 turns, 832040 and 2880067194370816120.
@@ -49,7 +49,7 @@ printing numbers, and unbalanced parentheses) and `deepseek-flash` 7. Neither as
 
 ## Claude, through a proxy
 
-A key of the API should not enter kios, so it reaches the API through `proxy.py` on the machine qemu runs on: kios
+A key of the API should not enter kios, so it reaches the API through `tools/proxy.py` on the machine qemu runs on: kios
 sends plain HTTP to
 10.0.2.2:8080, the proxy sends it on over HTTPS and gives the reply back. It reaches only the hosts allowed
 (`api.anthropic.com` unless `--allow` says more), listens on 127.0.0.1 only, and adds the key itself
@@ -65,7 +65,7 @@ word of the form, or of a head it needs), and puts the form's code after the lib
 Messages API (`claude-opus-5-5`) through the proxy and prints the text of the answer:
 
 ```sh
-ANTHROPIC_API_KEY=... python3 proxy.py     # in one terminal
+ANTHROPIC_API_KEY=... python3 tools/proxy.py     # in one terminal
 sh run.sh                                  # in another
 ```
 ```

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """telegram.tl of the schemas Telegram publishes (https://core.telegram.org/schema/json and /schema/mtproto-json): what tl.ki reads and writes by.
-  python3 tools/tl.py API.json MTPROTO.json LAYER > telegram.tl
+  python3 tools/tl.py API.json MTPROTO.json LAYER > lib/telegram/telegram.tl
 A line: the number of a constructor or a method (8 hexadecimal digits), its name, its fields NAME:TYPE. Types: i int, l long, d double, s string, b bytes, q int128,
 Q int256, B Bool, o a value that says itself what it is, V and a type (Vector), v and a type (vector, without its number), # flags; N.BIT? before a type: there only if that bit of the
 Nth flags field is set; t: only that bit. All constructors are here, so that whatever comes can be read. Of the methods only those below: what is not in the table cannot be asked for,

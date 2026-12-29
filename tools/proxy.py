@@ -10,10 +10,10 @@ to that host and gives back the reply (whole, with Content-Length, then closes).
   `ant auth login`) when the request has none. kios never holds it.
 - It listens on 127.0.0.1 only.
 
-    python3 proxy.py                       # port 8080
-    python3 proxy.py --port 8081 --allow api.anthropic.com --allow example.com
-    python3 proxy.py --upstream http://127.0.0.1:9000     # (tests) every request goes there instead
-    ANTHROPIC_API_KEY=... python3 proxy.py --upstream https://gateway/anthropic   # a gateway that speaks the Messages API
+    python3 tools/proxy.py                       # port 8080
+    python3 tools/proxy.py --port 8081 --allow api.anthropic.com --allow example.com
+    python3 tools/proxy.py --upstream http://127.0.0.1:9000     # (tests) every request goes there instead
+    ANTHROPIC_API_KEY=... python3 tools/proxy.py --upstream https://gateway/anthropic   # a gateway that speaks the Messages API
 """
 import argparse, http.server, os, shutil, subprocess, sys, time, urllib.error, urllib.request
 

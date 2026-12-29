@@ -21,23 +21,23 @@ python3 tools/update.py ADDRESS TOKENFILE IMAGE   # a new system into a kios tha
 python3 tools/keep.py OLD NEW 10G   # an update as on a real machine; before one goes to a machine far away
 ```
 
-The build stops at anything the checker does not confirm. Only functions with the effect `dyn` (`live.ki`) may stay unread. The order of the modules is in `tools/lib.py`: a function stands before what calls it.
+The build stops at anything the checker does not confirm. Only functions with the effect `dyn` (`live.ki`) may stay unread. The library is `lib/*/NAME.ki`; the order of the modules is in `tools/lib.py`: a function stands before what calls it.
 
 ## Traps
 
 - The loops of the scheduler run at each waking of a thread: one division too many there took a third of the speed of the model. After a change look at the speed of the model.
-- The cells `nt` are shared by `kernel.ki` and `x86/`: before you take one look for its number in both. Free words of the machine: `kword` in `x86/over.ki`.
+- The cells `nt` are shared by `kernel.ki` and `x86/`: before you take one look for its number in both. Free words of the machine: `kword` in `kernel/x86/over.ki`.
 - The library lies at 0xC2800000 with 6 MB of room (2 taken): the address is in `kernel.ki`, `run.sh`, `x86/pack.sh`.
 - The type `kst` has no room for a field more: new numbers go into the arrays `hs` and `g`.
 - `/ki` (the shell for programs) is for processes, not their threads; the door hands such work to its own process (`door-shell`).
 - Page tables have four levels on both machines; on x86-64 the 512 GiB from 512 GiB on are the kernel's.
-- A disk is asked through `disk-cmd` (`x86/over.ki`), a network card through `nic.ki` and `kword` 30: SATA or USB, Intel, Realtek or on USB (`usbnet.ki`: kind 4, its frames through `net-next` and `net-go`), a program (kind 5: `card-take`; Wi-Fi is one, `x86/qca.ki`, in the library as the module `wifi`). Registers above 512 GiB are seen only through `pci-bar` (`x86/pc.ki`).
+- A disk is asked through `disk-cmd` (`kernel/x86/over.ki`), a network card through `nic.ki` and `kword` 30: SATA or USB, Intel, Realtek or on USB (`usbnet.ki`: kind 4, its frames through `net-next` and `net-go`), a program (kind 5: `card-take`; Wi-Fi is one, `drivers/qca.ki`, in the library as the module `wifi`). Registers above 512 GiB are seen only through `pci-bar` (`kernel/x86/pc.ki`).
 - The journal has no limit and lies in pieces in memory: so programs see it through a window (`av` in `jour.ki`), never `get w` for a word of the log.
 - The start (boot.s) is that of Ki changed by `x86/boot.py`; words 40 to 46 of what the loader tells are its own, 20 to 39 the kernel's (`kword`).
 - What the journal holds in memory may leave it at any `unit-pa` (`kernel.ki`): keep no address from one over another.
 - kios writes only to a disk marked `kidisk0`; do not weaken this.
 - `keep` writes over a boot file only if it looks like kios.
 - `out/update.pem`, `out/owner.token` and what else is in `out/` is not in git, and not to be deleted, printed or committed: without the first a running machine takes no more updates.
-- Telegram is only read: no method that writes goes into `telegram.tl`.
+- Telegram is only read: no method that writes goes into `lib/telegram/telegram.tl`.
 
 What Ki lacks, or gets wrong, goes to its own repository, with the shortest example.

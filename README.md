@@ -71,6 +71,19 @@ sh run.sh                                        # the shell of kios, in this te
 
 [docs/](docs/README.md) has all of it, in the order to read it. The three to begin with: [first steps](docs/start.md), [how it is put together](docs/architecture.md), [your own agent on top](docs/apps.md).
 
+## Layout
+
+| | |
+|---|---|
+| [kernel/](kernel) | the kernel; `x86/` in it: what is another on a PC |
+| [drivers/](drivers) | network cards, Wi-Fi, USB |
+| [lib/](lib) | the library of every session: `base`, `net`, `crypto`, `world` (journals, doors, the resident), `model`, `telegram`, `agent` |
+| [apps/](apps) | programs on top |
+| [x86/](x86) | the build for a PC, sticks, servers, a start over the network |
+| [tools/](tools) | what runs on your machine |
+
+File by file: [how it is put together](docs/architecture.md#where-to-find-what).
+
 ## State
 
 Young: the work of one person and their agents. It runs on a server (Supermicro X11SSL-F) and on a laptop started from a stick, over Wi-Fi. Names and formats still change between versions, and an
@@ -87,5 +100,5 @@ What is missing is listed in [build](docs/build.md#what-is-not-there-yet). Found
 
 ## License
 
-Apache License 2.0, see [LICENSE](LICENSE). Two files are made from the data of others: `roots.pem` is Mozilla's list of certificate authorities as [curl.se](https://curl.se/docs/caextract.html) gives it (MPL 2.0),
+Apache License 2.0, see [LICENSE](LICENSE). Two files are made from the data of others: `lib/crypto/roots.pem` is Mozilla's list of certificate authorities as [curl.se](https://curl.se/docs/caextract.html) gives it (MPL 2.0),
 and `telegram.tl` is made from the schema Telegram publishes. Firmware for the Wi-Fi card is Qualcomm's and is not in this repository.

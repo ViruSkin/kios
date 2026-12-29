@@ -39,7 +39,7 @@ truncate -s ${mb}M "$esp"; mkfs.fat -F 32 -s $(( mb > 512 ? 8 : 1 )) -n KiOS "$e
 export MTOOLS_SKIP_CHECK=1
 mmd -i "$esp" ::/EFI ::/EFI/BOOT; mcopy -i "$esp" $efi ::/EFI/BOOT/BOOTX64.EFI; mcopy -i "$esp" $efi ::/EFI/BOOT/OLD.EFI
 dd if="$esp" of="$to" bs=1M seek=1 conv=notrunc,sparse status=none
-# the mark of kios, and nothing of a world that was there before: of its snapshots (from the first sector on), its models (models-area of x86/over.ki)
+# the mark of kios, and nothing of a world that was there before: of its snapshots (from the first sector on), its models (models-area of kernel/x86/over.ki)
 # and its journal (jour-area of kernel.ki)
 at=$((mb * 2048 + 2048)); n=$(sfdisk -d "$to" | sed -n 's/.*start= *'$at', size= *\([0-9]*\).*/\1/p')
 m=$n; [ $n -lt 2097152 ] || m=$(( (n - n / 4) / 8 * 8 ))

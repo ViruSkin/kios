@@ -426,8 +426,8 @@
     (let ((i (loop ((c (the u64 0))) (let ((i (if (>= c 5) 64 (do (let ((z (q-scan))) ()) (q-pick s 192 n))))) (if (or (< i 64) (>= c 5)) i (recur (+ c 1)))))))
       (if (>= i 64) 2 (let ((v (q-enter i))) (if (!= v 0) v (if (not (q-settle)) 16 (let ((x (w-shake s w 6000))) (if (= x 0) 0 (+ 32 x))))))))))))
 
-; ---- the network carried: DHCP (x86/dhcp.ki, over nic-send and nic-recv), then the frames go between the card and the kernel by way of the memory they share (card-take of
-; x86/over.ki says how it lies), at (w-card)
+; ---- the network carried: DHCP (drivers/dhcp.ki, over nic-send and nic-recv), then the frames go between the card and the kernel by way of the memory they share (card-take of
+; kernel/x86/over.ki says how it lies), at (w-card)
 (publish (defn w-card :in () :out (c u64) :eff (dev) :body (+% (qw) 2097152)))
 (publish (defn w-send :doc "Send the n bytes at (q-room) + 32 to the neighbour mac, as what they are (kind: 8 IPv4, 1544 ARP)." :in ((mac u64) (kind u64) (n u64)) :out (u unit) :eff (io dev div)
   :body (let ((a (q-room))) (do (q-head a 264) (q-mac (+% a 16) mac) (pw32 (+% a 24) 240298) (pw32 (+% a 28) (shl kind 16)) (let ((z (q-send (+ 32 n) 1 16 false))) ())))))

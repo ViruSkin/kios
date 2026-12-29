@@ -22,7 +22,7 @@ ki> (region r (let c (dns-dial "example.com" 443)) (let t (tls-start r c "exampl
 connection that breaks off is an error, not an end; once there are keys nothing counts that is not sealed with them.
 
 The server is checked: its chain of certificates up to a root of trust, their dates, names, purposes and lengths of key,
-its signature over the handshake. The roots are Mozilla's (`roots.pem`, as curl.se gives them): `build.sh` puts them
+its signature over the handshake. The roots are Mozilla's (`lib/crypto/roots.pem`, as curl.se gives them): `build.sh` puts them
 into `/etc/roots.der`. Not checked: revocation (OCSP, CRL). Servers that have only TLS 1.2 are not reached.
 
 `(net-limit c 30)`: from now on no read of the connection `c` and no write to it waits longer than 30 seconds. Under it

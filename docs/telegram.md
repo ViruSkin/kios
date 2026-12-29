@@ -44,5 +44,5 @@ The numbers are those that bots see: a person's as it is, `-N` a group, `-100…
 
 ## The schema
 
-`telegram.tl` is made from the schema Telegram publishes, for one layer (225): `python3 tools/tl.py API.json MTPROTO.json LAYER > telegram.tl`. It has every type, so that any answer can be read, and only the
+`telegram.tl` is made from the schema Telegram publishes, for one layer (225): `python3 tools/tl.py API.json MTPROTO.json LAYER > lib/telegram/telegram.tl`. It has every type, so that any answer can be read, and only the
 methods named in the tool.
