@@ -22,7 +22,10 @@ else:
     env.update(KIOS_DISK='out/tmp/try.img', KIOS_WEB='18088', KIOS_HTTPS='18443'); cmd = ['sh', 'run.sh']
 q = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT, env=env)
 try:
-    time.sleep(18 if x86 else 4)
+    for i in range(400):      # until it asks for a form
+        if b'ki> ' in open('out/tmp/try.out', 'rb').read(): break
+        time.sleep(0.1)
+    time.sleep(0.5)
     for l in forms:
         n, f = l.split('|', 1)
         if f.startswith('$'): print(subprocess.run(f[1:], shell=True, stdout=-1, stderr=-2, text=True, timeout=60).stdout)

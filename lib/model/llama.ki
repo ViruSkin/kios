@@ -5,18 +5,17 @@
 ; serves the model from now on, at each start of the machine too, with the API of OpenAI (POST /v1/chat/completions, GET
 ; /v1/models, /health) and a page to chat with it (GET /). run.sh gives port 8080 of kios to port 8089 of this machine.
 
-(publish (extern os-size :in ((fd u64)) :out (n u64) :eff (fs)))
 
 (publish (defn model-path :doc "The name of the model's file, the first under /model/, into p, ended by a 0 byte (p: 80 bytes): how long it is, 0 if the machine has no model."
   :rgn (g) :in ((p (&! g (arr u8)))) :out (n u64) :eff (div fs heap (err oom))
   :body (region h
-    (let ((d (new-arr h 2 (the u8 47))) (b (new-arr h 131072 (the u8 0))))
+    (let ((d (new-arr h 2 (the u8 47))) (b (new-arr h (dir-len) (the u8 0))))
       (do (set-at d 1 0)
         (let ((fd (os-open d 0 0)))
           (if (> fd 1000000) 0
-            (let ((m (os-dents fd b 0 131072)))
+            (let ((m (dir-read fd b)))
               (do (os-close fd)
-                (if (> m 131072) 0
+                (if (> m (len b)) 0
                   (loop ((at (the u64 0)))
                     (if (>= (+ at 19) m) 0
                       (let ((rl (+ (cast u64 (get b (+ at 16))) (shl (cast u64 (get b (+ at 17))) 8))))
@@ -230,7 +229,7 @@ ms.push({role:'assistant',content:a})}catch(x){p.textContent=a+' ['+x.message+']
   :body (region h (let ((p (new-arr h 80 (the u8 0))))
     (if (> (model-path p) 0) ()
       (do (out-s "no model yet: waiting for one (model-get URL)\n")
-          (loop () (if (> (model-path p) 0) () (do (sleep-ms 500) (recur))))))))))
+          (loop ((seen (the u64 0))) (if (> (model-path p) 0) () (recur (files-after seen 0))))))))))
 (publish (defn llama-serve
   :doc "Serve the model of the machine at port, with a cache of ctx positions (the longest conversation, in tokens), one connection after another. For a service: (service llama (llama-serve 8080 2048)). If the machine has no model yet, it waits for one (model-get). It ends only if it cannot read the model, or the port is taken."
   :in ((port u64) (ctx u64)) :out (n u64) :eff (div io fs heap (err oom))
@@ -239,7 +238,7 @@ ms.push({role:'assistant',content:a})}catch(x){p.textContent=a+' ['+x.message+']
     (try
       (region g
         (let ((d ((rgn model-open g) ctx)))
-          (let ((tz (new g (map (new-arr g (get (. d m) 15) (the u8 0)) 0 (new-arr g (+ 12 (* 12 (+ (get (. d m) 7) (get (. d m) 9)))) (the u64 0)) 0))) (b (new-arr g 1048576 (the u8 0))))
+          (let ((tz (new g (map (new-arr g (get (. d m) 15) (the u8 0)) 0 (new-arr g (+ 12 (* 12 (+ (get (. d m) 7) (get (. d m) 9)))) (the u64 0)) 0))) (b (new-arr g (much) (the u8 0))))
             (do
               (tok-map d tz)
               (set! (. d sd) (random-u64))
@@ -274,7 +273,7 @@ ms.push({role:'assistant',content:a})}catch(x){p.textContent=a+' ['+x.message+']
   :body
   (try
     (region r
-      (let b (new-arr r 1048576 (the u8 0)))
+      (let b (new-arr r (much) (the u8 0)))
       (let f (new-arr r 256 (the u8 0)))
       (let t0 (os-clock))
       (loop ((u (https-parse r url)) (hops (the u64 0)))

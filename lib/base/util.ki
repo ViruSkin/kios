@@ -25,17 +25,24 @@
 (publish (defn path-z :doc "The string s into p from 0, ended by a 0 byte." :rgn (a b) :in ((p (&! a (arr u8))) (s (& b str))) :out (u unit) :eff (div)
   :body (let ((e (put-s p 0 s))) (if (< e (len p)) (set-at p e 0) ()))))
 
+(publish (defn dir-read :doc "The list of all files (os-dents) from the open directory fd into b, all of it if b is as long as dir-len says: how many bytes." :rgn (g) :in ((fd u64) (b (&! g (arr u8)))) :out (n u64) :eff (div fs)
+  :body (loop ((at (the u64 0))) (if (>= at (len b)) at (let ((m (os-dents fd b at (- (len b) at)))) (if (or (= m 0) (> m (- (len b) at))) at (recur (+ at m))))))))
+(publish (defn dir-len :doc "How many bytes b must have for the list of all files (dir-read), with some to spare." :in () :out (n u64) :eff (div fs heap (err oom))
+  :body (region h (let ((d (new-arr h 2 (the u8 47))) (b (new-arr h 65536 (the u8 0))))
+    (do (set-at d 1 0) (let ((fd (os-open d 0 0)))
+      (if (> fd 1000000) 65536
+        (let ((n (loop ((s (the u64 65536))) (let ((m (os-dents fd b 0 65536))) (if (or (= m 0) (> m 65536)) s (recur (+ s m))))))) (do (os-close fd) n)))))))))
 (publish (defn ls
   :doc "List the files: the length of each, its kind (sys: frozen with the system, read only; ker: kept by the kernel, read only; else a file of programs) and its name. How many there are."
   :in () :out (n u64) :eff (div io fs heap (err oom))
   :body (region h
-    (let ((p (new-arr h 2 (the u8 47))) (b (new-arr h 131072 (the u8 0))))
+    (let ((p (new-arr h 2 (the u8 47))) (b (new-arr h (dir-len) (the u8 0))))
       (do (set-at p 1 0)
         (let ((fd (os-open p 0 0)))
           (if (> fd 1000000) 0
-            (let ((m (os-dents fd b 0 131072)))
+            (let ((m (dir-read fd b)))
               (do (os-close fd)
-                (if (> m 131072) 0
+                (if (> m (len b)) 0
                   (loop ((at (the u64 0)) (c (the u64 0)))
                     (if (>= (+ at 19) m) c
                       (let ((rl (+ (cast u64 (get b (+ at 16))) (shl (cast u64 (get b (+ at 17))) 8))) (size (le64 b at)) (kind (shr (le64 b (+ at 8)) 32)))
@@ -361,7 +368,7 @@
   :doc "List what the definition of the world named name uses of the world: each definition it names, with its module (session: one of yours). For one of the session from its form; for one of the library from world-deps (what the library's own code calls: a definition of the session does not change that). How many; 2^64 - 1 if the world has no definition of that name."
   :rgn (a) :in ((name (& a str))) :out (c u64) :eff (div io fs heap (err oom))
   :body (region h
-    (let ((nb (new-arr h (+ (len name) 1) (the u8 0))) (sb (new-arr h 1048576 (the u8 0))) (d (world-deps)))
+    (let ((nb (new-arr h (+ (len name) 1) (the u8 0))) (sb (new-arr h (much) (the u8 0))) (d (world-deps)))
       (let ((nl (put-s nb 0 name)) (sn (read-file "/session.ki" sb)))
         (let ((sf (sess-def sb sn nb 0 nl)))
           (if (< sf sn)
@@ -396,7 +403,7 @@
   :doc "List what uses the definition of the world named name (NAME is used by:, then a line each): the definitions of the library whose code names it (world-deps), with their module, then those of the session whose forms name it. How many; said if nothing does, or if the world has no definition of that name."
   :rgn (a) :in ((name (& a str))) :out (c u64) :eff (div io fs heap (err oom))
   :body (region h
-    (let ((nb (new-arr h (+ (len name) 1) (the u8 0))) (sb (new-arr h 1048576 (the u8 0))) (d (world-deps)))
+    (let ((nb (new-arr h (+ (len name) 1) (the u8 0))) (sb (new-arr h (much) (the u8 0))) (d (world-deps)))
       (let ((nl (put-s nb 0 name)) (sn (read-file "/session.ki" sb)))
         (if (and (>= (sess-def sb sn nb 0 nl) sn) (>= (dep-find d nb 0 nl) (len d))) (do (out-s name) (out-s " is used by:") (os-put 10) (out-s "no definition of that name in the world") (os-put 10) 0)
           (do (out-s name) (out-s " is used by:") (os-put 10)

@@ -1,7 +1,7 @@
 # Build and run
 
 Needs `qemu-system-riscv64`, Python 3 and the [Ki repository](https://github.com/ViruSkin/kilang) next to this one (`../kilang`, or `KILANG=…`), built (`sh examples/build.sh` there; Ki 0.55.0 or later; this version is built with
-0.57.0), and `ki-check` of the same version: from the release of Ki in `PATH`, built in `../kilang/proof` (`lake build`), or named by `KI_CHECK=…`.
+0.57.0), and `ki-check` of the same version: from the release of Ki in `PATH`, built in `../kilang/proof` (`lake build`), or named by `KI_CHECK=…`. Not with a later one yet: a thread of Ki 0.59 takes 512 GiB of addresses, so a program could have some 250 at most.
 
 ```sh
 sh build.sh       # out/kernel (the kernel), out/kic (kic for Linux riscv64, which the kernel runs), out/lib.kil (the library of the sessions), out/roots.bin
@@ -9,7 +9,7 @@ sh run.sh         # the shell on this terminal
 ```
 
 `build.sh` stops if a check that `kic` left out of the kernel is not shown again by `ki-check`, the checker of the Ki
-repository that is proved in Lean (5460 checks, half a minute, only when the kernel has changed).
+repository that is proved in Lean (4321 checks, half a minute, only when the kernel has changed).
 `x86/build.sh` also stops if the machine code of a function of the kernel for x86-64 or of the library is not shown to do what its source says
 (`ki-check code`: 883 and 1476 functions; it is asked only when something has changed. A function that takes in other code while it runs, `live.ki`, may stay unread).
 
@@ -25,7 +25,7 @@ kernel's arrays and the bounds of the numbers in its state (the slot at hand, th
 - the shell, which reads what is typed, and the snapshot.
 
 What a program can reach has no check left either where it is not marked: its traps and its end, the harts, the scheduler, the
-jobs. A check could only stop the kernel there. `tools/stops.py` looks at that in each build: the 219 checks that are left are in 38
+jobs. A check could only stop the kernel there. `tools/stops.py` looks at that in each build: the 184 checks that are left are in 34
 functions of the shell, the disk and the start, and one anywhere else ends the build.
 
 What `:total` does not say: that the answer is right, that a write to an address (`po8`, `po64`) goes where it should, or that
@@ -45,7 +45,7 @@ line, in `(machine)` and in the panel under Overview:
 
 ```
 ki> (machine)
-kios: 0.1.0, written in Ki 0.57.0
+kios: 0.1.1, written in Ki 0.57.0
 build: 1798533684
 …
 ```
@@ -61,7 +61,7 @@ release: it holds the key its updates are signed with and its owner's token, so 
 - The journals are not encrypted on the disk, and are kept on this machine only. (Decided: the world lives in memory, the disk is a last resort.)
 - Programs cannot read the terminal (only files and connections): the system belongs to the agent, not to someone who types.
 - The shell prints results of type `u64` only; a file a program writes is on the disk only after the next snapshot (`:save`).
-- 1024 connections at once in all, 256 files and connections open in a process (its threads share them), IPv4 only; of TLS only 1.3, with no
+- 8 processors at most (Ki starts no more); 32 000 fields in a journal, names of 60 letters; an answer is 4 GiB long at most, the network has a million machines; the library has 12 MiB of room (2.6 taken; the build says so if it is more). IPv4 only; of TLS only 1.3, with no
   revocation of certificates.
 - `/key/` is in the snapshot on the disk as it is, not encrypted.
 - RISC-V and x86-64 only (`hw-user` is not there for AArch64).

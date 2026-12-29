@@ -9,12 +9,13 @@
 ; New code is on trial for its first 8 calls: if the program is stopped in one of them, the service begins again with the last code that
 ; passed (/live/NAME.good), and says so. (live-state "step") tells which one serves. The code is compiled with the text of the session, on /lib.kil.
 
-(publish (defn run-out
-  :doc "Run the program in the file PATH with its arguments, cmd: \"PATH ARGUMENTS\" (blanks between): what it printed, then = and its value, into out; how many bytes. It is a process of its own; it cannot have what this one has open."
-  :rgn (a o) :in ((cmd (& a str)) (out (&! o (arr u8)))) :out (m u64) :eff (div fs heap (err oom))
-  :body (region h (let ((b (new-arr h (+ (len cmd) 8) (the u8 0)))) (let ((n (put-s b (put-s b 0 ":run ") cmd))) (ki-run b n out))))))
+(publish (defn run-out-for
+  :doc "Run the program in the file PATH with its arguments, cmd: \"PATH ARGUMENTS\" (blanks between): what it printed, then = and its value, into out; how many bytes. It is ended after secs seconds (0: never). It is a process of its own; it cannot have what this one has open."
+  :rgn (a o) :in ((cmd (& a str)) (out (&! o (arr u8))) (secs u64)) :out (m u64) :eff (div fs heap (err oom))
+  :body (region h (let ((b (new-arr h (+ (len cmd) 8) (the u8 0)))) (let ((n (put-s b (put-s b 0 ":run ") cmd))) (ki-run-for b n out secs))))))
+(publish (defn run-out :doc "run-out-for with no limit of time." :rgn (a o) :in ((cmd (& a str)) (out (&! o (arr u8)))) :out (m u64) :eff (div fs heap (err oom)) :body (run-out-for cmd out 0)))
 (publish (defn run :doc "run-out, printed." :rgn (a) :in ((cmd (& a str))) :out (m u64) :eff (div io fs heap (err oom))
-  :body (region h (let ((o (new-arr h 65536 (the u8 0)))) (let ((m (run-out cmd o))) (do (out-b o 0 m) m))))))
+  :body (region h (let ((o (new-arr h (much) (the u8 0)))) (let ((m (run-out cmd o))) (do (out-b o 0 m) m))))))
 (publish (defn low :doc "This program gives way: from now on it runs, its threads too, when no other wants the processor (/dev/low)." :in () :out (u unit) :eff (div fs heap (err oom))
   :body (region h (let ((p (new-arr h 16 (the u8 0)))) (do (path-z p "/dev/low") (let ((z (os-open p 0 0))) ()))))))
 
@@ -37,7 +38,7 @@
   :doc "Compile the function name of the session into /live/NAME.code, for the services that serve it (http-live, live-serve): 1 if it was; 0 if not: what kic says is printed and the services go on with what they have."
   :rgn (a) :in ((name (& a str))) :out (ok u64) :eff (div io fs heap (err oom))
   :body (region h
-    (let ((p (new-arr h 96 (the u8 0))) (b (new-arr h 1048576 (the u8 0))) (o (new-arr h 65536 (the u8 0))) (at (live-next name)))
+    (let ((p (new-arr h 96 (the u8 0))) (b (new-arr h (much) (the u8 0))) (o (new-arr h (much) (the u8 0))) (at (live-next name)))
       (let ((n (read-file "/session.ki" b)))
         (let ((n2 (put-s b (put-s b (put-s b n "\n(publish (defn main :in () :out (f (-> (u64) u64 (div io fs heap (err oom)))) :eff () :body ") name) "))\n")))
           (let ((n3 n2) (e1 (live-path p name ".ki")) (fd (os-open p 577 420)))
@@ -115,29 +116,41 @@
     (let ((v (live-site x)))
       (do (if (= (live-trial name 2 0) 0) () (let ((k (live-copy name ".code" ".good" 0))) ())) v)))))
 (publish (defn live-watch :doc "Take each new code for name as it comes (live-take), for as long as the service runs. When there is no room for one more (load-fn's 2: the old code stays where it was), the service ends, and kios starts it again with the new code." :rgn (a) :in ((port u64) (name (& a str)) (at u64)) :out (u unit) :eff (dyn div io fs heap)
-  :body (loop ((at at))
-    (do (try (sleep-ms 250) (catch (e oom) ()))
-      (recur (try (try (let ((x (live-take name at))) (do (if (= x at) () (do (out-s "live: ") (out-s name) (os-put 10))) x)) (catch (e oom) at)) (catch (why u64) (do (if (= why 2) (os-exit 75) ()) at))))))))
+  :body (loop ((at at) (seen (the u64 0)))
+    (let ((now (files-after seen 0)))
+      (recur (try (try (let ((x (live-take name at))) (do (if (= x at) () (do (out-s "live: ") (out-s name) (os-put 10))) x)) (catch (e oom) at)) (catch (why u64) (do (if (= why 2) (os-exit 75) ()) at))) now)))))
 (publish (defn live-first :doc "The code for name to begin with: that of /live/NAME.code, compiled now if there is none or it was made for another library. 0 if it does not compile." :rgn (a) :in ((name (& a str))) :out (at u64) :eff (dyn div io fs heap (err oom))
   :body (let ((x (do (live-back name) (try (live-take name 0) (catch (why u64) 0)))))
     (if (!= x 0) x (if (= (live name) 1) (try (live-take name 0) (catch (why u64) 0)) 0)))))
 
+(publish (defn live-one :doc "http-one with live-call." :rgn (a) :in ((c u64) (name (& a str))) :out (u unit) :eff (dyn div io fs heap)
+  :body (do (try (let ((st (live-call name c))) (region h (let ((z (new-arr h 0 (the u8 0)))) (http-say c z st)))) (catch (e oom) ()))
+            (os-close c))))
 (publish (defn live-work :doc "http-work with live-call." :rgn (a) :in ((port u64) (name (& a str))) :out (u unit) :eff (dyn div io fs heap)
   :body (loop ()
     (let ((c (try (http-accept port) (catch (e oom) 18446744073709551615))))
       (if (> c 1000000) ()
-        (do (try (let ((st (live-call name c))) (region h (let ((z (new-arr h 0 (the u8 0)))) (http-say c z st)))) (catch (e oom) ()))
-            (os-close c)
-            (recur)))))))
+        (do (live-one c name) (recur)))))))
 (publish (defn live-team :doc "2^d of live-work at the same time, each in a thread." :rgn (a) :in ((port u64) (name (& a str)) (d u64)) :out (u unit) :eff (dyn div io fs heap)
   :body (if (= d 0) (live-work port name) (par (live-team port name (- d 1)) (live-team port name (- d 1))))))
-(publish (defn live-all :rgn (a) :in ((port u64) (name (& a str))) :out (u unit) :eff (dyn div io fs heap) :body (par (http-busy port) (live-team port name 3))))
+(publish (defn live-then :rgn (a) :in ((c u64) (port u64) (name (& a str))) :out (u unit) :eff (dyn div io fs heap) :body (do (live-one c name) (live-work port name))))
+(publish (defn live-grow :doc "http-grow with live-call." :rgn (a) :in ((port u64) (name (& a str))) :out (u unit) :eff (dyn div io fs heap)
+  :body (let ((c (try (http-overdue port 20) (catch (e oom) 18446744073709551615))))
+    (if (> c 1000000) ()
+      (par (live-then c port name) (live-grow port name))))))
+(publish (defn live-all :rgn (a) :in ((port u64) (name (& a str))) :out (u unit) :eff (dyn div io fs heap) :body (par (live-team port name 3) (live-grow port name))))
 (publish (defn http-live
   :doc "http-serve with the function of the session named name, which (live name) replaces while it serves. For a service: (service web (http-live 80 \"site\")). It is not restarted when definitions of the session change."
   :rgn (a) :in ((port u64) (name (& a str))) :out (n u64) :eff (dyn div io fs heap (err oom))
   :body (let ((at (live-first name)) (l (http-listen port)))
     (if (> l 1000000) (do (out-s "cannot listen at port ") (out-n port) (os-put 10) (- 0 port))
       (do (par (live-watch port name at) (live-all port name)) 0)))))
+(publish (defn live-nap :doc "Wait ms, or until there is another code for name than at." :rgn (a) :in ((name (& a str)) (at u64) (ms u64)) :out (u unit) :eff (div io fs heap)
+  :body (let ((end (+ (os-clock) (* ms 1000000))))
+    (loop ((seen (the u64 0)))
+      (let ((now (os-clock)))
+        (if (or (>= now end) (try (let ((x (live-now name))) (and (!= x 0) (!= x at))) (catch (e oom) false))) ()
+          (recur (files-after seen (+ 1 (/ (- end now) 1000000))))))))))
 (publish (defn live-serve
   :doc "Live by the function of the session named name, (u64) -> u64: it is called again and again, with what the call before gave (0 the first time), and gives how many ms to wait before the next one. (live name) replaces it between two calls. For a service: (service clock (live-serve \"step\")). What it is to remember is kept with with-kept. If there is no code that compiles, it stops, and is started again later."
   :rgn (a) :in ((name (& a str))) :out (n u64) :eff (dyn div io fs heap (err oom))
@@ -147,4 +160,4 @@
         (let ((a2 (try (try (live-take name at) (catch (e oom) at)) (catch (why u64) (do (if (= why 2) (os-exit 75) ()) at)))))
           (do (if (= a2 at) () (do (out-s "live: ") (out-s name) (os-put 10)))
               (let ((v (live-call name x)))
-                (do (if (= v 0) () (sleep-ms (min2 v 3600000))) (recur a2 v))))))))))
+                (do (if (= v 0) () (live-nap name a2 (min2 v 31536000000))) (recur a2 v))))))))))

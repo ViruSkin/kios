@@ -36,7 +36,7 @@ for name in sys.argv[3:] or ['-']:
     for f in parts(name.split('=')[0], open(name.split('=', 1)[1], 'rb').read()) if name[0] == '/' and '=' in name else forms(sys.stdin.read() if name == '-' else open(name).read()):
         if f.startswith('(import '): continue           # everything is there already
         q = urllib.request.Request(at + '/ki', data=f.encode(), headers={'Authorization': 'Bearer ' + token})
-        try: a = urllib.request.urlopen(q, timeout=620, context=ssl._create_unverified_context()).read().decode(errors='replace').strip()
+        try: a = urllib.request.urlopen(q, context=ssl._create_unverified_context()).read().decode(errors='replace').strip()
         except urllib.error.HTTPError as e: sys.exit('%d %s' % (e.code, e.read().decode(errors='replace').strip()))
         m = re.match(r'\((?:publish \()?def\w+ ([^\s()]+)', f); print((m[1] + ': ' if m else '> ' + f[:100].replace('\n', ' ') + '\n') + a, flush=True)
         if f.startswith('(region r (let ((p (new-arr r 64 ') and a != '= 0': sys.exit('the file was not written')

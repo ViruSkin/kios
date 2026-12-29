@@ -32,6 +32,6 @@ writes the settings, tasks, triggers, notes, skills, spaces, pages or outbox.
 **The shell.** `POST /ki`, for the owner only: the body is a form of Ki, done as if it were typed at the console; the answer is what kios says to it. `tools/ki.py` sends the forms of a file.
 
 **The machine.** `POST /sys`, for the owner only: `{"do":"services"}`, `log` (with `name`), `machine`, `files`, `again` (start it anew). These go by the shell. Two do not, and answer when it is held by a form that does not end:
-`{"do":"now"}` tells what each processor and each form is at, `{"do":"stop"}` ends the forms that are being done (`python3 tools/ki.py ADDRESS TOKENFILE now`, or `stop`). A form that is not done after 9 minutes, or 4 times
-the processor time of `:limit` if that is more, is ended by the kernel. `GET /app.js` gives the
+`{"do":"now"}` tells what each processor and each form is at, `{"do":"stop"}` ends the forms that are being done (`python3 tools/ki.py ADDRESS TOKENFILE now`, or `stop`). Forms are done side by side, each as long as it takes, and the answer
+is all that it said. `GET /app.js` gives the
 sections of the programs on top.

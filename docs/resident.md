@@ -13,7 +13,7 @@ requests of [journal.md](journal.md); its answer goes to `outbox`. What it wrote
   (marked outside) or a draft, but no task, note, trigger or skill, and change nothing. If the owner speaks and the model looks at
   such an entry, it may do all but triggers, spaces and skills. Of what came from outside, the first message of any other work has
   only the names.
-- If the model does not answer, it tries again after 30 s, then ever later up to 10 minutes, or as soon as something is written; the
+- If the model does not answer, it tries again after 5 s, then ever later up to 30 s, or as soon as something is written; the
   owner is told once. A request the model refuses three times is given up.
 - It cannot write to `inbox`, `outbox`, `handled`, `settings` or `adapters`. To other people it writes only `drafts`: the owner sends them.
 - Who it is, what it knows of the world and how it speaks is not in the system but in the journal `settings`, one entry a setting, the last one counts:

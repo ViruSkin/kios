@@ -12,8 +12,8 @@
 (publish (defn http-accept :doc "Wait for the next connection that came to port and has said something: its file, or above 2^63 if nothing listens there." :in ((port u64)) :out (c u64) :eff (div fs heap (err oom))
   :body (region h (let ((p (new-arr h 64 (the u8 0)))) (let ((e (put-n p (put-s p 0 "/net/accept/") port))) (os-open p 0 0))))))
 
-(publish (defn http-overdue :doc "Wait for a connection to port that has waited 5 s for someone to take it: its file, or above 2^63 if nothing listens there." :in ((port u64)) :out (c u64) :eff (div fs heap (err oom))
-  :body (region h (let ((p (new-arr h 64 (the u8 0)))) (let ((e (put-n p (put-s p 0 "/net/waited/") port))) (os-open p 0 0))))))
+(publish (defn http-overdue :doc "Wait for a connection to port that has waited ms for someone to take it (0: 5 s): its file, or above 2^63 if nothing listens there." :in ((port u64) (ms u64)) :out (c u64) :eff (div fs heap (err oom))
+  :body (region h (let ((p (new-arr h 64 (the u8 0)))) (let ((e (put-n p (put-s p 0 "/net/waited/") port))) (os-open p ms 0))))))
 
 (publish (defn http-line :doc "How long the first line of the request in b[0..n) is without its HTTP/1.1: the method, a blank and the target (GET /hello?x=1)." :rgn (g) :in ((b (& g (arr u8))) (n u64)) :out (e u64) :eff (div)
   :body (let ((e (http-line-end b 0 n)))
@@ -102,13 +102,13 @@
   :doc "Go through the files under /www/: with want 0 write a list of links to them into o from at, and give where it ends; with want 1 the length of the one named p (ended by a 0 byte), 2^64 - 1 if there is none."
   :rgn (g a) :in ((o (&! g (arr u8))) (at u64) (want u64) (p (& a (arr u8)))) :out (r u64) :eff (div fs heap (err oom))
   :body (region h
-    (let ((d (new-arr h 2 (the u8 47))) (b (new-arr h 131072 (the u8 0))) (none (the u64 (if (= want 1) 18446744073709551615 at))))
+    (let ((d (new-arr h 2 (the u8 47))) (b (new-arr h (dir-len) (the u8 0))) (none (the u64 (if (= want 1) 18446744073709551615 at))))
       (do (set-at d 1 0)
         (let ((fd (os-open d 0 0)))
           (if (> fd 1000000) none
-            (let ((m (os-dents fd b 0 131072)))
+            (let ((m (dir-read fd b)))
               (do (os-close fd)
-                (if (> m 131072) none
+                (if (> m (len b)) none
                   (loop ((x (the u64 0)) (e none))
                     (if (>= (+ x 19) m) e
                       (let ((rl (+ (cast u64 (get b (+ x 16))) (shl (cast u64 (get b (+ x 17))) 8))))
@@ -123,7 +123,7 @@
                                     (recur (+ x rl) (put-s o (put-n o (put-s o q2 "</a> ") (le64 b x)) " bytes</li>\n")))))))))))))))))))))
 
 (publish (defn http-front :doc "Answer on c with the page of a kios that has no /www/index.html: the time and the files under /www/." :in ((c u64)) :out (st u64) :eff (div fs heap (err oom))
-  :body (region h (let ((b (new-arr h 16384 (the u8 0))) (z (new-arr h 1 (the u8 0))))
+  :body (region h (let ((b (new-arr h (much) (the u8 0))) (z (new-arr h 1 (the u8 0))))
     (let ((e (put-s b 0 "<!doctype html><meta charset=utf-8><title>kios</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:40em;margin:3em auto;padding:0 1em}</style><h1>kios</h1><p>This page is served by an operating system written in Ki. Its clock says ")))
       (let ((e2 (put-s b (put-n b e (unix-time)) " s since 1970.</p><p>A file named <code>/www/index.html</code> would take the place of this page. Files here:</p><ul>")))
         (let ((n (put-s b (http-files b e2 0 z) "</ul>\n"))) (http-send c 200 "text/html; charset=utf-8" b n))))))))
@@ -135,9 +135,9 @@
     (if (= n 0) (http-text c 400 "text/plain" "400 Bad Request\n")
     (if (not (or isget ishead)) (http-text c 405 "text/plain" "405 Method Not Allowed\n")
       (region h
-        (let ((p (new-arr h 80 (the u8 0))) (o (new-arr h 65536 (the u8 0))))
-          (let ((q (loop ((i (the u64 (if isget 4 5))) (q (put-s p 0 "/www"))) (if (or (>= i e) (>= q 62) (= (bt b i) 63)) (if (= (bt p (- q 1)) 47) (put-s p q "index.html") q) (recur (+ i 1) (put-b p q (cast u64 (get b i))))))))
-            (let ((sz (if (> q 62) 18446744073709551615 (http-files o 0 1 p))))
+        (let ((p (new-arr h (+ e 32) (the u8 0))) (o (new-arr h 65536 (the u8 0))))
+          (let ((q (loop ((i (the u64 (if isget 4 5))) (q (put-s p 0 "/www"))) (if (or (>= i e) (= (bt b i) 63)) (if (= (bt p (- q 1)) 47) (put-s p q "index.html") q) (recur (+ i 1) (put-b p q (cast u64 (get b i))))))))
+            (let ((sz (http-files o 0 1 p)))
               (if (= sz 18446744073709551615)
                 (if (and (web-ends p q "/index.html") (= q 15)) (http-front c) (http-text c 404 "text/plain" "404 Not Found\n"))
                 (let ((f (os-open p 0 0)))
@@ -149,34 +149,32 @@
                       (do (os-close f) (if ok 200 0)))))))))))))))
 
 (publish (defn http-site :doc "The site that is the files under /www/ (http-file), for http-serve." :in ((c u64)) :out (st u64) :eff (div io fs heap (err oom))
-  :body (region h (let ((b (new-arr h 8192 (the u8 0)))) (let ((n (http-request c b))) (http-file c b n))))))
+  :body (region h (let ((b (new-arr h (much) (the u8 0)))) (let ((n (http-request c b))) (http-file c b n))))))
 
+(publish (defn http-one :doc "Give the connection c to site, write its status to the output, close it." :in ((c u64) (site (-> (u64) u64 (div io fs heap (err oom))))) :out (u unit) :eff (div io fs heap)
+  :body (do (try (let ((st (site c))) (region h (let ((z (new-arr h 0 (the u8 0)))) (http-say c z st)))) (catch (e oom) ()))
+            (os-close c))))
 (publish (defn http-work
   :doc "Take the connections that come to port one after another: each is given to site, its status written to the output, then closed. It ends when nothing listens at port any more."
   :in ((port u64) (site (-> (u64) u64 (div io fs heap (err oom))))) :out (u unit) :eff (div io fs heap)
   :body (loop ()
     (let ((c (try (http-accept port) (catch (e oom) 18446744073709551615))))
       (if (> c 1000000) ()
-        (do (try (let ((st (site c))) (region h (let ((z (new-arr h 0 (the u8 0)))) (http-say c z st)))) (catch (e oom) ()))
-            (os-close c)
-            (recur)))))))
-
-(publish (defn http-busy :doc "Answer 503 to the connections to port that have waited 5 s with no one free to serve them. It ends when nothing listens at port any more." :in ((port u64)) :out (u unit) :eff (div fs heap)
-  :body (loop ()
-    (let ((c (try (http-overdue port) (catch (e oom) 18446744073709551615))))
-      (if (> c 1000000) ()
-        (do (try (region h (let ((z (new-arr h 0 (the u8 0)))) (http-say c z (http-text c 503 "text/plain" "503 Service Unavailable: busy, try again\n")))) (catch (e oom) ()))
-            (os-close c)
-            (recur)))))))
+        (do (http-one c site) (recur)))))))
 
 (publish (defn http-team :doc "2^d of http-work at the same time, each in a thread." :in ((port u64) (site (-> (u64) u64 (div io fs heap (err oom)))) (d u64)) :out (u unit) :eff (div io fs heap)
   :body (if (= d 0) (http-work port site) (par (http-team port site (- d 1)) (http-team port site (- d 1))))))
+(publish (defn http-then :doc "http-one with c, then http-work." :in ((c u64) (port u64) (site (-> (u64) u64 (div io fs heap (err oom))))) :out (u unit) :eff (div io fs heap) :body (do (http-one c site) (http-work port site))))
+(publish (defn http-grow :doc "When a connection to port waited 20 ms and all who serve are busy, there is one more of them from then on, for that connection first: so there is no number of connections served at the same time but what the memory holds, and no more threads than there were connections. It ends when nothing listens at port any more." :in ((port u64) (site (-> (u64) u64 (div io fs heap (err oom))))) :out (u unit) :eff (div io fs heap)
+  :body (let ((c (try (http-overdue port 20) (catch (e oom) 18446744073709551615))))
+    (if (> c 1000000) ()
+      (par (http-then c port site) (http-grow port site))))))
 
-(publish (defn http-serve-n :doc "http-serve with 2^d connections served at the same time." :in ((port u64) (site (-> (u64) u64 (div io fs heap (err oom)))) (d u64)) :out (n u64) :eff (div io fs heap (err oom))
+(publish (defn http-serve-n :doc "http-serve with 2^d threads to begin with (more come as they are needed: http-grow)." :in ((port u64) (site (-> (u64) u64 (div io fs heap (err oom)))) (d u64)) :out (n u64) :eff (div io fs heap (err oom))
   :body (let ((l (http-listen port)))
     (if (> l 1000000) (do (out-s "cannot listen at port ") (out-n port) (os-put 10) (- 0 port))
-      (do (par (http-busy port) (http-team port site d)) 0)))))
+      (do (par (http-team port site d) (http-grow port site)) 0)))))
 (publish (defn http-serve
-  :doc "Listen at port and give each connection to the function site, which reads the request and answers (see http-site); then close it. 8 are served at the same time, each by a thread, so that a slow one does not hold the others; more wait for their turn, and get 503 after 5 s. If site aborts, its connection is closed, the others are served to the end, and the service goes on in a new process. It does not end, but for a port that cannot be listened at: then it stops (an abort), so that a service tries again."
+  :doc "Listen at port and give each connection to the function site, which reads the request and answers (see http-site); then close it. Each is served by a thread of its own, 8 to begin with and as many more as there are connections at the same time (http-grow), so that a slow one does not hold the others. If site aborts, its connection is closed, the others are served to the end, and the service goes on in a new process. It does not end, but for a port that cannot be listened at: then it stops (an abort), so that a service tries again."
   :in ((port u64) (site (-> (u64) u64 (div io fs heap (err oom))))) :out (n u64) :eff (div io fs heap (err oom))
   :body (http-serve-n port site 3)))

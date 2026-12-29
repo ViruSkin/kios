@@ -15,7 +15,7 @@ How kios differs from the quick reference below:
 - A web server (web.ki): (service web (http-serve 80 http-site)) serves the files whose names begin with /www/ (put-file \"/www/index.html\" \"<h1>Hi</h1>\"). For pages of your own give http-serve a function instead of http-site, its head exactly (defn site :in ((c u64)) :out (st u64) :eff (div io fs heap (err oom)) :body (region r (let ((b (new-arr r 8192 (the u8 0)))) (let ((n (http-request c b))) (if (http-is b n \"GET /hello\") (http-text c 200 \"text/plain\" \"hello\") (http-file c b n)))))): http-request reads the request (0 if none came whole; its body begins at (http-head-end b n)), http-text answers with a string, (http-send c 200 \"text/html; charset=utf-8\" o m) with the bytes o[0..m), http-file with the file under /www the path names. The user sees port 80 of kios at http://127.0.0.1:8088 on their machine.
 - What is to be kept for good goes into journals (jour.ki): entries are added, never changed or erased, and are on the disk when the call returns; files are not, until the next snapshot. A request is JSON, with ' for \\\" in a Ki string: (world \"{'do':'journals'}\") lists them; (journal \"weight\" \"what it is for\" \"{'day':'date','kg':'decimal'}\") defines one; 'do' is one of add, change, find, total, search, entry, history, after. In a program: (world-do q n out). See (funs \"jour\").
 - An expression you run must be of type u64; for a bool, (if b 1 0).
-- A program that has more than 30 s of the processor or takes more than 256 MiB of memory is stopped (you see stopped: and the limit).
+- A program may take as long and as much memory as it needs; only a limit set with :limit stops it (you see stopped: and the limit).
 - Often missed: unit is the type of (), set-at, os-put, and of a loop or if whose branches give (). A loop run for its effect inside do ends with (), not 0: (do (loop ((j k)) (if (>= j n) () (do (set-at a j 1) (recur (+ j k))))) next).
 
 "))
@@ -177,7 +177,7 @@ How kios differs from the quick reference below:
                     (let ((id (js-key resp i n "id")) (inp (js-key resp i n "input")))
                       (let ((cd (js-key resp inp n "code")))
                         (let ((cn (if (< cd n) (js-text resp (+ cd 1) n code 0) 0)))
-                          (let ((m (ki-run code cn out)))
+                          (let ((m (ki-run-for code cn out 3600)))
                             (do (say-str "» ") (say-arr code 0 cn) (os-put 10)
                                 (say-arr out 0 m)
                                 (let ((r1 (put-s res (if (= rn 0) rn (put-s res rn ",")) "{\"type\":\"tool_result\",\"tool_use_id\":")))
@@ -188,14 +188,13 @@ How kios differs from the quick reference below:
             (recur (if (and (< e n) (= (get resp e) 44)) (js-ws resp (+ e 1) n) e) rn2))))))))
 
 (publish (defn agent-run
-  :doc "Work on task with model (claude-opus-5-5, or another that speaks the Messages API) through proxy.py at port, with the tool ki, until it answers without the tool (30 turns at most). The conversation is kept and sent whole each turn, the replies as they came (thinking included). The result: how many turns (0 if the first could not be made)."
+  :doc "Work on task with model (claude-opus-5-5, or another that speaks the Messages API) through proxy.py at port, with the tool ki, until it answers without the tool (as many turns as it takes). The conversation is kept and sent whole each turn, the replies as they came (thinking included). The result: how many turns (0 if the first could not be made)."
   :rgn (a b) :in ((port u64) (model (& b str)) (task (& a str))) :out (turns u64) :eff (div io fs heap (err oom))
   :body (region h
-    (let ((hist (new-arr h 1048576 (the u8 0))) (req (new-arr h 1179648 (the u8 0))) (resp (new-arr h 1048576 (the u8 0)))
-          (head (new-arr h 1024 (the u8 0))) (code (new-arr h 65536 (the u8 0))) (out (new-arr h 65536 (the u8 0))) (res (new-arr h 262144 (the u8 0))))
+    (let ((hist (new-arr h (much) (the u8 0))) (req (new-arr h (much) (the u8 0))) (resp (new-arr h (much) (the u8 0)))
+          (head (new-arr h 1024 (the u8 0))) (code (new-arr h (much) (the u8 0))) (out (new-arr h (much) (the u8 0))) (res (new-arr h (much) (the u8 0))))
       (let ((hn0 (put-s hist (put-json hist (put-s hist 0 "{\"role\":\"user\",\"content\":\"") task) "\"}")))
         (loop ((hn hn0) (turn (the u64 1)))
-          (if (> turn 30) (do (say-str "agent: 30 turns, stopped") (os-put 10) 30)
             (let ((rn (put-s req (put-arr req (put-s req (put-s req (put-s req (let ((q0 (spec-at 0))) (put-json-spec req (put-json req (put-s req (put-s req (put-s req 0 "{\"model\":\"") model) "\",\"max_tokens\":16000,\"system\":\"") (agent-system)) q0 (spec-end q0))) "\",\"tools\":") (agent-tools)) ",\"messages\":[") hist 0 hn) "]}")))
               (let ((n (messages-post port req rn head resp)))
                 (let ((st (http-status resp n)) (bs (http-body resp n)))
@@ -212,7 +211,7 @@ How kios differs from the quick reference below:
                                   (recur (put-s hist (put-arr hist (put-s hist hn2 ",{\"role\":\"user\",\"content\":[") res 0 tn) "]}") (+ turn 1))
                                   (do (if (js-is resp sr n "end_turn") ()
                                         (do (say-str "agent: stopped: ") (say-arr resp sr (js-skip resp sr n)) (os-put 10)))
-                                      turn)))))))))))))))))))
+                                      turn))))))))))))))))))
 
 (publish (defn agent-at :doc "agent-run with Claude (claude-opus-5-5)." :rgn (a) :in ((port u64) (task (& a str))) :out (turns u64) :eff (div io fs heap (err oom))
   :body (agent-run port "claude-opus-5-5" task)))

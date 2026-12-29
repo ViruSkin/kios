@@ -24,7 +24,7 @@ sh run.sh
 `APP` is the program on top; without it there is the bare system. The build takes a minute, most of it for the proofs. Then:
 
 ```
-kios: 0.1.0, written in Ki 0.57.0
+kios: 0.1.1, written in Ki 0.57.0
 …
 harts: 4 (hart 0 the kernel's, 3 to run programs)
 lib.kil: 2582004 bytes, 1515 functions
@@ -129,6 +129,6 @@ python3 tools/update.py ADDRESS out/live.token out/x86/kios-live.efi          # 
 | `there is no ki-check` | it is in the release of Ki, see 1; `KI_CHECK=/path/to/ki-check` names another |
 | the build says something is not confirmed | `kic` and `ki-check` are of different versions, or Ki is newer than this kios knows: open an issue with the line |
 | `(rejected …)` | `:code` is explained in Ki's SPEC.md; `:line` is that of what you typed |
-| `stopped: it had 30 s of the processor` | the limit of a form: `:limit 300 1024` gives it 300 s and 1 GiB |
+| `stopped: it had 30 s of the processor` | somebody set a limit: `:limit 0 0` takes it away |
 | a service does not run | `(services)`, then `(service-log NAME)` |
 | the resident is silent | `(service-log resident)`; mostly the key or the name of the model |

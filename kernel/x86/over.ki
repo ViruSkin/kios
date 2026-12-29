@@ -65,7 +65,7 @@
                   (loop ((i (the u64 0))) :dec ((- 8 i)) (if (>= i 8) () (do (po64 (+ 3288330240 (* 8 i)) (get o (+ 2 i))) (recur (+ i 1))))) ())
                 (kword! 22 (-% (* 1000000000 (efi-time)) (* 100 (/ (info 13) (/ (info 5) 10000000)))))
                 ; behind it the model, then, if there is much memory (6 GiB behind it), the memory for programs and the journal (jour-room), a quarter of it
-                ; (6 GiB at most; of more than 68 GiB all but 48), and 128 MiB for the system that is to start in place of this one (next-place)
+                ; (of more than 68 GiB all but 48), and 128 MiB for the system that is to start in place of this one (next-place)
                 ; an image made for drivers (HW, x86/pack.sh) has 66 MiB for them: 2 with what the loader tells, then 64 to be shared with a device. They are below
                 ; 4 GiB, where every device can reach, at the end of the largest free piece there; at the end of this one if there is none
                 (let ((end (if (= (pk64 3271032856) 0) end (let ((low (hw-low r))) (let ((p (if (!= low 0) low (* 2097152 (/ (- end 69206016) 2097152))))) (do
@@ -74,7 +74,7 @@
                        (loop ((i (the u64 0))) (if (or (>= i 4096) (>= (* 8 i) (info 3))) () (do (pw64 (+ p (+ 4096 (* 8 i))) (map-word i)) (recur (+ i 1)))))
                        (pw64 (+ p 3200) (+ p 2097152)) (kword! 31 p) (if (!= low 0) end p)))))))
                 (let ((left (if (> end (+ r 1207959552)) (- end (+ r 1207959552)) 0)))
-                  (let ((f (if (< left 6442450944) 0 (if (> left 73014444032) (- left 51539607552) (min2 6442450944 (* 1048576 (/ left 4194304)))))))
+                  (let ((f (if (< left 6442450944) 0 (if (> left 73014444032) (- left 51539607552) (* 1048576 (/ left 4194304))))))
                     (let ((fe (* 4096 (/ (-% (- end 134217728) (kd)) 4096))))
                       (do (kword! 12 (if (= f 0) left (- left (+ f 134217728)))) (kword! 13 (if (= f 0) 3288334336 (-% fe f))) (kword! 14 (if (= f 0) 4026531840 fe))))))
                 (kword! 24 0) (kword! 28 0) (kword! 23 (if (= (hw-call 0 765 0) 255) 0 1))))))))))))
@@ -102,8 +102,10 @@
 (publish (defn pte-w? :in ((v u64)) :out (y bool) :eff () :total true :body (= (bit-and v 3) 3)))
 (publish (defn hart-until :in ((h u64) (t u64)) :out (u unit) :eff (dev) :total true :body (let ((z (hw-call 2 h t))) ())))
 (publish (defn wake-clear :in () :out (u unit) :eff (dev) :total true :body ()))
-(publish (defn regs-new :rgn (r) :in ((c (&! r (arr u64))) (i u64) (s u64) (fresh bool)) :out (u unit) :eff () :total true
-  :body (let ((a (+% i 35)) (b (+% i 36))) (do (if (< a (len c)) (set-at c a s) ()) (if (and fresh (< b (len c))) (set-at c b 0) ())))))
+(publish (defn fp-at :doc "Where the start code (boot.py) finds the 1024 bytes for the floating point registers of slot s." :in ((s u64)) :out (a u64) :eff (dev) :total true :body (if (= s 0) 0 (+% 549755813888 (+% (kd) (+% (shl s 11) 1024))))))
+(publish (defn regs-new :rgn (r) :in ((c (&! r (arr u64))) (i u64) (s u64) (fresh bool)) :out (u unit) :eff (dev) :total true
+  :body (let ((a (+% i 35)) (b (+% i 36))) (do (if (< a (len c)) (set-at c a (fp-at s)) ()) (if (and fresh (< b (len c))) (set-at c b 0) ())))))
+(publish (defn slot-regs :in ((s u64)) :out (u unit) :eff (dev) :total true :body (do (pw! s 51 (fp-at s)) (pw! s 52 0))))
 (publish (defn satp-of :in ((a u64)) :out (v u64) :eff (dev) :total true :body (bit-or 17592186044416 (shr (+% a (kd)) 12))))      ; 2^44: tables of four levels
 (publish (defn stop-told :in ((v u64)) :out (w u64) :eff () :total true :body v))
 (publish (defn exit-stop? :doc "No: here a program tells its stops by a trap." :in ((pc u64) (a u64)) :out (y bool) :eff () :total true :body false))
@@ -154,7 +156,7 @@
   :body (let ((i (cw c 8))) (do (pw64 (+% (+% c 528384) (*% 2048 (bit-and i 255))) n) (cw! c 8 (+% i 1))))))
 (publish (defn hw-open :rgn (r) :in ((k (&! r kst)) (pa u64) (n u64)) :out (v u64) :eff (dev) :total true
   :body (if (= (kword 31) 0) (-% 0 19)
-    (do (set-at (. k hs) (+ 424 (mod (grp k) 32)) 1)
+    (do (pw! (grp k) 88 1)
     (if (= n 0) (+% (kword 31) 2097152)
     (if (= n 1) (card-take k pa)
       ; the n bytes at pa, of a device: writes to them are put together from now on (write-combining), for this program
@@ -406,8 +408,8 @@
   :body (let ((p (get (. k nt) 600)))
     (if (or (= p 0) (= n 0) (> n 1048576) (> (+ sec (/ n 512)) (get (. k nt) 602))) false
       (if (not (disk-cmd p (if write 53 37) (+ (get (. k nt) 610) sec) (/ n 512) a n write)) false
-        ; a write of a directory (8192 or 102400 bytes), then of one sector, ends a snapshot (sector 0): what was written is to be on the disk before it and after
-        (if (and write (or (= sec 0) (or (= n 8192) (= n 102400)))) (disk-cmd p 234 0 0 0 0 false) true))))))
+        ; a write of sector 0 ends a snapshot: what was written is to be on the disk before it and after
+        (if (and write (= sec 0)) (disk-cmd p 234 0 0 0 0 false) true))))))
 
 (publish (defn blk-sync :rgn (r) :in ((k (&! r kst))) :out (ok bool) :eff (dev div) :body (disk-cmd (get (. k nt) 600) 234 0 0 0 0 false)))
 (publish (defn rtc-ns :in () :out (ns u64) :eff (dev) :total true :body (+% (kword 22) (*% 100 (hw-time)))))
@@ -442,12 +444,12 @@
               done)))))))
 (publish (defn model-drop :doc "The model in memory is no file any more; the services whose programs see it are ended (model-back starts them again)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div)
   :body (do
-    (loop ((j (the u64 0))) :dec ((- 16 j))
-      (if (>= j 16) ()
-        (let ((p (get (. k jb) (+ (* 8 j) 1))))
-          (do (if (and (= (get (. k jb) (* 8 j)) 3) (= (get (. k jb) (+ 128 (* 8 j))) 1) (< p 32)) (if (loop ((x (the u64 0))) :dec ((- 64 x)) (if (>= x 64) false (if (and (!= (mget k p x 1) 0) (= (mget k p x 2) 4294967296)) true (recur (+ x 1))))) (serv-kill k j) ()) ())
+    (loop ((j (the u64 0))) :dec ((- 4294967295 j))
+      (if (or (>= j 4294967295) (>= j (jobs k))) ()
+        (let ((p (jj k j 1)))
+          (do (if (and (= (jj k j 0) 3) (= (jj k j 8) 1) (!= p 0)) (if (loop ((x (the u64 0))) :dec ((- 4294967295 x)) (if (or (>= x 4294967295) (>= x (pw p 98))) false (if (and (!= (mget k p x 1) 0) (= (mget k p x 2) 4294967296)) true (recur (+ x 1))))) (serv-kill k j) ()) ())
               (recur (+ j 1))))))
-    (loop ((f (the u64 0))) :dec ((- 1024 f)) (if (>= f 1024) () (do (if (and (= (get (. k meta) (* 4 f)) 4294967296) (= (get (. k meta) (+ (* 4 f) 3)) 2)) (do (set-at (. k meta) (+ (* 4 f) 1) 0) (set-at (. k meta) (+ (* 4 f) 3) 0)) ()) (recur (+ f 1)))))
+    (let ((all (get (. k nt) 661))) (loop ((i (the u64 0))) :dec ((- all i)) (if (>= i all) () (let ((f (file-nth k i))) (do (if (and (!= f 0) (= (fw k f 32) 4294967296) (= (fw k f 35) 2)) (file-gone k f) ()) (recur (+ i 1)))))))
     (po64 3288330240 0))))
 (publish (defn model-back :doc "The model in memory is a file (model-take); the services without a job are started." :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div io)
   :body (do (po64 3288330240 3561332887383796075) (model-take k tmp)
@@ -545,10 +547,10 @@
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div io heap (err oom))
   :body (let ((b (the u64 3271036928)))
     (if (!= (pk64 b) 3563321963880606059) ()
-      (region h (let ((n (min2 65536 (pk64 (+ b 8)))) (f (file-named k "/services.ki" tmp true)))
+      (region h (let ((n (pk64 (+ b 8))) (f (file-named k "/services.ki" tmp true)))
         (let ((a (new-arr h n (the u8 0))))
           (do (loop ((i (the u64 0))) (if (>= i n) () (do (set-at a i (cast% u8 (pk8 (+ b (+ 16 i))))) (recur (+ i 1)))))
-              (if (>= f 1024) () (if (file-set k f a n) (set-at (. k meta) (+ (* 4 f) 3) 3) ()))))))))))
+              (if (not (file? f)) () (if (file-set k f a n) (fw! k f 35 3) ()))))))))))
 (publish (defn first-files
   :doc "Files that came with the system (0xC2D00000: \"kifiles1\", how many; for each 80 bytes: the name, 0-ended, where its bytes begin from there, how many): they are read where they lie; a key (/key/...) is a file like others, so that it can be given anew."
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div io heap (err oom))
@@ -558,11 +560,11 @@
         (let ((e (+ b (+ 16 (* 80 i)))))
           (let ((at (+% b (pk64 (+ e 64)))) (n (min2 1048576 (pk64 (+ e 72)))))
             (do (loop ((j (the u64 0))) (if (>= j 64) () (do (s8 tmp j (if (= j 63) 0 (pk8 (+ e j)))) (recur (+ j 1)))))
-              (let ((f (let ((f (file-find k tmp 0))) (if (< f 1024) 1024 (file-new k tmp 0)))))
-                (if (>= f 1024) ()
+              (let ((f (let ((f (file-find k tmp 0))) (if (file? f) 0 (file-new k tmp 0)))))
+                (if (not (file? f)) ()
                   (if (key-path? tmp)
                     (region h (let ((a (new-arr h n (the u8 0)))) (do (loop ((j (the u64 0))) (if (>= j n) () (do (set-at a j (cast% u8 (pk8 (+% at j)))) (recur (+ j 1))))) (if (file-set k f a n) () ()))))
-                    (do (set-at (. k meta) (* 4 f) at) (set-at (. k meta) (+ (* 4 f) 1) n) (set-at (. k meta) (+ (* 4 f) 2) 0) (set-at (. k meta) (+ (* 4 f) 3) 2)))))
+                    (file-lies k f at n))))
               (recur (+ i 1)))))))))))
 (publish (defn build-say :doc "The line build: of the image (x86/pack.sh: the seconds since 1970 when it was made; the file /version)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div io)
   :body (let ((b (the u64 3271032832))) (if (!= (pk64 b) 3563580289168271723) ()
@@ -578,7 +580,6 @@
             (build-say k)))))))
 (publish (defn frames-start :in () :out (a u64) :eff (dev) :total true :body (kword 13)))
 (publish (defn frames-end :in () :out (a u64) :eff (dev) :total true :body (kword 14)))
-(publish (defn mem-limit :in () :out (n u64) :eff (dev) :total true :body (if (= (kword 13) 3288334336) 65536 (*% 3 (/ (-% (kword 14) (kword 13)) 16384)))))
 (publish (defn frames-zero? :in () :out (y bool) :eff (dev) :total true :body (= (kword 13) 3288334336)))
 (publish (defn next-place
   :doc "Where n bytes of a system to start may lie: at the end of the piece of memory the window is in (before the image this system runs in, if that is there), clear of the window, the model and the frames. 0 if there is no such place."
@@ -612,10 +613,10 @@
   :body (let ((was (boot-mark k true)))
     (if (or (not was) (= (info 46) 2)) ()
       (let ((f (file-named k "/services.ki" tmp false)) (h (file-named k "/services.held" tmp true)))
-        (if (or (>= f 1024) (>= h 1024)) ()
-          (region y (let ((n (min2 65536 (get (. k meta) (+ (* 4 f) 1))))) (let ((a (new-arr y n (the u8 0))))
+        (if (or (not (file? f)) (not (file? h))) ()
+          (region y (let ((n (fw k f 33))) (let ((a (new-arr y n (the u8 0))))
             (do (loop ((i (the u64 0))) (if (>= i n) () (do (set-at a i (cast% u8 (file-byte k f i))) (recur (+ i 1)))))
-                (if (file-set k h a n) (set-at (. k meta) (+ (* 4 h) 3) 3) ())
+                (if (file-set k h a n) (fw! k h 35 3) ())
                 (first-services k tmp)
                 (say "the last start did not live a minute: only the services of the image are started; those there were are in /services.held") (os-put 10)))))))))))
 (publish (defn trial-tick
@@ -629,20 +630,20 @@
         (if (< (-% tn (get (. k nt) 623)) 600000000) ()
           (do (set-at (. k nt) 622 1) (let ((z (boot-mark k false))) ()))))))))
 (publish (defn restart
-  :rgn (r g) :in ((k (&! r kst)) (sess (& g (arr u8))) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div io)
+  :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div io)
   :body (let ((f (file-named k "/kios.next" tmp false)))
-    (if (>= f 1024) (do (ksay k "no room for a file") (kput k 10))
-      (let ((off (get (. k meta) (* 4 f))) (n (get (. k meta) (+ (* 4 f) 1))))
-        (let ((nr (* 4096 (/ (+ n 4095) 4096)))) (let ((p (if (= n 0) 0 (next-place (+ 4096 (* 2 nr))))) (at (bit-or (gb (. k data) (+% off 64)) (bit-or (shl (gb (. k data) (+% off 65)) 8) (shl (gb (. k data) (+% off 66)) 16)))))
-          (if (and (!= n 0) (or (!= (gb (. k data) off) 77) (= at 0) (>= at n))) (do (ksay k "/kios.next is no system") (kput k 10))
+    (if (not (file? f)) (do (ksay k "no room for a file") (kput k 10))
+      (let ((n (fw k f 33)))
+        (let ((nr (* 4096 (/ (+ n 4095) 4096)))) (let ((p (if (= n 0) 0 (next-place (+ 4096 (* 2 nr))))) (at (bit-or (file-byte k f 64) (bit-or (shl (file-byte k f 65) 8) (shl (file-byte k f 66) 16)))))
+          (if (and (!= n 0) (or (!= (file-byte k f 0) 77) (= at 0) (>= at n))) (do (ksay k "/kios.next is no system") (kput k 10))
           (if (and (!= n 0) (= p 0)) (do (ksay k "no memory for /kios.next") (kput k 10))
           (if (and (!= n 0) (!= (hw-call 10 0 0) 0)) (do (ksay k "this system is on trial itself: (keep) first") (kput k 10))
             (do
-              (loop ((i (the u64 0))) :dec ((- n i)) (if (>= i n) () (let ((c (gb (. k data) (+% off i)))) (do (pw8 (+% p i) c) (pw8 (+% p (+ (+ nr 4096) i)) c) (recur (+ i 1))))))
+              (loop ((i (the u64 0))) :dec ((- n i)) (if (>= i n) () (let ((c (file-byte k f i))) (do (pw8 (+% p i) c) (pw8 (+% p (+ (+ nr 4096) i)) c) (recur (+ i 1))))))
               ; behind it the same as it is on a disk, for keep: a page with "kipristn" and its bytes, then the image
               (if (= n 0) () (do (pw64 (+% p nr) 7959113338199239019) (pw64 (+% p (+ nr 8)) n)))
-              (set-at (. k meta) (+ (* 4 f) 1) 0) (set-at (. k meta) (+ (* 4 f) 3) 0)
-              (save-quiet k sess (get (. k g) 9) tmp)
+              (file-gone k f)
+              (save-quiet k)
               (say "starting again") (os-put 10)
               (let ((z (boot-mark k false))) ())
               ; the network card writes to memory no more (IMC, then CTRL: reset; 10 ms)
@@ -748,7 +749,7 @@
     (if (= a 0) (do (ksay k "nothing to keep") (kput k 10))
       (region h (let ((f (new-arr h 8 (the u64 0))))
         (do (kword! 28 0)
-            (let ((kf (file-named k "/kios.keep" tmp true))) (if (< kf 1024) (set-at (. k meta) (+ (* 4 kf) 3) 0) ()))
+            (let ((kf (file-named k "/kios.keep" tmp true))) (file-gone k kf))
             (if (not (esp-open k f)) (ksay k "no partition the machine starts from beside the disk of kios: not kept")
               ; the one of the entry in the firmware last: a machine cut off in between has one whole
               (let ((s1 (esp-put f "BOOT       " "BOOTX64 EFI" a n)))

@@ -16,7 +16,16 @@ datagram, a read takes the one that came (it waits a second at most after a writ
 `/net/listen/PORT`, as long as it is open, lets others connect to that port; `/net/accept/PORT` opened is the next
 connection that came there (the process sleeps until there is one). A connection is given only when it has said
 something, so one that stays silent does not hold a server that serves them in turn; it is closed after 30 s, and a
-read or write on one that came gives up (EAGAIN) after 10 s with nothing done.
+read or write on one that came gives up (EAGAIN) after 10 s with nothing done. `/net/waited/PORT` is the next one that nobody took, when all who
+wait at the port are busy: so a server knows that it needs more threads.
+
+**There is no number of connections, processes, threads or files that the kernel stops at.** Each of them is a record in memory, in tables that grow as they are needed and lie in
+frames like everything else: a machine takes as many as its memory holds. The room for what is on its way in a connection grows with it, from nothing to 64 MiB each way (as much as the
+free memory allows), and the window is told to the other side in full (window scaling). What waits longest for its bytes is sent again after 0.3 s, then less and less often.
+
+**Nothing asks the clock whether something came.** What waits (a read, `/net/accept`, `/dev/journal`, a futex, `/ki`) sleeps until the thing it waits for happens; the kernel wakes those it concerns, and
+sleeps itself until the next time something is due. As a net below, a call that waits is looked at once a second. `/dev/after` is for files: `(files-after seen ms)` in `lib.ki` waits until any file was
+written and closed, made or removed. On a PC the kernel looks at the serial port each millisecond, as that keeps 16 bytes only.
 `lib.ki` asks DNS over it: `(resolve "example.com")` asks qemu's server (10.0.2.3, which asks this machine's), and
 `(dial-host "example.com" 80)` connects by name.
 
@@ -25,17 +34,16 @@ system call `getrandom`; `(random-u64)` and `(random-fill b)` in `lib.ki`. `/dev
 clock (8 bytes: nanoseconds since 1970), also through `clock_gettime` (and `os-clock`, from the processor's counter);
 `(unix-time)` in `lib.ki`.
 
-Up to 32 processes run at once: the timer takes the processor from one every 10 ms and gives it to the next (their
+As many processes run at once as there are: the timer takes the processor from one every 10 ms and gives it to the next (their
 registers, those of floating point too, are kept meanwhile). The shell is not a process: the kernel reads what is
 typed between the slices.
 
 `(par a b)` of Ki works in a program: `kic` makes its worker threads with `clone` (sharing the memory of their
 process, a copy of its table of files), wakes and waits for them with `futex`, and gives each the memory `mmap`
-finds from 4 GiB up (pages given as they are touched, freed by `munmap` or when the process ends). Up to 256 threads
-in all, each taking turns with the processes; a `par` more
-than there are threads for runs its two branches one after the other.
-A thread has 128 GiB of addresses for its arrays, as the first one has, so `map-file` shows a thread a file of any length. Programs have 17 TiB of addresses: pieces up to
-2 GiB lie below the stack while there is room, larger ones from 1 TiB on; 512 pieces a process. Addresses cost no memory: only pages that are touched do.
+finds from 4 GiB up (pages given as they are touched, freed by `munmap` or when the process ends). There is no number of threads they
+end at, each taking turns with the processes; if there is no memory for one more, a `par` runs its two branches one after the other.
+A thread has 128 GiB of addresses for its arrays, as the first one has, so `map-file` shows a thread a file of any length. Programs have 127 TiB of addresses (a thread that finds the first 64 taken has 1 GiB for its arrays): pieces up to
+2 GiB lie below the stack while there is room, larger ones from 1 TiB on. Addresses cost no memory: only pages that are touched do.
 A thread's frames count against its process's limit (`:limit`); `exit` ends a thread, `exit_group` (and a fault or
 an abort in any thread) the program; `split` gives the two branches the two parts of one array.
 
@@ -78,9 +86,9 @@ ki> :kill 6
 - An expression ended by `&` is a job in the background: the shell says its number `[N]` and is ready at once; the
   value is said as `[N] = …` when it comes.
 - A fault or an abort of a program ends that program only, and the shell goes on.
-- A program may have 30 s of the processor and 256 MiB of memory (frames it touched); over either it is stopped
-  (`stopped: it had 30 s of the processor, the limit (:limit)`), a form sent to `/ki` too. `:limit S M` sets them,
-  `:limit` shows them. kic (a frozen file of the system) has no limits.
+- A program may have as much of the processor and of the memory as there is. `:limit S M` sets a limit (S seconds of the processor, M MiB of memory; 0: none), for forms sent to `/ki` too, and
+  over it a program is stopped (`stopped: it had 30 s of the processor, the limit (:limit)`); `:limit` shows it. The last 64 MiB of the machine no program gets: a full machine still answers, and can be told what to end.
+- Forms are done side by side, as many as are asked for, each as long as it takes, and what they say is kept whole. Ctrl-C ends the one the shell waits for.
 - `:net` shows the network (MAC, address, frames, connections), `:ping` pings the gateway (10.0.2.2).
 - `:ps` shows the jobs (checking, compiling, running) and the free frames, `:kill N` ends job N, `:s` prints the
   session, `:w` its table, `:forget NAME` takes a definition out, `:save` writes a snapshot to the disk, `:q` ends
@@ -171,8 +179,8 @@ another may take its place (`(model "NAME")`).
 | 0x80000000 | the code of the kernel: frozen, read and run only |
 | 0x80200000 | the kernel's arrays, values, boxes (as `kic` lays out a program with no OS) |
 | 0xC2000000 | `kic`, put there by qemu: frozen, read only (to 0xC3000000) |
-| 0xC2800000 | the library of the sessions (`out/lib.kil`), put there by qemu: frozen |
-| 0xC2E00000 | the roots of trust (`out/roots.bin`), put there by qemu: frozen |
+| 0xC2400000 | the library of the sessions (`out/lib.kil`), put there by qemu: frozen |
+| 0xC2380000 | the roots of trust (`out/roots.bin`), put there by qemu: frozen |
 | 0xC3000000 | the rings and buffers of virtio-net |
 | 0xC3030000 | the ring and buffer of virtio-rng |
 | 0xC3040000 | the ring of virtio-blk, the head of a request; from 0xC3050000 the directory of a snapshot (100 KiB) |

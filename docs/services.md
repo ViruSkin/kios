@@ -13,7 +13,7 @@ GET /
 ```
 
 - `(service NAME EXPR)`: EXPR (of type `u64`) is compiled on the world and run. The form is kept in `/services.ki`,
-  which goes into the snapshot. One of a name there is takes its place. At most 12.
+  which goes into the snapshot. One of a name there is takes its place. There may be as many as the memory holds.
 - `(machine)` says how the machine is: the version of kios, its address, frames, connections, jobs, free memory, how long it is up.
 - Stopped by an abort or a fault, it is started again after 1 s, then 2, 4, … 64 s (1 s again once it ran a minute);
   come to its value, it has ended, until the next start of the machine.
@@ -22,7 +22,7 @@ GET /
 - When a definition of the session changes (or is taken out), the services are compiled again on the new world and
   started; one that does not compile then says so (`[service web] does not compile`), and is tried again at the next
   change of the world.
-- What it prints is kept, the last 64 KiB: `(service-log NAME)`. It has no limit of processor time, only that of memory.
+- What it prints is kept, the last MiB: `(service-log NAME)`. It has no limit of processor time; of memory only one that `:limit` sets.
 - `(service NAME)` takes it away. All these can be written to `/ki` too, so the agent keeps services as well.
 
 A program waits with `(sleep-ms 500)`, or `(sleep-until t)` for a time `t` of `os-clock` (nanoseconds since the start): it
@@ -50,15 +50,15 @@ ok, starting: (services) shows it
 Define `greet` again, and the page changes. A request that makes `site` abort loses its connection, and only that
 one: the thread stops for good, the others finish their answers (for 5 minutes at most), and meanwhile the service is
 started again in a new process, which takes over the port and those that wait at it. (An abort in a `par` inside of `site` is of another
-thread: that request's connection is closed only when the others are done.) It serves 8 connections at the same time, each in a thread (each request in a region of its own), so one that is slow
-does not hold the others; more wait for their turn, and one that waited 5 s is told 503. HTTP/1.1 with `Connection: close`. In
+thread: that request's connection is closed only when the others are done.) Each connection is served by a thread of its own (each request in a region of its own), so one that is slow
+does not hold the others: there are 8 threads to begin with, and when all of them are busy, more are made, twice as many each time. HTTP/1.1 with `Connection: close`. In
 `(service-log web)` the lines of a request begin with the number of its connection: `#4 GET /hello`, `#4 200`.
 
 An answer that takes long to make can be sent as it comes, as servers of language models do: `(http-stream c 200
 "text/event-stream")` sends the head, `(http-event c b n)` each piece as a server-sent event (`data: ...`; `(http-chunk c
 b n)` sends the bytes as they are, for any other type), `(http-stream-end c)` the end. A piece is sent at once. When one
 gives `false` the client is gone, and `site` can stop. If `site` aborts halfway, the client sees that the end is missing
-(chunked, HTTP/1.1). A stream holds one of the 8 threads until it ends.
+(chunked, HTTP/1.1). A stream holds its thread until it ends.
 
 **A function replaced while it serves** (`live.ki`). `(service web (http-live 80 "site"))` serves with the function `site` of the session.
 Define `site` again (and what it uses), then `(live "site")`: it is compiled, and the running service takes it in within a quarter
@@ -168,6 +168,6 @@ hyp  session
 
 There are no directories: `/` lists every file but those of the jobs (`getdents64`; kios puts the length of a file in `d_ino` and its kind
 in `d_off`), and `unlinkat` removes one, not one of the system or of the kernel.
-There may be 1024 files. They lie in 64 MiB of the kernel's memory; when a file must grow and there is no room after the last one, they are
-gathered to the beginning, so that the room of files removed or emptied is free again. `read` and `write` copy a page
+There may be as many files as the memory holds, each as long as it holds, with names of up to 255 bytes. A file lies in frames wherever they are free, and is found by the hash of its name; the frames of one that is removed are free at
+once. A snapshot writes only what changed since the last one, and never over that. `read` and `write` copy a page
 of the program at a time, 8 bytes at a time where they line up: 24 MiB are written or read in about a second.

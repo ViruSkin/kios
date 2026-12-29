@@ -3,14 +3,38 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
-## Unreleased
+## 0.1.1 (2026-12-29)
 
-- Mended: **1024 files instead of 64.** With the table full the shell could neither take a form nor give its answer, and stayed silent (`503 the shell does not answer`) until the machine was started again. **Going over:** worlds of 0.1.0 are read as they are; one with more than 64 files is not read by 0.1.0.
-- `(ls)`, the list of `/www/` and the search for a model see all files, not the first 8 KiB of the list.
-- **No form holds the shell for ever.** One given to `/ki` or `POST /ki` that is not done after 9 minutes (or 4 times the processor time of `:limit`, if that is more) is ended, and the next has its turn.
+**No numbers to run into.** What the kernel had a fixed number of is bound by the memory of the machine only:
+
+- **Files**: as many and as long as the memory holds (64 before; with the table full the shell stayed silent until a restart), names of 255 bytes. A snapshot writes only what changed, and never over the last one.
+- **Forms** are done side by side, each as long as it takes, their text and what they say of any length; none holds the shell or another. Ctrl-C ends the one the shell waits for. The session and the services have no size and no number.
+- **Processes, threads, open files, pieces of memory and connections**: tables that grow. No limit of time or memory for a program unless `:limit` says one (0: none); the last 64 MiB are kept, so that a full machine still answers.
+- **Connections**: windows up to 64 MiB (window scaling), a congestion window, lost segments sent again at once.
+- **Servers** (`http-serve`, the door, live code) make a thread more for each connection that waits when all are busy, instead of 503 after 5 s.
+- What is not acknowledged in the network is sent again after 0.3 s, then after twice as long each time (up to 9.6 s), for over a minute; before it was each 0.3 s and given up after 2.7 s, which broke connections over a slow Wi-Fi.
+- **The journal**: what is written at once may be as long as a 128th of the memory (1 MiB before). `agenda` for any days, `limit` as large as you like, answers up to 4 GiB. The agent has no number of turns, the resident none of requests, the network a million machines (1024 before), an update any length.
+- **Journals**: as many as the disk holds (2047 before), with up to 32 000 fields each (231 before).
+- **Requests**: `total` with `by` tells every value there is (the first 340 before, and said nothing of the others), `where` takes any number of conditions (12 before), `entry` shows as many of the entries that refer to it as `limit` says (50 if nothing is said). What the resident reads may be longer than 64 KiB.
+
+**Nothing asks the clock whether something came.**
+
+- What waits is woken by what it waits for, and only that. Before, everything that waited was tried again each 10 ms.
+- `(files-after seen ms)` waits for files (`/dev/after`): live code, a model, the keys and the settings of the network are seen as soon as they are there (0.25 to 10 s before).
+- When the model does not answer, the resident asks again after 5 to 30 s (30 s to 10 minutes before).
+
+Also:
+
 - **What is it at?** `python3 tools/ki.py ADDRESS TOKEN now` tells the processors and the forms being done, `stop` ends those forms. The kernel answers, not the shell (`POST /sys`, `{"do":"now"}`, `{"do":"stop"}`).
+- `(ls)`, the list of `/www/` and the search for a model see all files, not the first 8 KiB of the list.
+- Programs have 127 TiB of addresses, not 17: room for some hundred threads with 128 GiB for their arrays each, and for tens of thousands with 1 GiB.
+- Mended: a program whose slice of time ended just while the kernel looked at its processor was ended as if a device did not answer.
+- Mended: on RISC-V a service that was just made could begin only when a key was pressed.
+- Mended: a program that writes much without a pause could pass for a processor that was lost, and be given up.
 - Mended: when every processor that could run drivers was lost to a device that does not answer, the next driver waited for ever, and programs behind it with it. It is ended now, and the rest goes on.
 - Mended: a program could go on for a moment on the kernel's own processor after it became a driver; a device that did not answer then stopped the whole machine.
+
+**Going over:** worlds and journals of 0.1.0 are read as they are. The other way, 0.1.0 does not read a world with more than 64 files or long names, nor a journal with a record longer than 1 MiB, a field beyond the 231st, or more than 2047 journals. Who relied on a program being stopped after 30 s or at 256 MiB says so: `:limit 30 256`.
 
 ## 0.1.0 (2026-12-29)
 

@@ -3,8 +3,8 @@
 # its end), nor the scheduler, the harts, the network, the jobs. Another one ends the build.
 import re, sys
 may = set("""blk-init blk-io lib-mark disk-put-file disk-get-file snapshot restore main
-put-str put-arr say-line feed head-word skip-blank sym-stop word-at form-end def-name same-bytes sess-find put-sub job-file lib-is
-say-mods say-world uses-word say-users ends-amp forget-start forget-name digits-end digits-of serv-load serv-name serv-start
+put-str put-arr feed head-word skip-blank sym-stop word-at form-end def-name same-bytes sess-find put-sub job-file lib-is
+say-mods say-world uses-word say-users ends-amp forget-start forget-name digits-end digits-of serv-file serv-name serv-start
 serv-list serv-do command
 jour-read jour-batch jour-more? jour-init""".split())
 text = open(sys.argv[1], "rb").read()

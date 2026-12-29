@@ -12,7 +12,7 @@ openssl ec -in out/update.pem -pubout -outform DER -out out/update.der 2> /dev/n
 python3 - ${MODEL:+"$(realpath "$MODEL")"} > "$pack" <<'P'
 import os, struct, sys, time
 ver = (os.environ.get("VERSION") or str(int(time.time()))).encode(); key = open("out/update.der", "rb").read()
-f = [(0xC2000000, open("out/x86/kic", "rb").read()), (0xC2800000, open(os.environ.get("LIB") or "out/x86/lib.kil", "rb").read()), (0xC2E00000, open("out/roots.bin", "rb").read()),
+f = [(0xC2000000, open("out/x86/kic", "rb").read()), (0xC2400000, open(os.environ.get("LIB") or "out/x86/lib.kil", "rb").read()), (0xC2380000, open("out/roots.bin", "rb").read()),
      (0xC2F80000, b"kiupdat1" + struct.pack("<QQQ", len(ver), len(key), int(bool(os.environ.get("HW")))) + ver.ljust(32, b"\0") + key)]
 if os.environ.get("SERVICES"): s = os.environ["SERVICES"].encode() + b"\n"; f.append((0xC2F81000, b"kiservs1" + struct.pack("<Q", len(s)) + s))
 if os.environ.get("FILES"):     # NAME=PATH ...: files it begins with, read only but for keys (first-files in kernel/x86/over.ki)

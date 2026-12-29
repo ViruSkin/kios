@@ -57,7 +57,7 @@ sends plain HTTP to
 
 The library of every session — `sys.ki` (the system calls), `lib.ki`, `crypto.ki`, `util.ki`, `web.ki`, `tcp.ki`, `fetch.ki`, `tlsd.ki`, TLS and HTTPS of Ki, the modules of Ki's own library that a program needs most (`float`, `text`, `list`, `strs`, `dict`, `nums`, `own-list`, `vec`, `map`, `json` and others; a list or a table takes a closure: `(list-each l (fn (x) …))`), `model.ki`, `llama.ki`, SPEC.md of Ki as a
 string and `agent.ki` — is compiled once by `build.sh` (`kic riscv64 out/lib.ki out/lib.kil lib`). qemu loads it at
-0xC2800000, the kernel keeps it as the file `/lib.kil`, and `kic` checks and compiles each form against it (`with
+0xC2400000, the kernel keeps it as the file `/lib.kil`, and `kic` checks and compiles each form against it (`with
 /lib.kil`): it reads only the heads of the library's functions, and of them compiles only those the form needs (a
 word of the form, or of a head it needs), and puts the form's code after the library's, so a form takes 0.3 to 0.4 s
 (0.7 s with every head, 2.1 s when the whole library was compiled with each). Most of the rest is kic touching some

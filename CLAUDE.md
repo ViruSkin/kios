@@ -28,8 +28,10 @@ The build stops at anything the checker does not confirm. Only functions with th
 
 - The loops of the scheduler run at each waking of a thread: one division too many there took a third of the speed of the model. After a change look at the speed of the model.
 - The cells `nt` are shared by `kernel.ki` and `x86/`: before you take one look for its number in both. Free words of the machine: `kword` in `kernel/x86/over.ki`.
-- The library lies at 0xC2800000 with 6 MB of room (2 taken): the address is in `kernel.ki`, `run.sh`, `x86/pack.sh`.
-- The type `kst` has no room for a field more: new numbers go into the arrays `hs` and `g`.
+- The library lies at 0xC2400000 with 12 MB of room (2.6 taken; the build stops if it is more): the address is in `kernel.ki`, `run.sh`, `x86/pack.sh`.
+- The type `kst` has no room for a field more: new numbers go into the arrays `hs`, `g` and `nt`. What there may be many of goes into a table that grows (`tab-mk`) or the record of a slot (`pw`), never into an array of fixed length.
+- What waits says until when (`wait-to`), and what happens says so (`woke`, `sock-woke`): a new thing to wait for needs both, or it is seen a second late.
+- An array for an answer of unknown length is `(much)` long: zeros cost nothing until they are written.
 - `/ki` (the shell for programs) is for processes, not their threads; the door hands such work to its own process (`door-shell`).
 - Page tables have four levels on both machines; on x86-64 the 512 GiB from 512 GiB on are the kernel's.
 - A disk is asked through `disk-cmd` (`kernel/x86/over.ki`), a network card through `nic.ki` and `kword` 30: SATA or USB, Intel, Realtek or on USB (`usbnet.ki`: kind 4, its frames through `net-next` and `net-go`), a program (kind 5: `card-take`; Wi-Fi is one, `drivers/qca.ki`, in the library as the module `wifi`). Registers above 512 GiB are seen only through `pci-bar` (`kernel/x86/pc.ki`).

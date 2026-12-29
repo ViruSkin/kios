@@ -76,6 +76,11 @@
 (publish (defn sleep-ms :doc "Sleep ms milliseconds: the processor is free for others meanwhile." :in ((ms u64)) :out (u unit) :eff (div io fs heap)
   :body (sleep-until (+ (os-clock) (* ms 1000000)))))
 
+(publish (defn much :doc "How long an array is made for what nobody knows the length of before: 4 GiB; 64 MiB in a thread that has no room for that (of a program with more than 500 threads at the same time). An array of zeros takes memory only where it is written, so it costs nothing to ask for much." :in () :out (n u64) :eff (div heap)
+  :body (try (region h (let ((z (new-arr h 34359738368 (the u8 0)))) (the u64 4294967296))) (catch (e oom) (the u64 67108864)))))
+(publish (defn files-after :doc "Wait until files were written and closed, made or removed (by anyone) since the call that gave seen, ms at most (0: as long as it takes): the number to ask with the next time. To wait for a file: look for it, then this, then look again; begin with 0. The processor is free for others meanwhile." :in ((seen u64) (ms u64)) :out (now u64) :eff (div fs heap)
+  :body (try (region h (let ((p (new-arr h 16 (the u8 0)))) (let ((e (put-s p 0 "/dev/after"))) (os-open p ms seen)))) (catch (e oom) seen))))
+
 (publish (defn put-ip :doc "Write the IPv4 address ip (a.b.c.d) into b from at; where it ends." :rgn (g) :in ((b (&! g (arr u8))) (at u64) (ip u64)) :out (e u64) :eff (div)
   :body (put-n b (put-b b (put-n b (put-b b (put-n b (put-b b (put-n b at (bit-and (shr ip 24) 255)) 46) (bit-and (shr ip 16) 255)) 46) (bit-and (shr ip 8) 255)) 46) (bit-and ip 255))))
 (publish (defn say-ip :doc "Print the IPv4 address ip." :in ((ip u64)) :out (u unit) :eff (div io heap (err oom))
@@ -143,7 +148,7 @@
         (if (and (>= c 48) (<= c 57)) (if (>= dg 3) 4294967296 (recur (+ i 1) v (+ (* part 10) (- c 48)) (+ dg 1) dots))
           (if (and (= c 46) (> dg 0) (<= part 255) (< dots 3)) (recur (+ i 1) (bit-or (shl v 8) part) 0 0 (+ dots 1)) 4294967296)))))))
 (publish (defn hosts-find :doc "The address of name[0..nn) in the file /etc/hosts (a line A.B.C.D NAME for each, in small letters: net.ki writes it); 0 if it is not there." :rgn (a) :in ((name (& a (arr u8))) (nn u64)) :out (addr u64) :eff (div fs heap (err oom))
-  :body (region h (let ((p (new-arr h 16 (the u8 0))) (b (new-arr h 65536 (the u8 0))) (w (new-arr h 16 (the u8 0))))
+  :body (region h (let ((p (new-arr h 16 (the u8 0))) (b (new-arr h (much) (the u8 0))) (w (new-arr h 16 (the u8 0))))
     (let ((fd (let ((e (put-s p 0 "/etc/hosts"))) (os-open p 0 0))))
       (if (> fd 1000000) 0
         (let ((n (read-all fd b)))
@@ -162,18 +167,31 @@
 
 ; ---- Ki done by kios: /ki
 
-(publish (defn ki-run
-  :doc "Have kios do the Ki form f[0..n) as the shell does (a definition checked and kept in the session, an expression compiled and run): what came of it (ok, the reports of kic, the output and = value of the program) into out; how many bytes."
-  :rgn (g o) :in ((f (& g (arr u8))) (n u64) (out (&! o (arr u8)))) :out (m u64) :eff (div fs heap (err oom))
-  :body (let ((fd (region h (let ((p (new-arr h 8 (the u8 0)))) (let ((e (put-s p 0 "/ki"))) (os-open p 0 0))))))
-    (if (> fd 9223372036854775807) 0
-      (let ((m (if (write-all fd f n) (read-all fd out) 0)))
-        (do (os-close fd) m))))))
-(publish (defn ki :doc "ki-run the form in the string s and print what came of it: how many bytes." :rgn (a) :in ((s (& a str))) :out (m u64) :eff (div io fs heap (err oom))
+(publish (defn ki-open
+  :doc "Have kios do the Ki form f[0..n), of any length, as the shell does it (a definition checked and kept in the session, an expression compiled and run); it is ended after secs seconds (0: never). When it is done: a file to read what came of it from, all of it (os-size: how much). 2^63 or more if there was no memory for it. Forms of several threads are done at the same time, definitions one after another."
+  :rgn (g) :in ((f (& g (arr u8))) (n u64) (secs u64)) :out (fd u64) :eff (div fs heap (err oom))
+  :body (let ((fd (region h (let ((p (new-arr h 8 (the u8 0)))) (let ((e (put-s p 0 "/ki"))) (os-open p 0 secs))))))
+    (if (> fd 9223372036854775807) fd
+      (if (and (write-all fd f n) (region h (let ((z (new-arr h 1 (the u8 0)))) (= (os-read fd z 0 0) 0)))) fd (do (os-close fd) 18446744073709551604))))))
+(publish (defn ki-run-for
+  :doc "ki-open the form f[0..n): what came of it (ok, the reports of kic, the output and = value of the program) into out; how many bytes. If out has no room for all, its end says how much there was."
+  :rgn (g o) :in ((f (& g (arr u8))) (n u64) (out (&! o (arr u8))) (secs u64)) :out (m u64) :eff (div fs heap (err oom))
+  :body (let ((fd (ki-open f n secs)))
+    (if (> fd 9223372036854775807) (put-s out 0 "no memory for the form\n")
+      (let ((all (os-size fd)) (m (read-all fd out)))
+        (do (os-close fd)
+            (if (or (<= all m) (< (len out) 80)) m
+              (put-s out (put-n out (put-s out (- (len out) 80) "\n[this is not all: it was ") all) " bytes]\n"))))))))
+(publish (defn ki-run :doc "ki-run-for with no limit of time." :rgn (g o) :in ((f (& g (arr u8))) (n u64) (out (&! o (arr u8)))) :out (m u64) :eff (div fs heap (err oom)) :body (ki-run-for f n out 0)))
+(publish (defn ki :doc "Do the form in the string s (ki-open) and print what came of it, all of it: how many bytes." :rgn (a) :in ((s (& a str))) :out (m u64) :eff (div io fs heap (err oom))
   :body (region h
-    (let ((b (new-arr h 65536 (the u8 0))) (o (new-arr h 65536 (the u8 0))))
-      (let ((m (ki-run b (put-s b 0 s) o)))
-        (loop ((i (the u64 0))) (if (>= i m) m (do (os-put (cast u64 (get o i))) (recur (+ i 1))))))))))
+    (let ((b (new-arr h (+ (len s) 1) (the u8 0))) (o (new-arr h 65536 (the u8 0))))
+      (let ((fd (ki-open b (put-s b 0 s) 0)))
+        (if (> fd 9223372036854775807) 0
+          (loop ((all (the u64 0)))
+            (let ((m (os-read fd o 0 65536)))
+              (if (or (= m 0) (> m 65536)) (do (os-close fd) all)
+                (do (loop ((i (the u64 0))) (if (>= i m) () (do (os-put (cast u64 (get o i))) (recur (+ i 1))))) (recur (+ all m))))))))))))
 
 ; ---- JSON, as much as ask needs
 
@@ -232,7 +250,7 @@
   :doc "Ask Claude (claude-opus-5-5, the Messages API) the question q through proxy.py at port of the machine qemu runs on. The text of the answer is printed — or, if the status is not 200, the reply as it came. The result: the HTTP status, 0 if there was no connection or no reply."
   :rgn (a) :in ((port u64) (q (& a str))) :out (status u64) :eff (div io fs heap (err oom))
   :body (region h
-    (let ((body (new-arr h 65536 (the u8 0))) (head (new-arr h 1024 (the u8 0))) (resp (new-arr h 1048576 (the u8 0))))
+    (let ((body (new-arr h (much) (the u8 0))) (head (new-arr h 1024 (the u8 0))) (resp (new-arr h (much) (the u8 0))))
       (let ((bn (put-s body (put-json body (put-s body 0 "{\"model\":\"claude-opus-5-5\",\"max_tokens\":16000,\"messages\":[{\"role\":\"user\",\"content\":\"") q) "\"}]}")))
         (let ((h1 (put-crlf head (put-s head 0 "POST /v1/messages HTTP/1.1"))))
           (let ((h2 (put-crlf head (put-s head h1 "Host: api.anthropic.com"))))

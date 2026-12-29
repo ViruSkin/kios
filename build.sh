@@ -38,8 +38,9 @@ building=$!
 # :w and apropos find the modules by them
 python3 tools/lib.py "$kilang" $app
 "$kic" riscv64 out/lib.ki out/lib.kil lib
+[ "$(wc -c < out/lib.kil)" -le 12582912 ] || { echo "the library has outgrown its place (12 MiB from 0xC2400000)"; exit 1; }
 # the roots of trust (lib/crypto/roots.pem: Mozilla's, as curl.se gives them) for TLS: "kiroots1", their length (8 bytes, the lowest
-# first), then the certificates in DER one after another; qemu puts it at 0xC2E00000 and the kernel makes it /etc/roots.der
+# first), then the certificates in DER one after another; qemu puts it at 0xC2380000 and the kernel makes it /etc/roots.der
 python3 -c '
 import base64, re, struct, sys
 d = b"".join(base64.b64decode("".join(b.split())) for b in re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", "".join(open(p).read() for p in sys.argv[1:]), re.S))

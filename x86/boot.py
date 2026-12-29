@@ -206,4 +206,32 @@ put("""        jz 19f
         mov qword ptr trial[rip], 0
         jmp 9f
 """)
+# ---- the floating point registers of a slot lie in its record (element 35 says where, seen through PHYS): there are as many slots as the memory holds
+put("""        mov rdi, [rcx+35*8]
+        and edi, 511
+        mov rsi, rdi
+        shl rsi, 10
+        lea rax, fpa[rip]
+        add rsi, rax
+        inc edi
+""", """        mov rsi, [rcx+35*8]
+        mov rdi, rsi
+""")
+put("""        mov rsi, [rcx+35*8]
+        and esi, 511
+        shl rsi, 10
+        lea rax, fpa[rip]
+        add rsi, rax
+""", """        mov rsi, [rcx+35*8]
+""")
+put("fpa:    .fill 512 * 1024, 1, 0\n", "")
+# (hw_start put the number of the slot there: the kernel has said where before it asks)
+put("""        mov rax, rdx
+        xor edx, edx
+        mov esi, 68
+        div rsi
+        mov [rcx+35*8], rax
+""", "")
+# programs have the addresses up to 127 TiB: entries 2 to 253 of the root are theirs, not 2 to 33
+put("        mov ecx, 32\n        cld\n", "        mov ecx, 252\n        cld\n")
 open(os.path.join(out, "boot.s"), "w").write(t)

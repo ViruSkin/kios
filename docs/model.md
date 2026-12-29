@@ -17,8 +17,8 @@ ok, starting: (services) shows it
 The service has the API of OpenAI at http://127.0.0.1:8089/v1 (`POST /v1/chat/completions`, streamed or whole, `GET
 /v1/models`, `/health`), and at http://127.0.0.1:8089/ a page to chat with the model. 2048 is the length of the cache, the
 longest conversation in tokens; a chat that goes on runs only its new tokens. It takes one connection at a time; others wait.
-Being a service, it starts again with the machine, as long as `KIOS_MODEL` is given. `(llama q)` writes for 20 s at most (a
-program has 30 s of the processor); `(llama-for q n ms temp)` says how long, with `:limit` raised if need be.
+Being a service, it starts again with the machine, as long as `KIOS_MODEL` is given. `(llama q)` writes for 20 s at
+most; `(llama-for q n ms temp)` says how long.
 
 The weights are in memory once. qemu puts the file at 0x100000000 (`run.sh` makes the machine that much larger), the kernel
 locks it with the PMP, read only, and keeps it as the frozen file `/model/NAME`. A program that maps it (`map-file` of Ki:

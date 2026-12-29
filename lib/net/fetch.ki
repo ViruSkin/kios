@@ -31,13 +31,13 @@
         st)
       (catch (e https-fail) (match e ((https-fail why more) (do (set-at res 1 0) (set-at res 3 (+ (* 1000 why) more)) 0))))))))
 
-(publish (defn web-get :doc "GET the URL url and print the body of the answer (64 KiB at most): the status, 0 if there was none." :rgn (a) :in ((url (& a str))) :out (st u64) :eff (fs io div heap (err oom))
+(publish (defn web-get :doc "GET the URL url and print the body of the answer (all of it): the status, 0 if there was none." :rgn (a) :in ((url (& a str))) :out (st u64) :eff (fs io div heap (err oom))
   :body
   (try
     (region g
       (let p (https-get g url))
       (let d (deref (. p body)))
-      (out-b d 0 (min2 (len d) 65536))
+      (out-b d 0 (len d))
       (deref (. p status)))
     (catch (e https-fail) (match e ((https-fail why more) (do (out-s "no answer: ") (out-n (+ (* 1000 why) more)) (os-put 10) 0)))))))
 (publish (defn wget

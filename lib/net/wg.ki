@@ -99,7 +99,7 @@
 (publish (defn pw :doc "Word f of peer i." :rgn (n) :in ((N (& n (arr u64))) (i u64) (f u64)) :out (v u64) :eff () :body (get N (+ (* 64 i) f))))
 (publish (defn pw! :rgn (n) :in ((N (&! n (arr u64))) (i u64) (f u64) (v u64)) :out (u unit) :eff () :body (set-at N (+ (* 64 i) f) v)))
 (publish (defn wg-key-at :doc "Where the bytes of peer i begin in P." :in ((i u64)) :out (a u64) :eff () :body (+ 1024 (* 1024 i))))
-(publish (defn wg-most :doc "How many peers there is room for." :rgn (n) :in ((N (& n (arr u64)))) :out (m u64) :eff (div) :body (/ (len N) 64)))
+(publish (defn wg-most :doc "How many numbers of peers are in use, those that are free again among them (word 56 of the first): what is no number of a peer." :rgn (n) :in ((N (& n (arr u64)))) :out (m u64) :eff () :body (pw N 0 56)))
 (publish (defn wg-find :doc "The peer with the public key k[at..at+32), or wg-most." :rgn (p n k) :in ((P (& p (arr u8))) (N (& n (arr u64))) (k (& k (arr u8))) (at u64)) :out (i u64) :eff (div)
   :body (loop ((i (the u64 0))) (if (>= i (wg-most N)) i (if (and (= (pw N i 0) 1) (tls-same P (wg-key-at i) k at 32)) i (recur (+ i 1)))))))
 (publish (defn wg-by-ip :doc "The peer to which the address ip of the network belongs (its word 1, by the mask in its word 55; the narrowest if there are several), or wg-most." :rgn (n) :in ((N (& n (arr u64))) (ip u64)) :out (i u64) :eff (div)
@@ -109,16 +109,19 @@
         (if (and (= (pw N i 0) 1) (= (bit-and ip m) (bit-and (pw N i 1) m)) (or (= best (wg-most N)) (> m bm))) (recur (+ i 1) i m) (recur (+ i 1) best bm)))))))
 (publish (defn wg-add :doc "A peer more, with the public key k[at..at+32): its number; wg-most if there is no room or the key is none." :rgn (p n k) :in ((P (&! p (arr u8))) (N (&! n (arr u64))) (k (& k (arr u8))) (at u64)) :out (i u64) :eff (div heap (err oom))
   :body (let ((i (loop ((i (the u64 0))) (if (or (>= i (wg-most N)) (= (pw N i 0) 0)) i (recur (+ i 1))))))
-    (if (>= i (wg-most N)) i
+    (if (>= (* 64 i) (len N)) (wg-most N)
       (region r (let ((s (new-arr r 32 (the u8 0))))
         (if (not (wg-dh s P 0 k at)) (wg-most N)
-          (let ((b (wg-key-at i)))
+          (let ((b (wg-key-at i)) (most (wg-most N)))
             (do (loop ((j (the u64 0))) (if (>= j 1024) () (do (set-at P (+ b j) 0) (recur (+ j 1)))))
                 (loop ((j (the u64 0))) (if (>= j 64) () (do (pw! N i j 0) (recur (+ j 1)))))
                 (let ((e (tls-cp P (tls-cp P b k at 32) s 0 32))) ())
-                (pw! N i 11 4) (pw! N i 12 4) (pw! N i 13 4) (pw! N i 0 1) i)))))))))
-(publish (defn wg-index :doc "A new number for a session or a handshake of peer i: the peer in its lowest 10 bits, never 0." :in ((i u64)) :out (x u64) :eff (div fs heap (err oom))
-  :body (bit-or (shl (bit-or (bit-and (random-u64) 2097151) 2097152) 10) i)))
+                (pw! N 0 56 (if (= i most) (+ i 1) most)) (pw! N i 11 4) (pw! N i 12 4) (pw! N i 13 4) (pw! N i 0 1) i)))))))))
+(publish (defn wg-peer :doc "The peer in the number of a session (wg-index)." :in ((x u64)) :out (i u64) :eff () :body (bit-and x 1048575)))
+(publish (defn wg-index :doc "A new number for a session or a handshake of peer i: the peer in its lowest 20 bits, never 0, none that the peer has now." :rgn (n) :in ((N (& n (arr u64))) (i u64)) :out (x u64) :eff (div fs heap (err oom))
+  :body (loop ()
+    (let ((x (bit-or (shl (bit-or (bit-and (random-u64) 2047) 2048) 20) i)))
+      (if (or (= x (pw N i 8)) (loop ((s (the u64 0))) (if (>= s 4) false (if (= (pw N i (+ 17 (* 8 s))) x) true (recur (+ s 1)))))) (recur) x)))))
 (publish (defn wg-slot :doc "A session of peer i that is not in use, cleared." :rgn (n) :in ((N (&! n (arr u64))) (i u64)) :out (s u64) :eff (div)
   :body (let ((s (loop ((s (the u64 0))) (if (and (< s 3) (or (= s (pw N i 11)) (= s (pw N i 12)) (= s (pw N i 13)))) (recur (+ s 1)) s))))
     (do (loop ((j (the u64 0))) (if (>= j 8) () (do (pw! N i (+ 16 (+ (* 8 s) j)) 0) (recur (+ j 1))))) s))))
@@ -134,7 +137,7 @@
 (publish (defn wg-hello :doc "Begin a handshake with peer i: its first message, 148 bytes, into o from at. false if there are no random bytes."
   :rgn (p n o) :in ((P (&! p (arr u8))) (N (&! n (arr u64))) (i u64) (o (&! o (arr u8))) (at u64) (now u64)) :out (ok bool) :eff (div fs heap (err oom))
   :body (region r (let ((b (wg-key-at i)) (c (new-arr r 32 (the u8 0))) (h (new-arr r 32 (the u8 0))) (e (new-arr r 32 (the u8 0))) (ep (new-arr r 32 (the u8 0))) (k (new-arr r 64 (the u8 0))) (s (new-arr r 32 (the u8 0)))
-                      (m (new-arr r 148 (the u8 0))) (x (wg-index i)) (ns (unix-ns)))
+                      (m (new-arr r 148 (the u8 0))) (x (wg-index N i)) (ns (unix-ns)))
     (if (not (random-fill e)) false
       (do (wg-begin c h P b) (wg-pub ep e)
           (set-at m 0 1) (cr-putle32 m 4 x) (let ((q (tls-cp m 8 ep 0 32))) ())
@@ -163,7 +166,7 @@
                     (do (wg-kdf c (wg-part r P (+ b 32) 32) 32 k)
                       (if (not (wg-take k h m (+ at 88) 12)) (wg-most N)
                         (if (not (loop ((j (the u64 0))) (if (>= j 12) false (let ((x (get m (+ (+ at 88) j))) (y (get P (+ (+ b 160) j)))) (if (= x y) (recur (+ j 1)) (> x y)))))) (wg-most N)
-                          (let ((e (new-arr r 32 (the u8 0))) (ep (new-arr r 32 (the u8 0))) (q (new-arr r 92 (the u8 0))) (z (new-arr r 32 (the u8 0))) (x (wg-index i)))
+                          (let ((e (new-arr r 32 (the u8 0))) (ep (new-arr r 32 (the u8 0))) (q (new-arr r 92 (the u8 0))) (z (new-arr r 32 (the u8 0))) (x (wg-index N i)))
                             (if (not (random-fill e)) (wg-most N)
                               (do (let ((v (tls-cp P (+ b 160) m (+ at 88) 12))) ())
                                   (wg-pub ep e) (set-at q 0 2) (cr-putle32 q 4 x) (let ((v (tls-cp q 8 m (+ at 4) 4))) ()) (let ((v (tls-cp q 12 ep 0 32))) ())
@@ -177,7 +180,7 @@
 
 (publish (defn wg-hear-answer :doc "The answer to a handshake we began, m[at..at+92): the peer it is of, with a session to use now; wg-most if it is not right."
   :rgn (p n m) :in ((P (&! p (arr u8))) (N (&! n (arr u64))) (m (&! m (arr u8))) (at u64) (now u64)) :out (i u64) :eff (div heap (err oom))
-  :body (let ((x (cr-le32 m (+ at 8)))) (let ((i (bit-and x 1023)))
+  :body (let ((x (cr-le32 m (+ at 8)))) (let ((i (wg-peer x)))
     (if (or (>= i (wg-most N)) (= x 0) (!= (pw N i 0) 1) (!= (pw N i 8) x) (not (wg-mac-ok P m at 60))) (wg-most N)
       (region r (let ((b (wg-key-at i)) (k (new-arr r 64 (the u8 0))) (s (new-arr r 32 (the u8 0))) (z (new-arr r 32 (the u8 0))) (th (wg-part r m (+ at 12) 32)))
         (let ((c (wg-part r P (+ b 64) 32)) (h (wg-part r P (+ b 96) 32)))
@@ -212,7 +215,7 @@
   :rgn (p n m) :in ((P (& p (arr u8))) (N (&! n (arr u64))) (m (&! m (arr u8))) (at u64) (n u64) (now u64)) :out (v u64) :eff (div heap (err oom))
   :body (if (< n 32) 9223372036854775808
     (let ((x (cr-le32 m (+ at 4))) (ct (bit-or (cr-le32 m (+ at 8)) (shl (cr-le32 m (+ at 12)) 32))))
-      (let ((i (bit-and x 1023)))
+      (let ((i (wg-peer x)))
         (if (or (>= i (wg-most N)) (= x 0) (!= (pw N i 0) 1) (>= ct 18446744073709543423)) 9223372036854775808
           (let ((s (loop ((s (the u64 0))) (if (or (>= s 4) (and (= (pw N i (+ 16 (* 8 s))) 1) (= (pw N i (+ 17 (* 8 s))) x))) s (recur (+ s 1))))))
             (if (>= s 4) 9223372036854775808
