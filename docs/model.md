@@ -42,7 +42,7 @@ ki> (model-rm "small")
 The quarter is divided into places of up to 8 GiB, two at least. A model larger than a place takes several, one after another, so it may be as long as the quarter; it has to fit in memory whole,
 with the programs that use it.
 
-The engine is `model.ki`, the file of the project llama as it is there; `llama.ki` is the rest: opening the model, the shell's
+The engine is `model.ki`, the file of the project killm as it is there; `llama.ki` is the rest: opening the model, the shell's
 `llama`, the server. It knows the kinds Llama, Qwen2 and Qwen3 (with experts too), DeepSeek 2 and Qwen4
 (`qwen4exp`; not run on kios yet). Both use the modules `float`, `buf`, `bytes`, `fmt`, `map`, `vec` and `json` of Ki's own library, which
 `build.sh` takes from there, so programs of the session have them too. In qemu, which translates RISC-V instructions one by

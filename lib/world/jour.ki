@@ -294,13 +294,16 @@
 (publish (defn name-ok :doc "Is q[a..e) a name: 1 to 60 of a-z, 0-9, _ and - , a letter first?" :rgn (a) :in ((q (& a (arr u8))) (a u64) (e u64)) :out (y bool) :eff (div)
   :body (if (or (>= a e) (> (- e a) 60) (< (get q a) 97) (> (get q a) 122)) false
     (loop ((i a)) (if (>= i e) true (let ((c (get q i))) (if (or (and (>= c 97) (<= c 122)) (and (>= c 48) (<= c 57)) (= c 95) (= c 45)) (recur (+ i 1)) false)))))))
+(publish (defn j-table? :doc "Is j a table (table.ki), not a journal? What its schema says of it (field 3) begins with {\"table\"." :rgn (r) :in ((w (& r (arr u64))) (j u64)) :out (y bool) :eff (div fs)
+  :body (if (= j 0) false (let ((s (j-head w j 2))) (let ((f (if (= s 0) 0 (j-field w s 3)))) (if (or (= f 0) (< (f-len w f) 8)) false (= (jv w f 2) 2478506339734921851)))))))
 (publish (defn do-define
-  :doc "The request in q[0..n) defines a journal, or gives it more fields and other words: {name, about, fields: {name: \"type what it means\"}, changes, time}. The fields it has stay, with their numbers."
+  :doc "The request in q[0..n) defines a journal, or gives it more fields and other words: {name, about, fields: {name: \"type what it means\"}, changes, time}; or a table (table.ki). The fields it has stay, with their numbers."
   :rgn (r a o) :in ((w (& r (arr u64))) (q (& a (arr u8))) (n u64) (out (&! o (arr u8)))) :out (m u64) :eff (div fs heap (err oom))
-  :body (let ((nm (js-has q 0 n "name")) (ab (js-has q 0 n "about")) (fl (js-has q 0 n "fields")))
+  :body (let ((nm (js-has q 0 n "name")) (ab (js-has q 0 n "about")) (fl (js-has q 0 n "fields")) (tb (js-is q (js-has q 0 n "do") n "table")))
     (if (or (>= nm n) (>= ab n) (>= fl n) (!= (get q nm) 34) (!= (get q ab) 34) (!= (get q fl) 123)) (say-no-s out "a journal needs a name, about (what it is for) and fields: {name: \\\"type what it means\\\"}")
       (let ((ne (js-end q nm n)))
         (if (not (name-ok q (+ nm 1) ne)) (say-no out "not a name (small letters, digits, - and _)" q (+ nm 1) ne)
+        (if (let ((j (j-named w q (+ nm 1) ne))) (if (= j 0) false (if (j-table? w j) (not tb) tb))) (say-no out (if tb "a journal has this name" "a table has this name") q (+ nm 1) ne)
         (region h
           (let ((b (new-arr h (+ (* 2 n) (much)) (the u8 0))) (x (new-arr h (+ (* 2 n) 200000) (the u8 0))) (j (j-named w q (+ nm 1) ne)))
             (let ((s (if (= j 0) 0 (j-head w j 2))) (f0 (fld-s b 112 0 6 q (+ nm 1) ne)))
@@ -327,19 +330,19 @@
                                           (let ((te (js-text q (+ v 1) n x z)))
                                             (let ((sp (loop ((i z)) (if (or (>= i te) (= (get x i) 32)) i (recur (+ i 1))))))
                                               (let ((t (type-at x z sp)))
-                                                (if (or (= t 0) (> (- te z) 60000) (and (!= has 0) (!= (bit-and (bit-xor (jv w has 0) t) 16711935) 0))) (+ i 9223372036854775808)
+                                                (if (or (or (= t 0) (and tb (= (bit-and t 255) 11))) (> (- te z) 60000) (and (!= has 0) (!= (bit-and (bit-xor (jv w has 0) t) 16711935) 0))) (+ i 9223372036854775808)
                                                   (if (!= has 0) (recur nx p num)
                                                     (let ((xe (loop ((i (+ sp 1)) (p z)) (if (>= i te) p (do (let ((c (get x i))) (set-at x p c)) (recur (+ i 1) (+ p 1)))))))
                                                       (recur nx (col-put b p num t x z xe) (+ num 1)))))))))))))))) 
                       (if (> pe 9223372036854775807) (let ((i (- pe 9223372036854775808))) (say-no out "a field is its name and \\\"type what it means\\\", the type (as it was) one of int, money2, decimal, time, date, text, symbol, bool, ref, data, with * for an index; not" q (+ i 1) (js-end q i n)))
                         (let ((f2 (fld-end b f1 2 10 (- pe (+ f1 16)))) (tm (js-has q 0 n "time")) (ch (js-has q 0 n "changes")))
                           (let ((m0 (put-s b (+ f2 16) "{")))
-                            (let ((m1 (if (>= tm n) m0 (put-arr b (put-s b m0 "\"time\":") q tm (js-skip q tm n)))))
+                            (let ((m1 (if (>= tm n) (if tb (put-s b m0 "\"table\":true") m0) (put-arr b (put-s b m0 "\"time\":") q tm (js-skip q tm n)))))
                               (let ((m2 (if (>= ch n) m1 (put-arr b (put-s b (if (> m1 m0) (put-b b m1 44) m1) "\"changes\":") q ch (js-skip q ch n)))))
                                 (let ((e (fld-end b f2 3 6 (- (put-b b m2 125) (+ f2 16)))))
                                   (let ((r (do (let ((z (rec-end b 0 e 0 0))) ()) (jour-write b e))))
                                     (if (> r 9223372036854775807) (no-write out r)
-                                      (put-s out (put-n out (put-s out (put-arr out (put-s out 0 "{\"journal\":\"") q (+ nm 1) ne) "\",\"fields\":") (loop ((c (c-first w r)) (k (the u64 0))) (if (>= c (c-end w r)) k (recur (c-next w c) (+ k 1))))) "}\n"))))))))))))))))))))))
+                                      (put-s out (put-n out (put-s out (put-arr out (put-s out 0 (if tb "{\"table\":\"" "{\"journal\":\"")) q (+ nm 1) ne) "\",\"fields\":") (loop ((c (c-first w r)) (k (the u64 0))) (if (>= c (c-end w r)) k (recur (c-next w c) (+ k 1))))) "}\n")))))))))))))))))))))))
 
 ; ---- entries are added and changed
 
@@ -368,6 +371,7 @@
   :body (let ((jn (js-has q 0 n "journal")) (es (js-has q 0 n "entries")))
     (let ((j (if (or (>= jn n) (!= (get q jn) 34)) 0 (j-named w q (+ jn 1) (js-end q jn n)))))
       (if (= j 0) (if (>= jn n) (say-no-s out "which journal?") (say-no out "there is no such journal" q jn (js-skip q jn n)))
+      (if (j-table? w j) (say-no out "it is a table: put a row" q jn (js-skip q jn n))
       (region h
         (let ((s (j-head w j 2)) (b (new-arr h (+ (* 4 n) 65536) (the u8 0))) (cl (new-arr h (+ n 1) (the u8 0))) (used (get w 2)) (had (let ((l (j-last w j))) (if (= l 0) 0 (jv w l 4)))))
           (loop ((i (if (>= es n) (js-ws q 0 n) (js-in q es n))) (at (the u64 0)) (c (the u64 0)))
@@ -386,7 +390,7 @@
                         (let ((co (if (>= ca ie) 0 (entry-at w q (+ ca 1) (js-end q ca n)))) (p2 (if (>= by n) p (fld-end b p 254 6 (- (js-text q (+ by 1) n b (+ p 16)) (+ p 16))))))
                           (if (and (< ca ie) (= co 0)) (say-no out "there is no such entry" q ca (js-skip q ca n))
                             (let ((p3 (if (>= ky ie) p2 (fld-end b p2 255 6 (- (if (= (get q ky) 34) (js-text q (+ ky 1) n b (+ p2 16)) (put-arr b (+ p2 16) q ky (js-skip q ky n))) (+ p2 16))))))
-                              (recur (if (>= es n) n (js-next q ie n)) (rec-end b at p3 j co) (+ c 1))))))))))))))))))) 
+                              (recur (if (>= es n) n (js-next q ie n)) (rec-end b at p3 j co) (+ c 1))))))))))))))))))))
 
 (publish (defn changes-of :doc "The journal of the changes of journal j, 0 if there is none." :rgn (r) :in ((w (& r (arr u64))) (j u64)) :out (c u64) :eff (div fs heap (err oom)) :body (j-child w j "-changes")))
 (publish (defn make-changes
@@ -493,6 +497,14 @@
             (region h (let ((l (new-arr h (/ (much) 8) (the u64 0))))
               (let ((c (loop ((p (j-ref w ch 240 o)) (c (the u64 0))) (if (or (= p 0) (>= c (len l))) c (do (set-at l c p) (recur (j-next w p 240) (+ c 1)))))))
                 (loop ((i c) (e e)) (if (= i 0) e (recur (- i 1) (put-rec w (get l (- i 1)) (j-head w ch 2) 0 out e))))))))))))))
+(publish (defn put-about :doc "Write what journal (or table) j is for, and its fields, as the end of an object of JSON." :rgn (r o) :in ((w (& r (arr u64))) (j u64) (out (&! o (arr u8))) (at u64)) :out (e u64) :eff (div fs heap (err oom))
+  :body (let ((s (j-head w j 2))) (let ((ab (j-field w s 1)))
+    (let ((e3 (put-s out (put-val w ab 0 out (put-s out at ",\"about\":") false) ",\"fields\":{")))
+                            (let ((e4 (loop ((c (c-first w s)) (p e3)) (if (>= c (c-end w s)) p
+                                        (let ((cw (jv w c 0)) (p1 (put-type out (put-s out (put-cname w c out (put-s out (if (= p e3) p (put-b out p 44)) "\"")) "\":\"") (jv w c 0))))
+                                          (let ((dn (shr cw 48)))
+                                            (recur (c-next w c) (put-b out (if (= dn 0) p1 (region z (let ((d (new-arr z dn (the u8 0)))) (let ((x (put-words w (+ (+ c 8) (bit-and (+ (bit-and (shr cw 32) 65535) 7) 131064)) dn d 0))) (put-json-arr out (put-b out p1 32) d 0 x))))) 34))))))))
+                              (put-s out e4 "}}\n")))))))
 (publish (defn do-journals
   :doc "All the journals (not those that belong to another: they are named with it): what each is for, how many entries it has, when the last came, its fields. {journal: \"name\"}: only that one."
   :rgn (r a o) :in ((w (& r (arr u64))) (q (& a (arr u8))) (n u64) (out (&! o (arr u8)))) :out (m u64) :eff (div fs heap (err oom))
@@ -505,15 +517,10 @@
               (let ((te (put-jname w j t 0)) (s (j-head w j 2)))
                 (let ((up (loop ((i te)) (if (= i 0) 0 (if (= (get t (- i 1)) 45) (let ((p (j-named w t 0 (- i 1)))) (if (!= p 0) p (recur (- i 1)))) (recur (- i 1)))))))
                   (if (and (!= up 0) (= one 0) (word-is t (if (> te 8) (- te 8) 0) te "-changes")) (recur (+ j 1) e)
-                    (let ((l (j-last w j)) (ab (j-field w s 1)))
-                      (let ((e1 (put-n out (put-s out (put-arr out (put-s out e "{\"journal\":\"") t 0 te) "\",\"entries\":") (if (= l 0) 0 (jv w l 4)))))
+                    (let ((l (j-last w j)))
+                      (let ((e1 (if (j-table? w j) (put-s out (put-arr out (put-s out e "{\"journal\":\"") t 0 te) "\",\"table\":true") (put-n out (put-s out (put-arr out (put-s out e "{\"journal\":\"") t 0 te) "\",\"entries\":") (if (= l 0) 0 (jv w l 4))))))
                         (let ((e2 (if (= l 0) e1 (put-b out (put-time out (put-s out e1 ",\"last\":\"") (* 60 (/ (jv w l 3) 60000000000))) 34))))
-                          (let ((e3 (put-s out (put-val w ab 0 out (put-s out e2 ",\"about\":") false) ",\"fields\":{")))
-                            (let ((e4 (loop ((c (c-first w s)) (p e3)) (if (>= c (c-end w s)) p
-                                        (let ((cw (jv w c 0)) (p1 (put-type out (put-s out (put-cname w c out (put-s out (if (= p e3) p (put-b out p 44)) "\"")) "\":\"") (jv w c 0))))
-                                          (let ((dn (shr cw 48)))
-                                            (recur (c-next w c) (put-b out (if (= dn 0) p1 (region z (let ((d (new-arr z dn (the u8 0)))) (let ((x (put-words w (+ (+ c 8) (bit-and (+ (bit-and (shr cw 32) 65535) 7) 131064)) dn d 0))) (put-json-arr out (put-b out p1 32) d 0 x))))) 34))))))))
-                              (recur (+ j 1) (put-s out e4 "}}\n"))))))))))))))))))) 
+                          (recur (+ j 1) (put-about w j out e2)))))))))))))))))
 
 ; ---- finding
 
@@ -939,115 +946,3 @@
 
 ; ---- one word for all of it
 
-(publish (defn world-op :rgn (r a o) :in ((w (& r (arr u64))) (q (& a (arr u8))) (n u64) (out (&! o (arr u8)))) :out (m u64) :eff (div fs heap (err oom))
-  :body (let ((d (js-has q 0 n "do")))
-    (if (>= d n) (say-no-s out "a request says what to do: {\\\"do\\\": \\\"find\\\", ...}")
-    (if (js-is q d n "find") (do-find w q n out)
-    (if (js-is q d n "add") (do-add w q n out)
-    (if (js-is q d n "change") (do-again w q n out (do-change w q n out))
-    (if (js-is q d n "agenda") (do-agenda w q n out)
-    (if (js-is q d n "entry") (do-entry w q n out)
-    (if (js-is q d n "history") (do-history w q n out)
-    (if (js-is q d n "journals") (do-journals w q n out)
-    (if (js-is q d n "journal") (do-define w q n out)
-    (if (js-is q d n "total") (do-total w q n out)
-    (if (js-is q d n "search") (do-search w q n out)
-    (if (js-is q d n "after") (do-after w q n out)
-    (if (js-is q d n "talk") (do-talk w q n out)
-    (if (js-is q d n "work") (do-work w out)
-    (if (js-is q d n "made") (do-made w q n out)
-      (say-no out "one of journals, journal, add, change, entry, history, find, agenda, total, search, after, talk, work, made; not" q d (js-skip q d n))))))))))))))))))))
-(publish (defn world-do
-  :doc "Do the request q0[0..n0) (JSON, or written with ' for \") on the journals of the world; the answer, a line of JSON for each thing it tells, into out: how many bytes. What does not fit in out is left out."
-  :rgn (a o) :in ((q0 (& a (arr u8))) (n0 u64) (out (&! o (arr u8)))) :out (m u64) :eff (div fs heap (err oom))
-  :body (region r (let ((q (new-arr r (+ (* 2 n0) 16) (the u8 0))))
-    (let ((n (js-relax q0 n0 q)))
-      (if (not (js-obj? q n)) (say-no-s out "not a JSON object")
-        (let ((fd (region h (let ((p (new-arr h 16 (the u8 0)))) (let ((e (put-s p 0 "/journal"))) (os-open p 0 0))))))
-          (if (> fd 1000000) (say-no-s out "there is no journal")
-            (let ((j (map-file r fd 0 (jour-view))))
-              (let ((m (if (< (len j) (jour-view)) 9223372036854775806 (slice-as u64 j 0 (/ (len j) 8) w (try (world-op w q n out) (catch (e oom) 9223372036854775807))))))
-                (do (os-close fd)
-                    (if (= m 9223372036854775806) (say-no-s out "the journal cannot be seen") (if (= m 9223372036854775807) (say-no-s out "out of memory: ask for less") m)))))))))))))
-
-(publish (defn jour-open :doc "The file to wait at for new entries (jour-wait), or above 2^63." :in () :out (fd u64) :eff (div fs heap (err oom)) :body (region h (let ((p (new-arr h 16 (the u8 0)))) (let ((e (put-s p 0 "/dev/journal"))) (os-open p 0 0))))))
-(publish (defn jour-wait :doc "How many records the journal has, at once the first time; after that when there are more than it said last: until then the program sleeps." :in ((fd u64)) :out (n u64) :eff (div fs heap (err oom)) :body (region h (let ((b (new-arr h 8 (the u8 0)))) (let ((m (os-read fd b 0 8))) (if (= m 8) (le64 b 0) 0))))))
-
-(publish (defn jour-news :doc "Wait until the journal has more than n records, ms milliseconds at most: how many it has." :in ((n u64) (ms u64)) :out (c u64) :eff (div fs heap (err oom))
-  :body (let ((fd (region h (let ((p (new-arr h 16 (the u8 0)))) (let ((e (put-s p 0 "/dev/journal"))) (os-open p 0 (+ ms 1)))))))
-    (if (> fd 1000000) 0 (let ((c (jour-wait fd))) (let ((c2 (if (> c n) c (jour-wait fd)))) (do (os-close fd) c2)))))))
-
-; for the shell and for programs
-
-(publish (defn world :doc "Do the request s (world-do) and print the answer." :rgn (a) :in ((s (& a str))) :out (m u64) :eff (div io fs heap (err oom))
-  :body (region h (let ((b (new-arr h (+ (len s) 1) (the u8 0))) (o (new-arr h (much) (the u8 0)))) (let ((m (world-do b (put-s b 0 s) o))) (do (out-b o 0 m) 0))))))
-(publish (defn w-piece :rgn (g x) :in ((q (&! g (arr u8))) (at u64) (s (& x str))) :out (e u64) :eff (div heap (err oom))
-  :body (if (and (> (len s) 0) (= (get s 0) 123)) (region h (let ((t (new-arr h (+ (len s) 1) (the u8 0))) (z (new-arr h (+ (* 2 (len s)) 2) (the u8 0)))) (let ((n (put-s t 0 s))) (put-arr q at z 0 (js-relax t n z))))) (put-b q (put-json q (put-b q at 34) s) 34))))
-(publish (defn w3 :doc "Do the request made of the pieces a s b t c, s and t written as strings of JSON if they are not objects." :rgn (x y z) :in ((a (& static str)) (s (& x str)) (b (& static str)) (t (& y str)) (c (& static str)) (u (& z str))) :out (m u64) :eff (div io fs heap (err oom))
-  :body (region h (let ((q (new-arr h (+ (* 2 (+ (len s) (+ (len t) (len u)))) 256) (the u8 0))) (o (new-arr h (much) (the u8 0))))
-    (let ((e1 (w-piece q (put-s q 0 a) s))) (let ((e2 (if (= (len b) 0) e1 (w-piece q (put-s q e1 b) t)))) (let ((e3 (if (= (len c) 0) e2 (w-piece q (put-s q e2 c) u))))
-      (let ((m (world-do q (put-b q e3 125) o))) (do (out-b o 0 m) 0)))))))))
-(publish (defn journals :doc "The journals of the world, one a line." :in () :out (m u64) :eff (div io fs heap (err oom)) :body (world "{'do':'journals'}")))
-(publish (defn journal :doc "Define the journal name (or give it more fields): what it is for, its fields {'name':'type what it means'}." :rgn (x y z) :in ((name (& x str)) (about (& y str)) (fields (& z str))) :out (m u64) :eff (div io fs heap (err oom)) :body (w3 "{\"do\":\"journal\",\"name\":" name ",\"about\":" about ",\"fields\":" fields)))
-; ---- files: what is large lies on the disk behind the journals, as it is, and an entry says where (a field of the type file). None is ever changed or taken away.
-
-(publish (defn sha-part :doc "SHA-256 of bytes that come in pieces: b[0..n) goes into the state st (8 words, sha2-iv 256 at first; w: 88 words), n a multiple of 64 but for the last piece, all of them total bytes; last: the hash into out (32 bytes)." :rgn (g h o) :in ((st (&! g (arr u64))) (w (&! g (arr u64))) (b (& h (arr u8))) (n u64) (total u64) (last bool) (out (&! o (arr u8)))) :out (u unit) :eff (div heap (err oom))
-  :body (region r (let ((tl (new-arr r 128 (the u8 0))) (full (* 64 (/ n 64))))
-    (do (loop ((i (the u64 0))) (if (>= i full) () (do (sha256-block st w b i) (recur (+ i 64)))))
-        (if (not last) ()
-          (let ((tn (the u64 (if (< (- n full) 56) 64 128))))
-            (do (loop ((i full)) (if (>= i n) () (do (set-at tl (- i full) (get b i)) (recur (+ i 1)))))
-                (set-at tl (- n full) 128) (cr-put64 tl (- tn 8) (* total 8))
-                (loop ((i (the u64 0))) (if (>= i tn) () (do (sha256-block st w tl i) (recur (+ i 64)))))
-                (loop ((i (the u64 0))) (if (>= i 8) () (do (cr-put32 out (* 4 i) (get st i)) (recur (+ i 1)))))))))))))
-(publish (defn disk-open :doc "The file /dev/file: write, to keep one of n bytes (its place is what 8 bytes read say); else to read what lies at n. Above 2^63: there is no room." :in ((write bool) (n u64)) :out (fd u64) :eff (div fs heap (err oom))
-  :body (region r (let ((p (new-arr r 16 (the u8 0)))) (let ((e (put-s p 0 "/dev/file"))) (os-open p (if write 1 0) n))))))
-(publish (defn disk-from
-  :doc "Keep the n bytes that c (a file, a connection) gives, of which b[0..m) came before, on the disk as they are; o gets what a field of the type file says of them (WHERE-BYTES-SHA256): how long that is, 0 if it failed."
-  :rgn (g o) :in ((c u64) (b (& g (arr u8))) (from u64) (m u64) (n u64) (o (&! o (arr u8)))) :out (l u64) :eff (div fs heap (err oom))
-  :body (region r (let ((fd (disk-open true n)) (d (new-arr r 32 (the u8 0))))
-    (if (> fd 1000000) 0
-      (let ((x (new-arr r 1048576 (the u8 0))) (st (new-arr r 8 (the u64 0))) (w (new-arr r 88 (the u64 0))) (iv (sha2-iv 256)) (z (os-read fd d 0 8)))
-        (let ((a (w8 d 0 8)))
-          (do (loop ((i (the u64 0))) (if (>= i 8) () (do (set-at st i (get iv i)) (recur (+ i 1)))))
-            (let ((ok (loop ((t (the u64 0)) (q from))
-              (if (>= t n) true
-                (let ((want (min2 1048576 (- n t))) (h (min2 (- m (min2 q m)) 1048576)))
-                  (let ((h (min2 h want)))
-                    (do (loop ((i (the u64 0))) (if (>= i h) () (do (set-at x i (get b (+ q i))) (recur (+ i 1)))))
-                      (let ((k (loop ((k h)) (if (>= k want) k (let ((y (os-read c x k (- want k)))) (if (or (= y 0) (> y want)) k (recur (+ k y))))))))
-                        (if (or (< k want) (!= (os-write fd x 0 k) k)) false
-                          (do (sha-part st w x k n (>= (+ t k) n) d) (recur (+ t k) (+ q h))))))))))))
-              (do (os-close fd)
-                (if (not ok) 0 (put-hex o (put-b o (put-n o (put-b o (put-n o 0 a) 45) n) 45) (w8 d 0 8) (w8 d 8 16) (w8 d 16 24) (w8 d 24 32)))))))))))))
-(publish (defn disk-to :doc "The n bytes that lie at a to c (a file, a connection), as they are: did all go?" :in ((a u64) (n u64) (c u64)) :out (ok bool) :eff (div fs heap (err oom))
-  :body (region r (let ((fd (disk-open false a)) (x (new-arr r 1048576 (the u8 0))))
-    (if (> fd 1000000) false
-      (let ((ok (loop ((t (the u64 0))) (if (>= t n) true (let ((k (os-read fd x 0 (min2 1048576 (- n t))))) (if (or (= k 0) (> k 1048576) (not (write-all c x k))) false (recur (+ t k)))))))) (do (os-close fd) ok)))))))
-(publish (defn disk-whole? :doc "Has what lies at d[0], d[1] bytes, still the SHA-256 d[2..6)?" :rgn (g) :in ((d (& g (arr u64)))) :out (y bool) :eff (div fs heap (err oom))
-  :body (region r (let ((fd (disk-open false (get d 0))) (n (get d 1)) (x (new-arr r 1048576 (the u8 0))) (o (new-arr r 32 (the u8 0))) (st (new-arr r 8 (the u64 0))) (w (new-arr r 88 (the u64 0))) (iv (sha2-iv 256)))
-    (if (> fd 1000000) false
-      (do (loop ((i (the u64 0))) (if (>= i 8) () (do (set-at st i (get iv i)) (recur (+ i 1)))))
-        (let ((ok (loop ((t (the u64 0))) (if (>= t n) true (let ((k (os-read fd x 0 (min2 1048064 (- n t))))) (if (or (= k 0) (> k 1048576)) false (do (sha-part st w x k n (>= (+ t k) n) o) (recur (+ t k)))))))))
-          (do (os-close fd) (and ok (and (= (w8 o 0 8) (get d 2)) (= (w8 o 8 16) (get d 3))) (and (= (w8 o 16 24) (get d 4)) (= (w8 o 24 32) (get d 5))))))))))))
-(publish (defn disk-look :doc "disk-of on the window w." :rgn (r g h) :in ((w (& r (arr u64))) (b (& g (arr u8))) (at u64) (e u64) (f u64) (z u64) (d (&! h (arr u64)))) :out (y bool) :eff (div fs heap (err oom))
-  :body (let ((o (entry-at w b at e))) (if (= o 0) false
-    (let ((jn (j-of w o))) (let ((c (c-named w (j-head w jn 2) b f z))) (if (= c 0) false
-      (let ((v (now-of w o c (changes-of w jn)))) (if (= v 0) false (if (!= (bit-and (shr (jv w v 0) 16) 65535) 11) false
-        (do (loop ((i (the u64 0))) (if (>= i 6) () (do (set-at d i (jv w v (+ 2 i))) (recur (+ i 1))))) true)))))))))))
-(publish (defn disk-of :doc "What the field b[f..z) (of the type file) of the entry b[at..e) (photos:3) says now, into d: where, how many bytes, the 4 words of its hash. false if there is no such." :rgn (g h) :in ((b (& g (arr u8))) (at u64) (e u64) (f u64) (z u64) (d (&! h (arr u64)))) :out (y bool) :eff (div fs heap (err oom))
-  :body (region r (let ((fd (let ((p (new-arr r 16 (the u8 0)))) (let ((e (put-s p 0 "/journal"))) (os-open p 0 0)))))
-    (if (> fd 1000000) false
-      (let ((j (map-file r fd 0 (jour-view))))
-        (let ((y (if (< (len j) (jour-view)) false (slice-as u64 j 0 (/ (len j) 8) w (try (disk-look w b at e f z d) (catch (e oom) false))))))
-          (do (os-close fd) y))))))))
-(publish (defn file-in :doc "Keep the file (\"/photo.jpg\") for good, as it is; what is printed is the value for a field of the type file. The file itself may then go (rm). How many bytes; 0 if it failed." :rgn (a) :in ((path (& a str))) :out (n u64) :eff (div io fs heap (err oom))
-  :body (region r (let ((p (new-arr r (+ (len path) 1) (the u8 0))) (o (new-arr r 128 (the u8 0))))
-    (let ((e (put-s p 0 path))) (let ((fd (os-open p 0 0))) (if (> fd 1000000) (do (out-s "there is no such file\n") 0)
-      (let ((n (os-size fd))) (let ((l (disk-from fd p 0 0 n o))) (do (os-close fd) (loop ((i (the u64 0))) (if (>= i l) () (do (os-put (cast u64 (get o i))) (recur (+ i 1))))) (out-s (if (= l 0) "it was not kept\n" "\n")) (if (= l 0) 0 n)))))))))))
-(publish (defn file-out :doc "What the field of the entry (\"photos:3\" \"image\") keeps, as the file path, its hash counted again. How many bytes; 0 if it failed." :rgn (a b c) :in ((entry (& a str)) (field (& b str)) (path (& c str))) :out (n u64) :eff (div io fs heap (err oom))
-  :body (region r (let ((b (new-arr r (+ 2 (+ (len entry) (+ (len field) (len path)))) (the u8 0))) (p (new-arr r (+ (len path) 1) (the u8 0))) (d (new-arr r 6 (the u64 0))))
-    (let ((e (put-s b 0 entry))) (let ((z (put-s b e field)) (pe (put-s p 0 path)))
-      (if (not (disk-of b 0 e e z d)) (do (out-s "there is no such file\n") 0)
-        (if (not (disk-whole? d)) (do (out-s "it is not as it was kept\n") 0)
-          (let ((fd (os-open p 577 420))) (if (> fd 1000000) 0 (let ((ok (disk-to (get d 0) (get d 1) fd))) (do (os-close fd) (if ok (get d 1) 0)))))))))))))

@@ -90,6 +90,8 @@ docs/
 | `crypto.ki` `tlsd.ki` `roots.pem` | cryptography; TLS as a server; the certificate authorities trusted |
 | **lib/world/** | |
 | `jour.ki` | the journals and their requests |
+| `store.ki` `table.ki` | an ordered map on the disk; the tables made of it |
+| `world.ki` | the one place where a request is taken: `world-do` |
 | `door.ki` `door.html` | who comes in from outside; the panel |
 | `resident.ki` | the agent that lives there |
 | **lib/model/** | |

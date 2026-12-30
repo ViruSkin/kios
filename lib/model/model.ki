@@ -1,4 +1,4 @@
-; model.ki: the engine of llama (lib/model.ki there), taken as it is but for these lines and its line of imports: a language model from the
+; model.ki: the engine of killm (lib/model.ki there), taken as it is but for these lines and its line of imports: a language model from the
 ; bytes of a GGUF file: the tokenizer, the transformer, answers token by token. llama.ki uses it. A change goes there first, then here.
 
 ; model.ki: a llama-family language model from a GGUF file, in Ki: loading (F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q4_K,
@@ -13,7 +13,7 @@
 ;
 ; Weights F32, F16 and BF16 are kept in f32; Q8_0 and Q4_0 as i8 and the scale of each block of 32; Q4_1 and the K-quants
 ; are turned into Q8_0 blocks. A Q8_0 matrix is multiplied with its input quantized the same way, by i8 dots.
-; Used by lib/model-file.ki (the model from a file, on Linux), src/llama.ki (the command line) and src/serve.ki (the server).
+; Used by lib/model-file.ki (the model from a file, on Linux), src/killm.ki (the command line) and src/serve.ki (the server).
 
 
 
@@ -1953,7 +1953,7 @@ next. False, and nothing pushed, if the answer is over: the end token, or a cont
 
 ; ---------------------------------------------------------------- the self-check
 ; A model that may be rewritten checks itself: the answers to a few prompts, recorded once by a version known to be
-; right (src/llama.ki -check-make, checked against tools/ref.py), are made again and compared, with nothing but Ki.
+; right (src/killm.ki -check-make, checked against tools/ref.py), are made again and compared, with nothing but Ki.
 
 ; ---------------------------------------------------------------- the chat template
 ; A turn is: chat-open, the role, chat-sep, the content, chat-close; the text begins with chat-begin. ChatML:

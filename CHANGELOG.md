@@ -3,6 +3,14 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.2.0 (2026-12-30)
+
+- **Tables**: rows that are changed and removed, for what is so now (settings, counters, sessions); a journal stays the place for what happened. On the disk before the answer comes, several changes all or none, indexes, counting without loss, waiting for a change. See [docs/tables.md](docs/tables.md).
+- **Files of programs** go to the disk by themselves a minute after they were written (before: only with the next change of the world), and at once if opened with `O_SYNC`. Of a file that only grows, only what was added is written.
+- Numbers in requests are read up to 10^17 (`after`, `records` and others were cut at 9 digits).
+
+**Going over**: nothing to do. `jour.ki` ends before `world-do` now, which is in the module `world`; a program calls it as before.
+
 ## 0.1.2 (2026-12-30)
 
 Written in Ki 0.59.2, which it needs to be built.

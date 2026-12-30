@@ -82,7 +82,7 @@
                   (if (= k 0) r (recur (+ i 1) (- k 1)))
                   ; a device of one function: past the others
                   (recur (if (and (= (bit-and i 7) 0) (= (bit-and (pr8 (+% r 14)) 128) 0)) (min2 65536 (+ i 8)) (+ i 1)) k))))))))))) 
-(publish (defn pci-real :doc "The address in BAR i of the device whose registers are at r (of memory; 64 bits if it says so), as it is there." :in ((r u64) (i u64)) :out (a u64) :eff (dev div)
+(publish (defn pci-real :doc "The address in BAR i of the device whose registers are at r (of memory; 64 bits if it says so), as it is there." :in ((r u64) (i u64)) :out (a u64) :eff (dev)
   :body (let ((b (pr32 (+% r (+% 16 (*% 4 i))))))
     (if (= (bit-and b 7) 4) (bit-or (bit-and b 4294967280) (shl (pr32 (+% r (+% 20 (*% 4 i)))) 32)) (bit-and b 4294967280)))))
 (publish (defn pci-bar :doc "The address in BAR i of the device whose registers are at r, as pr32 and its kin take it (they add 512 GiB); 0 if it has none, or it is out of sight. New firmware puts some above 512 GiB: boot.s shows them (hw-call 9)." :in ((r u64) (i u64)) :out (a u64) :eff (dev div)

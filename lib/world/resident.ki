@@ -41,9 +41,12 @@
 {\"do\":\"agenda\",\"from\":\"today\",\"to\":\"2026-12-31\"}
 {\"do\":\"search\",\"text\":\"word\"}
 {\"do\":\"total\",\"journal\":\"spent\",\"field\":\"amount\",\"by\":\"category\"}
+{\"do\":\"put\",\"row\":\"stock:milk\",\"fields\":{\"left\":2}}
+{\"do\":\"find\",\"table\":\"stock\",\"where\":{\"left\":{\"to\":1}}}
+{\"do\":\"table\",\"name\":\"stock\",\"about\":\"What is in the kitchen now.\",\"fields\":{\"left\":\"int\"}}
 {\"do\":\"journal\",\"name\":\"weight\",\"about\":\"The owner's weight.\",\"fields\":{\"day\":\"date\",\"kg\":\"decimal\"}}
 
-- A fact about the owner or how they want things: notes. A new kind of thing to keep: a journal of its own.
+- A fact about the owner or how they want things: notes. A new kind of thing to keep: a journal of its own. What happened: a journal. Only how things are now, what was before being of no use: a table; its rows are put (null empties a field, plus:{\"left\":-1} counts) and removed by name.
 - What a day or a week has: agenda. It looks at all journals by their fields: start (time), born (date), due (date) with status open; every (day, week, month, year) makes them come again, and the next one is made by itself when one is marked done.
 - A ref is the name of an entry, as a result gives it: notes:3. Link in the next message, when you have the names.
 - find and search look for a part of a word: give its stem, without the ending.
@@ -89,8 +92,8 @@
 ; a text: a letter that gives orders can at most add an entry that bears the mark outside, or a draft that the owner sees.
 (publish (defn may-write :doc "May the resident do the request q[0..n) at the level lv? It writes to all journals but those that steer it or speak for it, and looks at all but who may come in. 0 yes, 1 this journal is not for it, 2 not in a work with something from outside." :rgn (a) :in ((q (& a (arr u8))) (n u64) (lv u64)) :out (y u64) :eff (div)
   :body (let ((d (js-has q 0 n "do")))
-    (let ((wr (or (js-is q d n "add") (js-is q d n "change") (js-is q d n "journal"))))
-      (let ((v (if (js-is q d n "journal") (js-has q 0 n "name") (if (js-is q d n "change") (js-has q 0 n "entry") (js-has q 0 n "journal")))))
+    (let ((wr (or (js-is q d n "add") (js-is q d n "change") (js-is q d n "journal") (js-is q d n "table") (js-is q d n "put") (js-is q d n "remove") (js-is q d n "all"))))
+      (let ((v (if (or (js-is q d n "journal") (js-is q d n "table")) (js-has q 0 n "name") (if (of-table? q d n) (let ((r (js-has q 0 n "row"))) (if (< r n) r (js-has q 0 n "table"))) (if (js-is q d n "change") (js-has q 0 n "entry") (js-has q 0 n "journal"))))))
         (if (or (>= v n) (!= (get q v) 34)) (if wr 1 0)
           (let ((e (loop ((i (+ v 1))) (if (or (= (get q i) 34) (= (get q i) 58)) i (recur (+ i 1))))))
             (if (or (starts-at q (+ v 1) e "adapters") (and wr (starts-one q (+ v 1) e "inbox outbox handled skills settings"))) 1

@@ -2,7 +2,7 @@
   python3 tools/lib.py KILANG [APP ...]        build.sh runs it. It writes too: out/app.services (what the image starts with), out/app.roots (more roots of trust)"""
 import glob, json, os, re, sys
 apps = [(d, json.load(open(os.path.join(d, "app.json")))) for d in sys.argv[2:]]
-mods = "sys lib crypto util web float buf bytes fmt map vec json text list strs dict nums own-list kept sha base file ed25519 x25519 aead pk tcp hw cert tls http https fetch reach tlsd update live model spec agent jour door llama resident wg net gzip tl mtproto telegram wifi".split()
+mods = "sys lib crypto util web float buf bytes fmt map vec json text list strs dict nums own-list kept sha base file ed25519 x25519 aead pk tcp hw cert tls http https fetch reach tlsd update live model spec agent jour store table world door llama resident wg net gzip tl mtproto telegram wifi".split()
 path_of = {os.path.basename(p)[:-3]: p for p in glob.glob("lib/*/*.ki")}; path_of.update(wifi="drivers/qca.ki", spec="out/spec.ki")      # where each lies: the order is that of mods
 for d, a in apps:
     for m in a.get("modules", []):

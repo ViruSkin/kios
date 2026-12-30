@@ -61,17 +61,19 @@
     (if (>= i (len s)) false
       (let ((z (loop ((z i)) (if (or (>= z (len s)) (= (get s z) 32)) z (recur (+ z 1))))))
         (if (and (= (- z i) (- e a)) (loop ((k i)) (if (>= k z) true (if (= (get s k) (get q (+ a (- k i)))) (recur (+ k 1)) false)))) true (recur (+ z 1))))))))
+(publish (defn of-table? :doc "Is the request with do at d of q[0..n) about the rows of one table (as world-op of world.ki sees it)?" :rgn (h) :in ((q (& h (arr u8))) (d u64) (n u64)) :out (y bool) :eff (div)
+  :body (or (or (js-is q d n "put") (js-is q d n "remove")) (or (or (js-is q d n "get") (js-is q d n "since")) (or (js-is q d n "tables") (and (js-is q d n "find") (< (js-has q 0 n "table") n)))))))
 (publish (defn door-may :doc "May the one of the line o[0..m) (door-who) do the request q[0..n)? 0 no, 1 as what it adds bears its name, 2 all." :rgn (g h) :in ((o (& g (arr u8))) (m u64) (q (& h (arr u8))) (n u64)) :out (y u64) :eff (div)
   :body (let ((d (js-has q 0 n "do")) (j (js-has q 0 n "journal")) (en (js-has q 0 n "entry")) (star (door-star o m)))
     (if (= star 2) 2
     (if (>= d n) 0
-      (let ((a (if (or (js-is q d n "history") (js-is q d n "change")) en j)))
+      (let ((a (if (of-table? q d n) (let ((r (js-has q 0 n "row"))) (if (< r n) r (js-has q 0 n "table"))) (if (or (js-is q d n "history") (js-is q d n "change")) en j))))
         (if (or (>= a n) (!= (get q a) 34)) 0
           (let ((e (loop ((i (+ a 1))) (if (or (= (get q i) 34) (= (get q i) 58)) i (recur (+ i 1))))))
             ; who may come in is for the owner alone, also where a list is *; and what steers the resident is not for who only brings things
             (if (names-one? q (+ a 1) e "adapters adapters-changes") 0
-            (if (or (js-is q d n "add") (js-is q d n "change")) (if (and (in-list o m "write" q (+ a 1) e) (not (names-one? q (+ a 1) e "settings skills handled tasks triggers spaces notes outbox pages"))) 1 0)
-              (if (or (js-is q d n "after") (js-is q d n "find") (js-is q d n "total") (js-is q d n "search") (js-is q d n "history") (js-is q d n "journals")) (if (in-list o m "read" q (+ a 1) e) 2 0) 0)))))))))))
+            (if (or (or (js-is q d n "add") (js-is q d n "change")) (or (js-is q d n "put") (js-is q d n "remove"))) (if (and (in-list o m "write" q (+ a 1) e) (not (names-one? q (+ a 1) e "settings skills handled tasks triggers spaces notes outbox pages"))) 1 0)
+              (if (or (js-is q d n "after") (js-is q d n "find") (js-is q d n "total") (js-is q d n "search") (js-is q d n "history") (js-is q d n "journals") (js-is q d n "get") (js-is q d n "since") (js-is q d n "tables")) (if (in-list o m "read" q (+ a 1) e) 2 0) 0)))))))))))
 (publish (defn door-token :doc "Where the token begins in the head b[0..h) of a request (Authorization: Bearer, or the cookie kios=), + 2^32 times where it ends; 0 if there is none." :rgn (g) :in ((b (& g (arr u8))) (h u64)) :out (p u64) :eff (div)
   :body (loop ((x (the u64 0)))
     (if (>= x h) 0

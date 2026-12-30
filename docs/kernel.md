@@ -135,7 +135,7 @@ is kept beside its code (`:s`).
 The world is kept on a disk (virtio-blk, `disk.img`, made by `run.sh`): there is no file system on it, only the
 last snapshot of the world — the session's sources (`/session.ki`), its code (`/world.kil`) and the files programs
 made (named blobs), not those of the system or of the jobs. A snapshot is written after each change of the world,
-by `:save` (for the files) and by `:q`. Two places on the disk take turns, and sector 0, written last, says which
+a minute after a program closed a file it had written, before a write to a file opened with `O_SYNC` returns ([tables](tables.md)), by `:save` and by `:q`. Two places on the disk take turns, and sector 0, written last, says which
 holds the last one, so a snapshot cut short leaves the one before. At start the kernel takes it back:
 
 ```
