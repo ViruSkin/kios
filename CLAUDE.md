@@ -37,6 +37,9 @@ The build stops at anything the checker does not confirm. Only functions with th
 - `/ki` (the shell for programs) is for processes, not their threads; the door hands such work to its own process (`door-shell`).
 - Page tables have four levels on both machines; on x86-64 the 512 GiB from 512 GiB on are the kernel's.
 - A disk is asked through `disk-cmd` (`kernel/x86/over.ki`), a network card through `nic.ki` and `kword` 30: SATA or USB, Intel, Realtek or on USB (`usbnet.ki`: kind 4, its frames through `net-next` and `net-go`), a program (kind 5: `card-take`; Wi-Fi is one, `drivers/qca.ki`, in the library as the module `wifi`). Registers above 512 GiB are seen only through `pci-bar` (`kernel/x86/pc.ki`).
+- There may be two network cards (`net-swap`, `kernel.ki`): `nt` 0, 5 to 7, 13 to 17 and 20 to 27 are of the one at hand only. What answers a frame runs while its card is at hand; what sends by itself for a connection goes through `tcp-seg`, never `tcp-seg1`.
+- The ring of a card (256 frames) must never get full of what came: an RTL8168H stands still then. `net-take` empties it before each frame is worked at; what takes long in the kernel looks there too.
+- `sh x86/live.sh` only packs: `sh x86/build.sh` before it, or the image holds the kernel of the last build.
 - The journal has no limit and lies in pieces in memory: so programs see it through a window (`av` in `jour.ki`), never `get w` for a word of the log.
 - The calls of the system are functions over `os-call`: `lib/base/sys.ki` for programs, the first lines of `kernel.ki` and `x86/pc.ki` for the kernel. A new one goes there; no `extern os-…` but the four of the language.
 - The files of Ki that `kic` reads beside a program (`*-start.ki`, `linux.ki`) come with the image, in the second half of `out/roots.bin` (0xC23C0000, `first-files`): `kic` and they must be of one version.

@@ -3,6 +3,16 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.7.0 (2026-12-30)
+
+- **The cable and Wi-Fi at the same time.** The machine answers at both addresses, each connection by the card it came by. What begins on the machine goes by the cable. When the cable is out, new connections go by Wi-Fi after 2 s, and those by
+  Wi-Fi do not notice; when it is in again, the cable carries the new ones and nobody waits for it. No restart is needed. A connection by the cable goes on if the cable comes back in time. See [docs/hardware.md](docs/hardware.md#the-cable-and-wi-fi).
+- **A transfer does not hang any more** when a run of acknowledgements is lost: kios sent again what the other side had long had, and did not believe the answer that said so. Every version had this.
+- An RTL8168H stood still, both ways, when the kernel was slow to take what came: with Wi-Fi on, the cable sent 80 Mbit/s with pauses in place of 316. What comes is taken into memory at once now, no more is given to a card than it has room for, and a card that stands still is begun anew within two seconds.
+- `(machine)` says both addresses, the one that carries what begins here first. `frames lost for want of room` is new there.
+
+**Going over:** an update as always. Who reads the line `address:` of `(machine)` finds two there, with a comma between them, if there are two.
+
 ## 0.6.4 (2026-12-30)
 
 - **Realtek RTL8168H works on a real machine**, 1 Gbit/s. It takes all speeds also where the system before had left it at 10 Mbit/s, and goes on after its cable was out (it received nothing any more until a restart).

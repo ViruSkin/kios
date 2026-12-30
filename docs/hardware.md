@@ -86,7 +86,7 @@ are started, and those the world had are in the file `/services.held`.
 
 A driver of the session can be the network card of the system: it shares 1052672 bytes of `(hw-ram)` with the kernel, two rings of 256 frames, and gives them to it with
 `(os-open (arr-of u8 47 100 101 118 47 104 119 0) ADDRESS 1)`; how they lie is told at `card-take` in `kernel/x86/over.ki`. The program asks for the address (DHCP) itself. If it ends, or stands still for a second or two,
-the kernel lets the card go, and takes another, or the same again. While there is another card the answer is -16.
+the kernel lets the card go, and takes another, or the same again. Beside a card of the kernel's own it is the second one ([below](#the-cable-and-wi-fi)); while another program carries one the answer is -16.
 
 ## Wi-Fi
 
@@ -103,6 +103,16 @@ HW=1 WIFI=1 sh x86/live.sh                               # it is in the network 
 ```
 
 Whoever holds the key, or such a stick, can enter the network.
+
+### The cable and Wi-Fi
+
+A card of the kernel's own (in PCI) and one of a program (Wi-Fi) carry the network together, each with the address it got. An answer leaves by the card, and from the address, that was asked. What begins here (a connection, a question for a name) goes by the one *at hand*:
+the cable if it has one, else Wi-Fi. `(machine)` says both addresses, that one first. The speeds do not add up.
+
+With a Realtek card, in an image with drivers, the cable may come and go: after 2 s without it Wi-Fi is at hand; when it is back, the card asks for an address while all goes on by Wi-Fi, and is at hand as soon as it has one. A connection keeps its address: one by the cable
+stands still while it is out, and goes on if it comes back with the same address before either side gives up (the kernel after a minute or so; a program that serves may have less patience, 10 s if it said nothing else).
+
+In the kernel the other card lies in `nt` 720 to 737 and is put in the place of the one at hand (`net-swap`) for as long as something of it is done; word 51 of a socket is the address it has.
 
 ## A new system while the machine runs
 

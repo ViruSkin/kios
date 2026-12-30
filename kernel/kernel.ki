@@ -865,7 +865,17 @@
 ; Words of a socket past 31: 32 33 the table of the frames of what came and was not read, 34 35 of what was written and not acknowledged (buf-pa); 36 how much may be on its way (0: 64 KiB), 37 up to where
 ; that grows quickly, 38 the shift of the window of the other side + 1 (0: it knows none), 39 when it last acknowledged something, 40 the next socket + 1 of the same hash, or of the free ones; of one that no program
 ; took yet 41 the next + 1 and 42 the one before + 1 that wait at the same port, 45 who listens there + 1; of one that listens 43 the first + 1 and 44 the last + 1 of those; 49 how often something happened to it, 50 (of one that listens) for how many that wait for a connection there is one; 46 how long a segment it takes (0: 1460), 47 how often it
-; acknowledged the same again, 48 up to where we said that there is room.
+; acknowledged the same again, 48 up to where we said that there is room, 51 our address it has (0: any, of one that listens, of one to this machine itself, or of the private network).
+;
+; There can be two cards, each with an address: the one at hand, whose words are nt 0, 5 to 7, 13 to 17 and 20 to 27, carries what is begun here; the other (nt 720 to 736, the same words in the order of
+; net-swap; 737 its kind) is put in its place (net-swap) for as long as something of it is done: a frame that came to it (net-more), a segment of a connection that has its address (tcp-seg).
+; nt 746 tells how many frames were lost since their card had no room, 747 how many that came wait in memory (net-take, over.ki), 749 how many the card in PCI was given to send, 748 the same a second ago (net-lan). nt 738 to 745: a card with a cable that is to become the one at hand asks for an address (net-join, over.ki).
+
+(publish (defn net-swap :doc "The other card is the one at hand from now on, and the one at hand the other." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev) :total true
+  :body (loop ((i (the u64 0))) :dec ((- 17 i)) (if (>= i 17) ()
+    (let ((a (the u64 (if (>= i 9) (+ i 11) (if (= i 0) 0 (if (<= i 3) (+ i 4) (+ i 9))))))) (let ((x (get (. k nt) a))) (do (set-at (. k nt) a (get (. k nt) (+ 720 i))) (set-at (. k nt) (+ 720 i) x) (recur (+ i 1)))))))))
+(publish (defn own-ip? :doc "Is ip an address of this machine: 127.0.0.0 to 127.255.255.255, or that of one of its cards?" :rgn (r) :in ((k (& r kst)) (ip u64)) :out (y bool) :eff () :total true
+  :body (or (= (shr ip 24) 127) (or (= ip (get (. k nt) 6)) (and (!= (get (. k nt) 720) 0) (= ip (get (. k nt) 722)))))))
 
 (publish (defn room-more? :doc "Is there memory for what others send us, more than the 64 MiB that are kept for programs?" :rgn (r) :in ((k (& r kst))) :out (y bool) :eff () :total true :body (> (deref (. k nfree)) 16640)))
 (publish (defn tabs-at :doc "Where the words of the table at i of the frame of tables are." :rgn (r) :in ((k (& r kst)) (i u64)) :out (d u64) :eff () :total true :body (let ((a (get (. k nt) 671))) (if (= a 0) 0 (+% a i)))))
@@ -894,7 +904,7 @@
   :body (let ((a (sock-hash k src sp dp))) (if (= a 0) 4294967295
     (loop ((x (pk64 a)) (left (the u64 4294967295))) :dec (left)
       (if (or (= x 0) (= left 0)) 4294967295
-        (let ((s (-% x 1))) (if (and (= (sf k s 1) src) (and (= (sf k s 2) sp) (= (sf k s 3) dp))) s (recur (sf k s 40) (- left 1))))))))))
+        (let ((s (-% x 1))) (if (and (= (sf k s 1) src) (and (= (sf k s 2) sp) (and (= (sf k s 3) dp) (or (= (sf k s 51) 0) (= (sf k s 51) (get (. k nt) 6)))))) s (recur (sf k s 40) (- left 1))))))))))
 (publish (defn sock-hang :doc "Socket s is to be found by sock-of." :rgn (r) :in ((k (&! r kst)) (s u64)) :out (u unit) :eff (dev) :total true
   :body (let ((a (sock-hash k (sf k s 1) (sf k s 2) (sf k s 3)))) (if (= a 0) () (do (sset k s 40 (pk64 a)) (po64 a (+% s 1)))))))
 (publish (defn sock-unhang :doc "It is not any more." :rgn (r) :in ((k (&! r kst)) (s u64)) :out (u unit) :eff (dev) :total true
@@ -1061,7 +1071,7 @@
 (publish (defn vpn-has :doc "Is ip an address of the private network?" :rgn (r) :in ((k (& r kst)) (ip u64)) :out (y bool) :eff () :total true
   :body (and (!= (get (. k nt) 650) 0) (= (bit-and (bit-xor ip (get (. k nt) 651)) (get (. k nt) 652)) 0))))
 (publish (defn our-ip :doc "Our address towards ip: the one in the private network if ip is of it." :rgn (r) :in ((k (& r kst)) (ip u64)) :out (a u64) :eff () :total true
-  :body (if (vpn-has k ip) (get (. k nt) 651) (get (. k nt) 6))))
+  :body (if (vpn-has k ip) (get (. k nt) 651) (if (own-ip? k ip) ip (get (. k nt) 6)))))
 (publish (defn our-mss :doc "How many bytes a segment to ip holds at most: 1240 through the private network, whose packets go in others." :rgn (r) :in ((k (& r kst)) (ip u64)) :out (n u64) :eff () :total true :post (<= n 1460)
   :body (if (vpn-has k ip) 1240 1460)))
 (publish (defn vpn-new :doc "Put a thing of the given kind, address and port for the program (lost if the memory is full): where its n bytes go; 0 if it is lost." :rgn (r) :in ((k (&! r kst)) (kind u64) (ip u64) (port u64) (n u64)) :out (at u64) :eff (dev) :total true
@@ -1092,8 +1102,8 @@
   :body (let ((used (-% (sf k s 7) (sf k s 6))) (most (buf-most k))) (if (>= used most) 0 (- most used)))))
 (publish (defn seg-most :doc "How many bytes a segment of socket s holds at most." :rgn (r) :in ((k (& r kst)) (s u64)) :out (n u64) :eff (dev) :total true :post (<= n 1460)
   :body (let ((m (our-mss k (sf k s 1))) (o (sf k s 46))) (if (< o 64) m (min2 o m)))))
-(publish (defn tcp-seg
-  :doc "Send a segment of socket s: flags fl (1 FIN, 2 SYN, 4 RST, 8 PSH, 16 ACK), sequence number sq, n bytes of what the program wrote from byte at (if a SYN with how much we take at once, and that our window counts in 1024 bytes, unless the other side did not say such a thing)."
+(publish (defn tcp-seg1
+  :doc "Send a segment of socket s by the card at hand: flags fl (1 FIN, 2 SYN, 4 RST, 8 PSH, 16 ACK), sequence number sq, n bytes of what the program wrote from byte at (if a SYN with how much we take at once, and that our window counts in 1024 bytes, unless the other side did not say such a thing)."
   :rgn (r) :in ((k (&! r kst)) (s u64) (fl u64) (sq u64) (at u64) (n u64)) :out (u unit) :eff (dev) :total true :pre (<= n 1460)
   :body (let ((rip (sf k s 1)) (rp (sf k s 2)) (lp (sf k s 3)) (ack (sf k s 5)) (room (sock-room k s)) (syn (!= (bit-and fl 2) 0)) (ws (!= (sf k s 38) 0)) (myip (our-ip k (sf k s 1))))
     (let ((hl (the u64 (if syn (if (or ws (= (sf k s 0) 1)) 28 24) 20))) (win (the u64 (if (and ws (not syn)) (min2 65535 (shr room 10)) (min2 65535 room)))))
@@ -1108,6 +1118,11 @@
           (let ((ph (+% (+% (shr myip 16) (bit-and myip 65535)) (+% (+% (shr rip 16) (bit-and rip 65535)) (+ 6 (+ hl n))))))
             (let ((c (let ((tl (+ hl n))) (csum-end (csum-add (. k po) 34 tl ph))))) (s16 (. k po) 50 c)))
           (let ((tl (+ hl n))) (tick-by k (+% (hw-time) 3000001)) (if (ip-send k rip 6 tl) () ())))))))
+(publish (defn tcp-seg :doc "tcp-seg1 by the card whose address the connection has (word 51). If no card has it now (its cable is out), nothing goes: the timers send it again, and it goes on if the address comes back in time." :rgn (r)
+  :in ((k (&! r kst)) (s u64) (fl u64) (sq u64) (at u64) (n u64)) :out (u unit) :eff (dev) :total true :pre (<= n 1460)
+  :body (let ((me (sf k s 51)))
+    (if (or (= me 0) (= me (get (. k nt) 6))) (tcp-seg1 k s fl sq at n)
+      (if (and (!= (get (. k nt) 720) 0) (= me (get (. k nt) 722))) (do (net-swap k) (tcp-seg1 k s fl sq at n) (net-swap k)) ())))))
 (publish (defn tcp-opt :doc "What a SYN says, its options at p of pi up to e: of the kind 2 how long a segment may be, of 3 the shift of its window + 1; 0 if it says nothing of it." :rgn (r) :in ((k (& r kst)) (p u64) (e u64) (kind u64)) :out (v u64) :eff () :total true
   :body (loop ((i p) (left (the u64 40))) :dec (left)
     (if (or (>= i e) (= left 0)) 0
@@ -1120,6 +1135,7 @@
   :body (let ((sq (m32 (+% (sf k s 4) (+% 1 (+% (sf k s 9) (if (= (bit-and (sf k s 13) 2) 0) 0 1)))))))
     (tcp-seg k s 16 sq 0 0))))
 
+(publish (defn net-room? :doc "Has the card of the connection with our address me room for 64 frames more? More than it takes is lost. (Of qemu's machine: always.)" :rgn (r) :in ((k (& r kst)) (me u64)) :out (y bool) :eff (dev) :total true :body true))
 (publish (defn tcp-out
   :doc "Send of socket s what may be sent: the bytes not sent yet, as far as the window of the other side lets, and what may be on its way (word 36); then our FIN once the program closed it and all is sent."
   :rgn (r) :in ((k (&! r kst)) (s u64)) :out (u unit) :eff (dev) :total true
@@ -1127,7 +1143,7 @@
     (do (let ((tail (sf k s 10)) (acked (sf k s 8)) (win (min2 (sf k s 11) (let ((c (sf k s 36))) (if (= c 0) 65536 c)))) (most (seg-most k s)))
           (loop ((left (the u64 64))) :dec (left)      ; then others have their turn; what comes back has it go on
             (let ((sent (sf k s 9)))
-              (if (or (= left 0) (>= sent tail) (< sent acked) (>= (-% sent acked) win)) ()
+              (if (or (or (= left 0) (>= sent tail) (< sent acked) (>= (-% sent acked) win)) (and (= left 64) (and (> sent acked) (not (net-room? k (sf k s 51)))))) ()
                 (let ((n (min2 1460 (min2 most (min2 (- tail sent) (-% win (-% sent acked)))))))
                   (do (tcp-seg k s 24 (m32 (+% (sf k s 4) (+% 1 sent))) sent n)
                       (sset k s 9 (+% sent n)) (sset k s 12 (hw-time))
@@ -1164,7 +1180,7 @@
     (let ((s (if (room-more? k) (sock-new k) 4294967295)) (iss (m32 (hw-time))))
       (if (= s 4294967295) ()
         (do (sset k s 0 4) (sset k s 1 src) (sset k s 2 sp) (sset k s 3 dp) (sset k s 4 iss) (sset k s 5 (m32 (+% sq 1)))
-            (sset k s 11 win) (sset k s 12 (hw-time)) (sset k s 17 1) (sset k s 18 (hw-time)) (sset k s 38 ws) (sset k s 46 ms)
+            (sset k s 11 win) (sset k s 12 (hw-time)) (sset k s 17 1) (sset k s 18 (hw-time)) (sset k s 38 ws) (sset k s 46 ms) (sset k s 51 (if (= (get (. k nt) 658) 0) (get (. k nt) 6) 0))
             (sock-hang k s) (wait-put k l s)
             (tcp-seg k s 18 iss 0 0))))))))
 
@@ -1197,10 +1213,11 @@
               (do
                 (if (= (bit-and fl 16) 0) ()
                   (let ((acked (sf k s 8)) (sent (sf k s 9)) (fsf (sf k s 13)))
-                    (let ((a (m32 (-% ak (+% iss1 acked)))) (most (+% (-% sent acked) (if (= (bit-and fsf 2) 0) 0 1))))
+                    ; sent goes back when something is sent again (tcp-tick): the other side may have all that was sent before, so up to what the program wrote is believed
+                    (let ((a (m32 (-% ak (+% iss1 acked)))) (most (+% (-% (sf k s 10) acked) (if (= (bit-and fsf 2) 0) 0 1))))
                       (do (if (and (> a 0) (<= a most))
-                            (let ((d (min2 a (-% sent acked))))
-                              (do (sset k s 8 (+% acked d)) (sset k s 15 0) (sset k s 12 (hw-time)) (sset k s 39 (hw-time)) (sset k s 47 0) (tcp-went k s d)
+                            (let ((d (min2 a (-% (sf k s 10) acked))))
+                              (do (sset k s 8 (+% acked d)) (if (< sent (+% acked d)) (sset k s 9 (+% acked d)) ()) (sset k s 15 0) (sset k s 12 (hw-time)) (sset k s 39 (hw-time)) (sset k s 47 0) (tcp-went k s d)
                                   (buf-drop k s 34 acked (+% acked d) (= (+% acked d) (sf k s 10)))
                                   (if (> a d) (sset k s 13 (bit-or fsf 4)) ())))
                             ; the same again: a segment is missing there, the third time it is sent
@@ -1293,7 +1310,7 @@
 (publish (defn net-ours :doc "Is a packet from src to dst for us, as it came (nt 658)? One of the private network comes through its program only." :rgn (r) :in ((k (& r kst)) (src u64) (dst u64)) :out (y bool) :eff () :total true
   :body (let ((by (get (. k nt) 658)))
     (if (= by 1) (and (= dst (get (. k nt) 651)) (vpn-has k src) (!= src dst))
-      (if (= by 2) (or (= dst (get (. k nt) 6)) (and (vpn-has k dst) (= dst (get (. k nt) 651)))) (and (= dst (get (. k nt) 6)) (not (vpn-has k src))))))))
+      (if (= by 2) (or (own-ip? k dst) (and (vpn-has k dst) (= dst (get (. k nt) 651)))) (and (= dst (get (. k nt) 6)) (not (vpn-has k src))))))))
 (publish (defn net-in
   :doc "A frame of n bytes in pi: ARP kept (and answered if it asks for us), an ICMP echo answered (and answers to ours counted), TCP to tcp-in."
   :rgn (r) :in ((k (&! r kst)) (n u64)) :out (u unit) :eff (dev) :total true :pre (<= n 2036)
@@ -1350,6 +1367,10 @@
                         (set-at (. k nt) 11 (+% (get (. k nt) 11) 1))
                         (recur (+ c 1)))))))))))))
 
+(publish (defn net-aside? :doc "Has the other card a frame for us? (Of qemu's machine: there is none.)" :rgn (r) :in ((k (& r kst))) :out (y bool) :eff (dev) :total true :body false))
+(publish (defn net-more :doc "net-poll of both cards." :rgn (r) :in ((k (&! r kst))) :out (n u64) :eff (dev div)
+  :body (let ((n (net-poll k))) (if (not (net-aside? k)) n (let ((m (do (net-swap k) (net-poll k)))) (do (net-swap k) (+% n m)))))))
+
 (publish (defn tcp-due :doc "How long socket s waits for an acknowledgement before it sends again: 0.3 s, twice as long after each time that nothing came, up to 9.6 s." :rgn (r) :in ((k (& r kst)) (s u64)) :out (t u64) :eff (dev) :total true
   :body (shl 3000000 (min2 (sf k s 15) 5))))
 (publish (defn tcp-tick
@@ -1397,22 +1418,20 @@
   :body (let ((t (hw-time)))
     (if (or (< t (get (. k nt) 693)) (< (-% t (get (. k g) 20)) 10000)) () (do (set-at (. k g) 20 t) (if (tcp-tick k) (set-at (. k nt) 693 0) ()))))))
 
-(publish (defn self-ip :doc "The address ip, ours for 127.0.0.0 to 127.255.255.255: this machine itself." :rgn (r) :in ((k (& r kst)) (ip u64)) :out (a u64) :eff () :total true :body (if (= (shr ip 24) 127) (get (. k nt) 6) ip)))
 (publish (defn sock-open
   :doc "A socket to ip:port, its SYN sent: its number, or 2^32 - 1 if the memory is full, or all our ports have a connection to there."
-  :rgn (r) :in ((k (&! r kst)) (ip0 u64) (port u64)) :out (s u64) :eff (dev) :total true
-  :body (let ((ip (self-ip k ip0)))
-    (let ((lp (loop ((left (the u64 28232))) :dec (left)
+  :rgn (r) :in ((k (&! r kst)) (ip u64) (port u64)) :out (s u64) :eff (dev) :total true
+  :body (let ((lp (loop ((left (the u64 28232))) :dec (left)
                 (if (= left 0) 0 (let ((np (get (. k nt) 10)))
                   (do (set-at (. k nt) 10 (+% np 1))
                       (let ((p (+ 32768 (mod np 28232)))) (if (and (= (sock-of k ip port p) 4294967295) (= (sock-of k 0 0 p) 4294967295)) p (recur (- left 1))))))))))
       (let ((s (if (= lp 0) 4294967295 (sock-new k))) (iss (m32 (hw-time))))
         (if (= s 4294967295) s
           (do (sset k s 0 1) (sset k s 1 ip) (sset k s 2 port) (sset k s 3 lp) (sset k s 4 iss)
-              (sset k s 11 1460) (sset k s 12 (hw-time))
+              (sset k s 11 1460) (sset k s 12 (hw-time)) (sset k s 51 (if (or (vpn-has k ip) (own-ip? k ip)) 0 (get (. k nt) 6)))
               (sock-hang k s)
               (tcp-seg k s 2 iss 0 0)
-              s)))))))
+              s))))))
 
 (publish (defn fd-is :doc "What the table of files of a program says of the connection (kind 1), the socket that listens (2) or that of UDP (3) n: from 2^62 on, where kind 0 is a job (see sys-read)." :in ((kind u64) (n u64)) :out (f u64) :eff () :total true :body (+% 4611686018427387904 (+% (*% kind 72057594037927936) n))))
 (publish (defn fd-kind :doc "Which of these f is; 0 if none of them." :in ((f u64)) :out (kind u64) :eff () :total true :body (if (= (shr f 62) 1) (bit-and (shr f 56) 63) 0)))
@@ -4148,11 +4167,13 @@
 (publish (defn machine-do :doc "Do the form fm[0..n) of mach-word." :rgn (r h g) :in ((k (&! r kst)) (w u64) (fm (& h (arr u8))) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom)) :body ()))
 (publish (defn release :doc "Which kios this is: its version (the file VERSION) and that of the Ki it was built with; tools/version.py writes them here." :in () :out (s (& static str)) :eff () :total true :body "not released"))
 (publish (defn build-say :doc "The line build: of the image, by which an update knows what is newer. On this machine: none." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs) :body ()))
+(publish (defn kip :doc "An IPv4 address into the answer of the form." :rgn (r) :in ((k (&! r kst)) (ip u64)) :out (u unit) :eff (dev div fs)
+  :body (do (knum k (bit-and (shr ip 24) 255)) (kput k 46) (knum k (bit-and (shr ip 16) 255)) (kput k 46) (knum k (bit-and (shr ip 8) 255)) (kput k 46) (knum k (bit-and ip 255)))))
 (publish (defn mach-say :doc "What (machine) says: a line NAME: VALUE each of the version, the address, the traffic, the memory, how long it is up." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
   :body (let ((ip (get (. k nt) 6)))
     (do (ksay k "kios: ") (ksay k (release)) (kput k 10) (build-say k) (ksay k "address: ") (if (= (get (. k nt) 0) 0) (ksay k "no network card")
-          (do (knum k (bit-and (shr ip 24) 255)) (kput k 46) (knum k (bit-and (shr ip 16) 255)) (kput k 46) (knum k (bit-and (shr ip 8) 255)) (kput k 46) (knum k (bit-and ip 255))))
-        (ksay k "\nframes in: ") (knum k (get (. k nt) 11)) (ksay k "\nframes out: ") (knum k (get (. k nt) 12))
+          (do (kip k ip) (if (= (get (. k nt) 720) 0) () (do (ksay k ", ") (kip k (get (. k nt) 722))))))
+        (ksay k "\nframes in: ") (knum k (get (. k nt) 11)) (ksay k "\nframes out: ") (knum k (get (. k nt) 12)) (ksay k "\nframes lost for want of room: ") (knum k (get (. k nt) 746))
         (ksay k "\nconnections: ") (knum k (get (. k nt) 683))
         (ksay k "\njobs: ") (knum k (loop ((j (the u64 0)) (c (the u64 0))) :dec ((- 4294967295 j)) (if (or (>= j 4294967295) (>= j (jobs k))) c (recur (+ j 1) (if (= (jj k j 0) 0) c (+% c 1))))))
         (ksay k "\nfree memory, MiB: ") (knum k (shr (deref (. k nfree)) 8)) (ksay k "\njournal, records: ") (knum k (jn k 7)) (ksay k "\njournal, MiB: ") (knum k (shr (jn k 2) 20)) (ksay k "\njournal, room on the disk, MiB: ") (knum k (shr (-% (jx k 8) (+% 262144 (jn k 2))) 20)) (ksay k "\njournal, in memory, MiB: ") (knum k (shr (jx k 17) 4)) (ksay k " of ") (knum k (shr (jx k 1) 4))
@@ -4433,7 +4454,7 @@
     (if (or (= t 0) (< (hw-time) t)) ()
       (do (set-at (. k nt) 709 0) (pause-do k kic tmp (= (get (. k nt) 710) 2)))))))
 (publish (defn nt-own? :doc "Is nt i of the machine as it is now, not of the world: the network card and its rings, the random numbers, the disk? What the card was told of the network (2) only if there is a card." :in ((i u64)) :out (w u64) :eff () :total true
-  :body (if (or (<= i 4) (or (= i 28) (= i 29))) 1 (if (or (and (>= i 5) (<= i 7)) (or (= i 13) (and (>= i 15) (<= i 17)))) 2 (if (or (and (>= i 600) (<= i 602)) (or (and (>= i 610) (<= i 613)) (or (= i 701) (= i 702)))) 1 0)))))
+  :body (if (or (<= i 4) (or (= i 28) (= i 29))) 1 (if (or (and (>= i 5) (<= i 7)) (or (= i 13) (and (>= i 15) (<= i 17)))) 2 (if (or (and (>= i 600) (<= i 602)) (or (and (>= i 610) (<= i 613)) (or (= i 701) (or (= i 702) (and (>= i 720) (<= i 749)))))) 1 0)))))
 (publish (defn off-say :doc "A form of the kernel's own: that the machine was off from t0 to t1 (seconds since 1970) goes into the journal (was-off, world.ki)." :rgn (r) :in ((k (&! r kst)) (t0 u64) (t1 u64)) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((j (job-new k 8 false)))
     (if (= j 4294967295) ()
@@ -4505,7 +4526,7 @@
       (if (not (do (pause-tick k kic tmp) go)) 0
         ; the network: what came (net-poll takes 64 frames at most: if any came, more may be there), the timers of the connections; the
         ; processes that wait go on when something happened (wait-wake)
-        (let ((got (let ((lo (do (net-again k) (lo-poll k)))) (+% lo (net-poll k)))) (tn (do (net-tick k) (serv-tick k kic tmp) (hw-time))) (what (get (. k g) 18)))
+        (let ((got (let ((lo (do (net-again k) (lo-poll k)))) (+% lo (net-more k)))) (tn (do (net-tick k) (serv-tick k kic tmp) (hw-time))) (what (get (. k g) 18)))
           (do (if (= (get (. k g) 21) 0) () (do (set-at (. k g) 21 0) (ki-pending k kic tmp)))
               (sleep-wake k tn)
               (drain-tick k tn)
