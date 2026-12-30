@@ -3,6 +3,14 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.6.1 (2026-12-30)
+
+- **All the memory of a PC is for programs and journals.** Before, all but a quarter was kept for a language model, on a machine with less than 6 GiB to spare even that quarter: of 8 GiB programs had 0.5, now they have 5. A model takes its memory
+  when it comes and gives it back when it goes; if programs have taken it, `(model-get)` and `(model)` say so.
+- The journals have an eighth of the memory if that is less than 16 GiB, a quarter as before if it is more.
+
+**Going over:** an update as always. The memory `(poweroff)` left on the disk under 0.6.0 is not taken by another version: update a machine that runs.
+
 ## 0.6.0 (2026-12-30)
 
 - **`(poweroff)`: a pause.** All that the memory holds goes to the disk as it is, then the power goes off (ACPI). At the next start all of it is put back to where it was and goes on: each program at the instruction it stood at, with its memory

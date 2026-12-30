@@ -39,7 +39,7 @@ ki> (model "other")                                      ; that one into memory;
 ki> (model-rm "small")
 ```
 
-The quarter is divided into places of up to 8 GiB, two at least. A model larger than a place takes several, one after another, so it may be as long as the quarter; it has to fit in memory whole,
+The quarter is divided into places of up to 8 GiB, two at least. A model larger than a place takes several, one after another, so it may be as long as the quarter; it has to fit in memory whole (memory that programs have not taken: a model gets it when it comes, and programs have it again when it goes),
 with the programs that use it.
 
 The engine is `model.ki`, the file of the project killm as it is there; `llama.ki` is the rest: opening the model, the shell's

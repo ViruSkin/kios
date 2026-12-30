@@ -64,17 +64,16 @@
                 (if (and (= (get o 2) 3561332887383796075) (!= (pk64 3288330240) 3561332887383796075))
                   (loop ((i (the u64 0))) :dec ((- 8 i)) (if (>= i 8) () (do (po64 (+ 3288330240 (* 8 i)) (get o (+ 2 i))) (recur (+ i 1))))) ())
                 (kword! 22 (-% (* 1000000000 (efi-time)) (* 100 (/ (info 13) (/ (info 5) 10000000)))))
-                ; behind it the model, then, if there is much memory (6 GiB behind it), the memory for programs and the journal (jour-room), a quarter of it
-                ; (of more than 68 GiB all but 48), and 128 MiB for the system that is to start in place of this one (next-place)
                 ; an image made for drivers (HW, x86/pack.sh) has 66 MiB for them: 2 with what the loader tells, then 64 to be shared with a device. They are below
                 ; 4 GiB, where every device can reach, at the end of the largest free piece there; at the end of this one if there is none
                 (let ((end (if (= (pk64 3271032856) 0) end (let ((low (hw-low r))) (let ((p (if (!= low 0) low (* 2097152 (/ (- end 69206016) 2097152))))) (do
                        (loop ((i (the u64 0))) (if (>= i 69206016) () (do (pw64 (+ p i) 0) (recur (+ i 8)))))
                        (dev-told p 0) (kword! 31 p) (if (!= low 0) end p)))))))
-                (let ((left (if (> end (+ r 1207959552)) (- end (+ r 1207959552)) 0)))
-                  (let ((f (if (< left 6442450944) 0 (if (> left 73014444032) (- left 51539607552) (* 1048576 (/ left 4194304))))))
-                    (let ((fe (* 4096 (/ (-% (- end 134217728) (kd)) 4096))))
-                      (do (kword! 12 (if (= f 0) left (- left (+ f 134217728)))) (kword! 13 (if (= f 0) 3288334336 (-% fe f))) (kword! 14 (if (= f 0) 4026531840 fe))))))
+                ; the frames of programs are 0xC4000000 to 0xF0000000, or, if there is 512 MiB more than that and the model (which lies from 0x100000000 on), all that there is
+                ; (frames-plan), but for 128 MiB at the end for the system that is to start in place of this one (next-place)
+                (let ((left (if (> end (+ r 1207959552)) (- end (+ r 1207959552)) 0)) (ms (if (= (pk64 3288330240) 3561332887383796075) (pk64 3288330248) 0)))
+                  (if (< left (+% ms 536870912)) (do (kword! 12 left) (kword! 13 3288334336) (kword! 14 4026531840))
+                    (do (kword! 13 4294967296) (kword! 14 (* 4096 (/ (-% (- end 134217728) (kd)) 4096))))))
                 (kword! 24 0) (kword! 28 0) (kword! 23 (if (= (hw-call 0 765 0) 255) 0 1))))))))))))
 (publish (defn plic-done :in () :out (r unit) :eff (dev) :total true :body ()))
 (publish (defn uart-poll
@@ -442,6 +441,29 @@
           (do (if (= pos (get (. k nt) 607)) (set-at (. k nt) 607 (+% pos done)) ())
               (set-at (. k m) 11 0)      ; what it takes of the processor (:limit) is counted from here: a model may take minutes
               done)))))))
+(publish (defn model-claim
+  :doc "The first n bytes of the memory of a model are its own, no frames any more. false if programs have some of them, or there are not so many."
+  :rgn (r) :in ((k (&! r kst)) (n u64)) :out (ok bool) :eff (dev div)
+  :body (let ((lo (get (. k nt) 620)) (e (bit-and (+% (+% 4294967296 n) 4095) 18446744073709547520)) (list (get (. k nt) 665)) (free (deref (. k nfree))) (nz (deref (. k nzero))))
+    (if (> n (kword 12)) false
+    (if (or (= (get (. k nt) 713) 0) (<= e lo)) true
+    (if (!= (*% 4096 (loop ((i (the u64 0)) (c (the u64 0))) (if (>= i free) c (let ((a (pk64 (+% list (*% 8 i))))) (recur (+ i 1) (if (and (>= a lo) (< a e)) (+% c 1) c)))))) (-% e lo)) false
+      (do
+        (loop ((i (the u64 0)) (to (the u64 0)) (z (the u64 0)))
+          (if (>= i free) (do (set! (. k nfree) to) (set! (. k nzero) z))
+            (let ((a (pk64 (+% list (*% 8 i)))))
+              (if (and (>= a lo) (< a e)) (recur (+ i 1) to z) (do (po64 (+% list (*% 8 to)) a) (recur (+ i 1) (+% to 1) (if (< i nz) (+% z 1) z)))))))
+        (set-at (. k nt) 620 e) true)))))))
+(publish (defn model-seen? :doc "Does a program see the memory of the model?" :rgn (r) :in ((k (& r kst))) :out (y bool) :eff (dev div)
+  :body (loop ((p (get (. k nt) 687))) (if (= p 0) false
+    (if (and (!= (pw p 0) 0) (loop ((x (the u64 0))) (if (or (>= x 4294967295) (>= x (pw p 98))) false (if (and (!= (mget k p x 1) 0) (= (mget k p x 2) 4294967296)) true (recur (+ x 1)))))) true (recur (pw p 89)))))))
+(publish (defn model-let :doc "The memory of the model that was let go (model-drop) is frames again, the last to be given out; not while a program sees it." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div)
+  :body (let ((lo (get (. k nt) 620)) (list (get (. k nt) 665)) (free (deref (. k nfree))))
+    (if (or (= (get (. k nt) 713) 0) (or (<= lo 4294967296) (model-seen? k))) ()
+      (let ((m (shr (-% lo 4294967296) 12)))
+        (do (loop ((i free)) (if (= i 0) () (do (po64 (+% list (*% 8 (+% (- i 1) m))) (pk64 (+% list (*% 8 (- i 1))))) (recur (- i 1)))))
+            (loop ((i (the u64 0))) (if (>= i m) () (do (po64 (+% list (*% 8 i)) (+% 4294967296 (*% 4096 i))) (recur (+ i 1)))))
+            (set! (. k nfree) (+% free m)) (set! (. k nzero) 0) (set-at (. k nt) 620 4294967296)))))))
 (publish (defn model-drop :doc "The model in memory is no file any more; the services whose programs see it are ended (model-back starts them again)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div)
   :body (do
     (loop ((j (the u64 0))) :dec ((- 4294967295 j))
@@ -486,10 +508,10 @@
     (if (esp-sec (get (. k nt) 600) true (get (. k nt) 611)) (disk-cmd (get (. k nt) 600) 234 0 0 0 0 false) false))))
 (publish (defn slot-load :doc "The model at place s into memory: true if it is there." :rgn (r g) :in ((k (&! r kst)) (s u64) (tmp (&! g (arr u8)))) :out (ok bool) :eff (dev div fs)
   :body (if (not (slot-read k s)) false
-    (if (> (pk64 3271823368) (kword 12)) false
-      (do (model-drop k)
+    (let ((n (pk64 3271823368))) (if (not (model-claim k n)) false
+      (do (model-drop k) (model-let k) (let ((z (model-claim k n)) (y (slot-read k s))) ())
           (loop ((i (the u64 8))) (if (>= i 128) () (do (po64 (+ 3288330240 i) (pk64 (+ 3271823360 i))) (recur (+ i 8)))))
-          (if (slot-io (get (. k nt) 600) false (+ (slot-at k s) 8) (pk64 3288330248)) (do (model-back k tmp) true) false))))))
+          (if (slot-io (get (. k nt) 600) false (+ (slot-at k s) 8) (pk64 3288330248)) (do (model-back k tmp) true) false)))))))
 (publish (defn slot-save :doc "The model in memory to the disk, in the place of the one of its name or a free one: 0 done, 1 there is no place for models or it is not large enough, 2 too few places are free one after another, 3 the disk failed." :rgn (r) :in ((k (&! r kst))) :out (st u64) :eff (dev div fs heap (err oom))
   :body (region h (let ((n (pk64 3288330248)) (c (get (. k nt) 613)) (nm (new-arr h 64 (the u8 0))) (p (get (. k nt) 600)))
     (if (or (= c 0) (> (slot-span k n) c)) 1
@@ -523,8 +545,8 @@
         (if (or (= a n) (= e n) (= e a) (> (- e a) 55)) (ksay k "wanted: a name in quotes, of 55 bytes at most")
         (if (= w 7308829188849692525)
           (let ((z (loop ((i (+ e 1)) (v (the u64 0))) (if (>= i n) v (let ((c (cast u64 (get fm i)))) (recur (+ i 1) (if (and (>= c 48) (<= c 57) (< v 1000000000000000)) (+ (* v 10) (- c 48)) v)))))))
-            (if (or (= z 0) (> z (kword 12))) (do (ksay k "no memory for it: a model may have ") (knum k (shr (kword 12) 20)) (ksay k " MiB"))
-              (do (model-drop k) (set-at (. k nt) 607 0)
+            (if (or (= z 0) (not (model-claim k z))) (do (ksay k "no memory for it: a model may have ") (knum k (shr (kword 12) 20)) (ksay k " MiB, as far as programs have not taken it"))
+              (do (model-drop k) (model-let k) (let ((y (model-claim k z))) ()) (set-at (. k nt) 607 0)
                   (loop ((i (the u64 0))) (if (>= i 128) () (do (po64 (+ 3288330240 i) 0) (recur (+ i 8)))))
                   (loop ((i a)) (if (>= i e) () (do (po8 (+ 3288330256 (- i a)) (cast u64 (get fm i))) (recur (+ i 1)))))
                   (po64 3288330248 z) (po64 3288330240 3489275293345868139) (ksay k "ok"))))
@@ -565,6 +587,21 @@
             (build-say k)))))))
 (publish (defn frames-start :in () :out (a u64) :eff (dev) :total true :body (kword 13)))
 (publish (defn frames-end :in () :out (a u64) :eff (dev) :total true :body (kword 14)))
+(publish (defn frames-plan
+  :doc "With much memory (kword 13) all of it is frames, 0xC4000000 to 0x100000000 and from 0x100000000 on; behind them their list, then the memory of the journal: a quarter of all, an eighth if that is less than 16 GiB. A model takes the first frames of the second piece, which are given out last (model-claim)."
+  :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev) :total true
+  :body (let ((s (kword 13)) (e (kword 14)) (ms (if (= (pk64 3288330240) 3561332887383796075) (pk64 3288330248) 0)))
+    (if (= s 3288334336)
+      (let ((a (+% s (bit-and (shr (-% e s) 2) 18446744073709486080))))
+        (do (set-at (. k nt) 715 s) (set-at (. k nt) 716 (-% e s)) (set-at (. k nt) 665 a) (set-at (. k nt) 620 (bit-and (+% (+% a (shr (-% e a) 9)) 4095) 18446744073709547520)) (set-at (. k nt) 621 e)
+            (set-at (. k nt) 713 0) (set-at (. k nt) 714 0)))
+      (let ((all (-% e 3288334336)))
+        (let ((j0 (shr all (the u64 (if (< all 17179869184) 3 2)))) (most (shr (-% e (+% 4294967296 ms)) 1)))
+          (let ((j (bit-and (if (< j0 most) j0 most) 18446744073709486080)))
+            (let ((js (-% e j)))
+              (let ((l (bit-and (-% js (shr all 9)) 18446744073709547520)))
+                (do (set-at (. k nt) 715 js) (set-at (. k nt) 716 (*% 4 j)) (set-at (. k nt) 665 l) (set-at (. k nt) 621 l) (set-at (. k nt) 620 (bit-and (+% (+% 4294967296 ms) 4095) 18446744073709547520))
+                    (set-at (. k nt) 713 3288334336) (set-at (. k nt) 714 4294967296) (kword! 12 (-% l 4294967296))))))))))))
 (publish (defn frames-zero? :in () :out (y bool) :eff (dev) :total true :body (= (kword 13) 3288334336)))
 (publish (defn next-place
   :doc "Where n bytes of a system to start may lie: at the end of the piece of memory the window is in (before the image this system runs in, if that is there), clear of the window, the model and the frames. 0 if there is no such place."

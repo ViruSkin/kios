@@ -174,6 +174,13 @@
 
 ; ---- frames and page tables (Sv48: four levels)
 
+(publish (defn frames-plan
+  :doc "How the memory is shared out: the frames are from nt 620 to 621, and from 713 to 714 where there is a second piece (they are given out first); the list of the free ones at 665, the memory of the journal at 715, for a memory of 716 bytes (jour-room)."
+  :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev) :total true
+  :body (let ((s (frames-start)) (e (frames-end)))
+    (let ((a (+% s (bit-and (shr (-% e s) 2) 18446744073709486080))))
+      (do (set-at (. k nt) 715 s) (set-at (. k nt) 716 (-% e s)) (set-at (. k nt) 665 a) (set-at (. k nt) 620 (bit-and (+% (+% a (shr (-% e a) 9)) 4095) 18446744073709547520)) (set-at (. k nt) 621 e)
+          (set-at (. k nt) 713 0) (set-at (. k nt) 714 0))))))
 (publish (defn frame
   :doc "A free frame of 4096 bytes, made zero (it is already if it is one of the first nzero of the free: see clean-some); 0 if there are none left."
   :rgn (r) :in ((k (&! r kst))) :out (a u64) :eff (dev) :total true
@@ -196,7 +203,7 @@
             true))))))
 
 (publish (defn unframe :doc "Frame a is free again (nothing if it is no frame but a page of the model, which programs see where it lies: map-pa)." :rgn (r) :in ((k (&! r kst)) (a u64)) :out (u unit) :eff (dev) :total true
-  :body (let ((n (deref (. k nfree)))) (if (and (< n 1152921504606846976) (>= a (get (. k nt) 620)) (< a (get (. k nt) 621))) (do (po64 (+% (get (. k nt) 665) (*% 8 n)) a) (set! (. k nfree) (+% n 1))) ()))))
+  :body (let ((n (deref (. k nfree)))) (if (and (< n 1152921504606846976) (or (and (>= a (get (. k nt) 620)) (< a (get (. k nt) 621))) (and (>= a (get (. k nt) 713)) (< a (get (. k nt) 714))))) (do (po64 (+% (get (. k nt) 665) (*% 8 n)) a) (set! (. k nfree) (+% n 1))) ()))))
 
 (publish (defn page-free :doc "The page of the entry v, which is gone, is no more the program's: its frame is free again, but for one of a file (pte-sh)." :rgn (r) :in ((k (&! r kst)) (v u64)) :out (u unit) :eff (dev) :total true :body (if (pte-sh? v) () (unframe k (pte-pa v)))))
 (publish (defn unmap
@@ -4046,31 +4053,36 @@
                   (do (pz-put k o (+% a (*% 4096 i))) (pz-put k o (bit-or (shl (-% e i) 1) (the u64 (if z 1 0))))
                       (if z () (loop ((p (*% 4096 i))) (if (>= p (*% 4096 e)) () (do (pz-put k o (pm-rd (+% a p))) (recur (+ p 8))))))))
                 (recur e (+% all (+% 16 (if z 0 (*% 4096 (-% e i)))))))))))))) 
+(publish (defn pz-frames :doc "pz-part of the frames from f0 to e that are not free." :rgn (r h) :in ((k (&! r kst)) (o (&! h (arr u64))) (f0 u64) (e u64) (write bool)) :out (all u64) :eff (dev div heap (err oom)) :pre (>= (len o) 8)
+  :body (if (>= f0 e) 0 (region b
+    (let ((nf (shr (-% e f0) 12)) (free (deref (. k nfree))) (list (get (. k nt) 665)))
+      (let ((bm (new-arr b (+% (shr nf 6) 1) (the u64 18446744073709551615))))
+        (do
+          (loop ((i (the u64 0))) (if (>= i free) () (let ((a (pk64 (+% list (*% 8 i))))) (let ((f (shr (-% a f0) 12)))
+            (do (if (or (< a f0) (>= a e)) () (let ((w (shr f 6))) (if (>= w (len bm)) () (set-at bm w (bit-and (get bm w) (bit-xor 18446744073709551615 (shl 1 (bit-and f 63)))))))) (recur (+ i 1)))))))
+          (pz-part k o bm f0 nf false write))))))))
 (publish (defn pz-world
   :doc "All that the memory holds to the copy, or only how many bytes that is. The numbers of the kernel first, then the model, what the journal has in memory, the list of the free frames, the frames that are not free, the memory shared with devices."
   :rgn (r h) :in ((k (&! r kst)) (o (&! h (arr u64))) (write bool)) :out (all u64) :eff (dev div heap (err oom)) :pre (>= (len o) 8)
   :body (region b
-    (let ((none (new-arr b 0 (the u64 0))) (f0 (get (. k nt) 620)) (nf (shr (-% (get (. k nt) 621) (get (. k nt) 620)) 12)) (free (deref (. k nfree))) (list (get (. k nt) 665)))
-      (let ((bm (new-arr b (+% (shr nf 6) 1) (the u64 18446744073709551615))))
+    (let ((none (new-arr b 0 (the u64 0))) (free (deref (. k nfree))) (list (get (. k nt) 665)))
         (do
-          (loop ((i (the u64 0))) (if (>= i free) () (let ((f (shr (-% (pk64 (+% list (*% 8 i))) f0) 12)))
-            (do (let ((w (shr f 6))) (if (>= w (len bm)) () (set-at bm w (bit-and (get bm w) (bit-xor 18446744073709551615 (shl 1 (bit-and f 63))))))) (recur (+ i 1))))))
           (if (not write) () (do
             (loop ((i (the u64 0))) (if (>= i 16) () (do (pz-put k o (get (. k m) i)) (recur (+ i 1)))))
             (loop ((i (the u64 0))) (if (>= i 68) () (do (pz-put k o (get (. k ctx) i)) (recur (+ i 1)))))
             (loop ((i (the u64 0))) (if (>= i 32) () (do (pz-put k o (get (. k g) i)) (recur (+ i 1)))))
             (loop ((i (the u64 0))) (if (>= i 1024) () (do (pz-put k o (get (. k nt) i)) (recur (+ i 1)))))
             (pz-put k o (deref (. k cur))) (pz-put k o (deref (. k fg))) (pz-put k o free) (pz-put k o (deref (. k last)))))
-          (let ((ms (model-size)) (js (frames-start)))
+          (let ((ms (if (= (pk64 3288330240) 3489275293345868139) (pk64 3288330248) (model-size))) (js (get (. k nt) 715)))      ; one that is on its way too
             (let ((n1 (pz-part k o none 3288330240 1 false write)))
             (let ((n2 (if (= ms 0) 0 (pz-part k o none 4294967296 (shr (+% ms 4095) 12) false write))))
             (let ((n3 (pz-part k o none js (shr (+% (-% (+% (jx k 0) (*% 65536 (jx k 17))) js) 4095) 12) false write)))
             (let ((n4 (pz-part k o none list (shr (+% (*% 8 free) 4095) 12) false write)))
-            (let ((n5 (pz-part k o bm f0 nf false write)))
+            (let ((n5 (+% (pz-frames k o (get (. k nt) 713) (get (. k nt) 714) write) (pz-frames k o (get (. k nt) 620) (get (. k nt) 621) write))))
             (let ((dn (mach-dev o)))
             (let ((n6 (if (= dn 0) 0 (pz-part k o none (get o 7) dn true write))))
               (do (if write (do (pz-put k o 0) (pz-put k o 0)) ())
-                  (+% (+% (+% n1 n2) (+% n3 n4)) (+% (+% n5 n6) 9168)))))))))))))))))      ; 1144 numbers and 2 words of the end
+                  (+% (+% (+% n1 n2) (+% n3 n4)) (+% (+% n5 n6) 9168))))))))))))))))      ; 1144 numbers and 2 words of the end
 (publish (defn pause-mid :doc "Where the copy may lie: what is free in the journal's area, between the log and the files. The first sector into o[5], how many into o[6]." :rgn (r h) :in ((k (& r kst)) (o (&! h (arr u64)))) :out (u unit) :eff (dev div) :pre (>= (len o) 8)
   :body (let ((from (bit-and (+% (+% 262144 (jn k 2)) 2228223) 18446744073709486080)) (top (jx k 8)))
     (if (or (!= (jn k 6) 1) (>= from top)) (set-at o 6 0)
@@ -4584,8 +4596,9 @@
               (say "harts: ") (say-num nh) (if (> nh 1) (do (say " (hart 0 the kernel's, ") (say-num (- nh 1)) (say " to run programs)")) ()) (os-put 10)))
         ; the free frames (from 0xC4000000 to 0xF0000000 on this machine); the shell waits for no job
         ; before them, the journal; then their list, 8 bytes each
-        (let ((a (+% (frames-start) (jour-room (-% (frames-end) (frames-start)))))) (do (set-at (. k nt) 665 a) (set-at (. k nt) 620 (bit-and (+% (+% a (shr (-% (frames-end) a) 9)) 4095) 18446744073709547520)))) (set-at (. k nt) 621 (frames-end))
-        (let ((e (frames-end))) (loop ((a (get (. k nt) 620))) (if (>= a e) () (do (unframe k a) (recur (+ a 4096))))))
+        (frames-plan k)
+        (let ((e (get (. k nt) 621))) (loop ((a (get (. k nt) 620))) (if (>= a e) () (do (unframe k a) (recur (+ a 4096))))))
+        (let ((e (get (. k nt) 714))) (loop ((a (get (. k nt) 713))) (if (>= a e) () (do (unframe k a) (recur (+ a 4096))))))
         (set! (. k nzero) (if (frames-zero?) (deref (. k nfree)) 0))
         ; the roots of the tables that grow; the session, what is being typed, what was typed while the shell waited
         (let ((f (frame k))) (set-at (. k nt) 671 f))
@@ -4635,7 +4648,7 @@
                                   (do (say ", snapshot ") (say-num (get (. k nt) 603)) (say " taken back: ") (say-num (get (. k g) 9)) (say " bytes of session")
                                       (if (= st 2) (say ", compiled again on this library") ()))))))
                           (os-put 10)
-                          (jour-init k tmp (frames-start) (-% (frames-end) (frames-start)))
+                          (jour-init k tmp (get (. k nt) 715) (get (. k nt) 716))
                           (disk-model k tmp)
                           (serv-held k tmp)
                           ; the services are started by the scheduler (serv-tick)

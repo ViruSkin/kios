@@ -44,6 +44,7 @@ The build stops at anything the checker does not confirm. Only functions with th
 - The store of the tables and objects is seen through a window (`fam-at` in `kernel.ki`): its files are only added to, and none that someone looks at can be removed or cut (`file-seen?`, EBUSY). A region that had a window is followed by `(st-away)`.
 - What the journal holds in memory may leave it at any `unit-pa` (`kernel.ki`): keep no address from one over another.
 - kios writes only to a disk marked `kidisk0`; do not weaken this.
+- On a PC with memory enough the frames are two pieces (`frames-plan`, nt 713 to 716): a loop over nt 620 to 621 alone misses the first. A model claims its part from the frames (`model-claim`) and gives it back (`model-let`).
 - The pause (`pause-do`, `pause-back`; docs/power.md): what the kernel knows must lie in `kst` or in the memory `pz-world` copies, else it is lost at `(poweroff)`; an `nt` that belongs to the machine and not to the world goes into `nt-own?`.
 - `keep` writes over a boot file only if it looks like kios.
 - `out/update.pem`, `out/owner.token` and what else is in `out/` is not in git, and not to be deleted, printed or committed: without the first a running machine takes no more updates.

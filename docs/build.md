@@ -59,7 +59,7 @@ release: it holds the key its updates are signed with and its owner's token, so 
 ## What is not there yet
 
 - Decided, not missing: the world lives in memory, the disk is a side effect of the machines of today, written behind and raw.
-- The journals take a quarter of the memory; what is older than fits is read from the disk. `(poweroff)` and `(restart)` bring the memory back as it was ([power](power.md)); an update does not yet: programs begin anew.
+- The journals take a quarter of the memory (an eighth on a PC with less than 16 GiB); what is older than fits is read from the disk. `(poweroff)` and `(restart)` bring the memory back as it was ([power](power.md)); an update does not yet: programs begin anew.
 - Programs cannot read the terminal (only files and connections): the system belongs to the agent, not to someone who types.
 - The shell prints results of type `u64` only.
 - 4093 processors on x86-64, 4095 on RISC-V; some 3000 threads in a program at the same time (its 47 bits of addresses); 32 000 fields in a journal, names of 60 letters; an answer is 4 GiB long at most, the network has a million machines; the library has 12 MiB of room (2.6 taken; the build says so if it is more). IPv4 only; of TLS only 1.3, with no
