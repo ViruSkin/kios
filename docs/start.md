@@ -24,7 +24,7 @@ sh run.sh
 `APP` is the program on top; without it there is the bare system. The build takes a minute, most of it for the proofs. Then:
 
 ```
-kios: 0.5.0, written in Ki 0.64.0
+kios: 0.6.2, written in Ki 0.65.0
 …
 harts: 4 (hart 0 the kernel's, 3 to run programs)
 lib.kil: 2582004 bytes, 1515 functions

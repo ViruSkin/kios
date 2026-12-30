@@ -32,7 +32,7 @@
         (if (!= h 0) h (do (let d (resolve-b name (len name))) (when (= d 0) (raise (dns-none 2))) d))))))
 (publish (defn dns-dial-by
   :doc "dns-dial that has until the time until of os-clock (0: 20 seconds); the connection it gives has no limit."
-  :rgn (n) :in ((name (& n str)) (port u64) (until u64)) :out (c u64) :eff (fs io div heap (err oom) (err dns-none) (err net-fail))
+  :rgn (n) :in ((name (& n str)) (port u64) (until u64)) :out (c u64) :eff (fs div heap (err oom) (err dns-none) (err net-fail))
   :body
   (let ip (dns-ip name))
   (let s (if (= until 0) 20 (dns-left until)))
@@ -40,5 +40,5 @@
   (let c (net-dial-in ip port s))
   (net-limit c 0)
   c))
-(publish (defn dns-dial :doc "A connection to the port of the machine of that name, within 20 seconds. Raises dns-none, or net-fail if it does not answer." :rgn (n) :in ((name (& n str)) (port u64)) :out (c u64) :eff (fs io div heap (err oom) (err dns-none) (err net-fail))
+(publish (defn dns-dial :doc "A connection to the port of the machine of that name, within 20 seconds. Raises dns-none, or net-fail if it does not answer." :rgn (n) :in ((name (& n str)) (port u64)) :out (c u64) :eff (fs div heap (err oom) (err dns-none) (err net-fail))
   :body (dns-dial-by name port 0)))

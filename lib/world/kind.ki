@@ -15,7 +15,7 @@
 
 (publish (deftype ob-bad :doc "Why the objects cannot be had or changed (see above)." :body (struct (why u64))))
 (publish (deftype obj :doc "An object of any kind." :univ val :body (struct (at u64))))
-(publish (defmacro obj-no :doc "The number of the object p, an obj." :in ((p (syn expr))) :out (syn expr) :body (quasi (match (unq p) ((obj a) a)))))      ; (a macro: ki-check does not read a match on a struct)
+(publish (defn obj-no :doc "The number of the object p." :in ((p obj)) :out (o u64) :eff () :total true :body (match p ((obj a) a))))
 
 (publish (defn ob-begin :doc "The objects as they are now into s; lock: to change them. The file to look at them by." :rgn (g) :in ((s (&! g (arr u64))) (lock bool)) :out (fd u64) :eff (div fs heap (err oom) (err ob-bad))
   :body (do (set-at s 14 1) (set-at s 2585 (unix-ns))

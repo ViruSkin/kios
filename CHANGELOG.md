@@ -3,6 +3,13 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.6.2 (2026-12-30)
+
+- Built with Ki 0.65.0, and it is the language inside. A program can have some 65 000 threads at the same time (3000 before), as far as addresses go. `defind`: definitions by rules, for proofs.
+- `obj-no` (`kind.ki`) is a function, no macro any more.
+
+**Going over:** an update as always. To build it needs Ki 0.65.0: the names of its library declare fewer effects.
+
 ## 0.6.1 (2026-12-30)
 
 - **All the memory of a PC is for programs and journals.** Before, all but a quarter was kept for a language model, on a machine with less than 6 GiB to spare even that quarter: of 8 GiB programs had 0.5, now they have 5. A model takes its memory
