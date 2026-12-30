@@ -127,15 +127,16 @@ defn quad
 2 definitions; /world.kil: 461552 bytes
 ```
 
-A definition takes about 0.6 s (its snapshot on the disk with it), an expression 0.3 to 0.4 s, however long the session is. The source of each definition
+A definition takes about 0.6 s, an expression 0.3 to 0.4 s, however long the session is. The source of each definition
 is kept beside its code (`:s`).
 
 ### The snapshot on the disk
 
 The world is kept on a disk (virtio-blk, `disk.img`, made by `run.sh`): there is no file system on it, only the
 last snapshot of the world — the session's sources (`/session.ki`), its code (`/world.kil`) and the files programs
-made (named blobs), not those of the system or of the jobs. A snapshot is written after each change of the world,
-a minute after a program closed a file it had written, before a write to a file opened with `O_SYNC` returns ([tables](tables.md)), by `:save` and by `:q`. Two places on the disk take turns, and sector 0, written last, says which
+made (named blobs), not those of the system or of the jobs. A snapshot is written a second after
+a change of the world or a write to a file opened with `O_SYNC` ([tables](tables.md)), a minute after a program closed any other file it had written, and at once by `:save`, by `:q` and before the machine starts again for an update.
+But for these three nobody waits for it. If the disk fails, the console says so, all goes on in memory, and it is tried again every 10 s. Two places on the disk take turns, and sector 0, written last, says which
 holds the last one, so a snapshot cut short leaves the one before. At start the kernel takes it back:
 
 ```

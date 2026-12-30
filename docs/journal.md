@@ -5,15 +5,15 @@ it; not a program, not the shell, not the agent can do it.
 
 - A program gives the kernel a batch of records (`/dev/journal`). The kernel checks them against the fields their journal has,
   gives each its number, its time, the record it follows from (`cause`), and a SHA-256 over its bytes and the hash of the
-  record before it. The batch is written to the disk and the disk told to empty its cache; only then does the call
-  return. What was said to be written is there after the power went; a batch is there whole or not at all.
+  record before it, and the call returns: it is kept, in memory. The disk is written behind, a second later, and nobody
+  waits for it. When the power goes, what came in the last second is lost; what is older is there, and a batch is there whole or not at all. (`:save` waits until the disk has all.)
 - A record may have a key: written a second time, it is the first one that is answered. Who brings mail can begin again
   from anywhere.
 - The journals are one log on the disk, behind the snapshots, as it is: neither packed nor encrypted. It grows as long as the disk has
   room. There may be as many journals as it holds, each with up to 32 000 fields. What is written at once, all or nothing, may be as long as a 128th of the memory (64 MiB on a machine with 8 GiB; at least 1 MiB). The memory holds the last month of it, and of the older as much as fits (on a machine with enough memory: all);
   what is not there is read from its place on the disk when it is asked for, and stays. The table of the indexed values is on the disk too, so that an old entry is found without a search.
 - A start does not read the log: every 64 MiB, and a minute after the last entry, the kernel writes down what it has to know, and a start reads (and
-  counts the hashes of) only what came after that. A cut end (the power went while it was written) is dropped; damage before the end is not: the records before it
+  counts the hashes of) only what came after that. A cut end (the power went while it was written: the disk says how far it was told all) is dropped; damage before the end is not: the records before it
   can be read, nothing more is written, and the console says so. `(journal-check)` counts every hash from the first record on (10 MB a second).
 - Large things (photos, recordings, films) do not go into the log: they lie on the disk behind it as they are, and an entry says where, how long, and their SHA-256 (the type `file`).
 - Programs read it as the file `/journal`, mapped: a window of 512 MiB in which the kernel shows the pieces of the log and of the table they ask for (`av` in `jour.ki`; the top of the journal's part of `kernel.ki`).
@@ -43,7 +43,7 @@ ki> (world "{'do':'find','journal':'todos','where':{'due':{'to':'2026-12-31'}},'
 - A `file`: `POST /file` with the bytes as the body, of any length, answers `{"file":"…"}`, the value for the field; `GET /file/photos:3/image` gives it back. In the shell
   `(file-in "/a.jpg")` and `(file-out "photos:3" "image" "/a.jpg")`; for programs `disk-from`, `disk-to`, `disk-of`.
 
-100 000 entries of a bank, 25 MB: a sum by category takes 0.35 s, a search in the text 0.13 s, an entry is added in 13 ms (qemu, x86-64).
+100 000 entries of a bank, 25 MB: a sum by category takes 0.35 s, a search in the text 0.13 s, an entry is added in 2 ms (qemu, x86-64).
 
 A journal larger than the memory it has (240 MB, room for 173; qemu, x86-64): an entry of 100 KB by an indexed value, not in memory, takes 14 ms through the door, a count by an indexed
 value 4 ms, a start 0.1 s, a search in all texts 1.5 s. The hashes take the most of the time to write: 10 MB a second.

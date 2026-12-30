@@ -1,5 +1,5 @@
-; table.ki: tables: what is so now. A journal keeps what happened and never changes; a row of a table is changed and removed, and what it said before is gone. It is on the disk before the
-; answer comes, as an entry is. Settings, counters, sessions, how far a program has come: a table. What happened, and is to be known later: a journal.
+; table.ki: tables: what is so now. A journal keeps what happened and never changes; a row of a table is changed and removed, and what it said before is gone. It is kept in memory, and
+; the disk is written a second behind, as with an entry. Settings, counters, sessions, how far a program has come: a table. What happened, and is to be known later: a journal.
 ; A table is defined as a journal is (its fields have the same types; the definition itself is an entry of the journals). A row is TABLE:KEY; the key is any text, or a number is given.
 ;   (table "sessions" "Who is logged in." "{'who':'text*','until':'time*','hits':'int'}")
 ;   (world "{'do':'put','row':'sessions:a7f','fields':{'who':'anna','until':'2027-01-01 12:00'}}")      new, or these fields of it are changed (null empties one)   {"row":"sessions:a7f","version":12}

@@ -1899,8 +1899,8 @@
                     (do (unframe k (pte-pa v)) (po64 pe 0) (recur (+% va 4096) (+% freed (the u64 (if (pte-w? v) 1 0))) (- left 1))))))))))))))))
 
 ; ---- the journal: what happened, kept for good. One log for the whole world, as it is, neither packed nor encrypted, that only grows, as long as
-; the disk has room: a program gives records (/dev/journal, jour-put), the kernel checks them, links them, writes them to the disk, and only
-; then says that they are kept. There is no call that changes or takes away one.
+; there is room: a program gives records (/dev/journal, jour-put), the kernel checks them, links them, and they are kept: in memory, where all of it lives as far as there is room;
+; the disk is written behind, a second later (jour-flush), and nobody waits for it. There is no call that changes or takes away one.
 ; The area on the disk (behind the snapshots, to its end), told by its bytes: two places of 128 KiB for what is to be known at a start (jour-mark), from 262144
 ; on the log, which grows up; from the other end down the files of programs (/dev/file) and the table of the values that have an index. They are full when they meet.
 ; The memory holds pieces of the area of 64 KiB (units), as many as there is room for (jour-room): what is asked for is read and stays; when the room is used up, those not
@@ -1965,10 +1965,33 @@
             (recur (pw p 89) (- left 1))))))))
 (publish (defn unit-io :doc "Read (or write) unit u of the area from (to) place s of the memory." :rgn (r) :in ((k (&! r kst)) (write bool) (u u64) (s u64)) :out (ok bool) :eff (dev div)
   :body (let ((sec (+% (jn k 5) (*% 128 u))) (pa (+% (jx k 0) (*% 65536 s)))) (blk-io k write sec pa 65536))))
+; The disk comes behind: records are kept when they are in memory, and a second later (behind) the log goes to the disk, up to jx 27. When that is on it for good, a sector (the last of the
+; first of the two places of jour-mark: "kiflush1", how far, the same with all bits turned) says so. What a start finds not whole behind that was on its way when the power went, and is dropped;
+; what is not whole before it is damage. If the disk fails all goes on in memory, and it is tried again (jx 28: 1 it failed, 2 that was said; 29: not before then). jx 31: how far, as the start read it.
+(publish (defn disk-bad :doc "The disk failed: nothing is asked of it for 10 s." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev) :total true
+  :body (do (if (= (jx k 28) 0) (jx! k 28 1) ()) (jx! k 29 (+% (hw-time) 100000000)))))
+(publish (defn jour-flush :doc "The log is on the disk, all of it, before this returns. false if the disk failed." :rgn (r) :in ((k (&! r kst))) :out (ok bool) :eff (dev div)
+  :body (if (or (!= (jn k 6) 1) (>= (jx k 27) (jn k 2))) true
+    (if (< (hw-time) (jx k 29)) false
+      (let ((e (jn k 2)) (h (jn k 0)))
+        (if (and (loop ((o (jx k 27)))
+                   (if (>= o e) true
+                     (let ((a (+% 262144 o)))
+                       (let ((l (min2 (- 65536 (bit-and a 65535)) (-% e o))) (w (pk64 (+% (jx k 6) (*% 8 (shr a 16))))))
+                         (if (= w 0) false
+                           (if (blk-io k true (+% (jn k 5) (shr a 9)) (+% (+% (jx k 0) (*% 65536 (-% (bit-and w 1099511627775) 1))) (bit-and a 65535)) l) (recur (+% o l)) false))))))
+                 (blk-sync k))
+          (do (jx! k 27 e) (jx! k 28 0)
+              (po64 (+% h 130560) 3560222453603395947) (po64 (+% h 130568) e) (po64 (+% h 130576) (bit-xor e 18446744073709551615))
+              (blk-io k true (+% (jn k 5) 255) (+% h 130560) 512))
+          (do (disk-bad k) false)))))))
+(publish (defn soon :doc "Something is to go to the disk, a second from now (behind): the log, or with files the world (a snapshot). Nobody waits for it. nt 706: when, 707: 2 if the world too." :rgn (r) :in ((k (&! r kst)) (files bool)) :out (u unit) :eff (dev) :total true
+  :body (if (= (get (. k nt) 600) 0) ()
+    (do (if (= (get (. k nt) 706) 0) (set-at (. k nt) 706 (+% (hw-time) 10000000)) ()) (if files (set-at (. k nt) 707 2) ())))))
 (publish (defn unit-slot
-  :doc "A free place for a unit: one never used, or that of a unit not asked for lately (since the hand passed it last), which leaves; first none of the last month, never one behind the end of the log, or, while records are written, one that is to be written itself. 2^64 - 1 if there is none."
+  :doc "A free place for a unit: one never used, or that of a unit not asked for lately (since the hand passed it last), which leaves; first none of the last month, never one behind the end of the log, or of what the disk has of it, or, while records are written, one that is to be written itself. 2^64 - 1 if there is none."
   :rgn (r) :in ((k (&! r kst))) :out (s u64) :eff (dev div)
-  :body (let ((f (jx k 17)) (n (jx k 1)) (um (jx k 6)) (sm (jx k 7)) (used (+% 262144 (jn k 2))) (mo (+% 262144 (jx k 10))) (top (jx k 8)))
+  :body (let ((f (jx k 17)) (n (jx k 1)) (um (jx k 6)) (sm (jx k 7)) (used (+% 262144 (if (= (jn k 6) 1) (min2 (jx k 27) (jn k 2)) (jn k 2)))) (mo (+% 262144 (jx k 10))) (top (jx k 8)))
     (if (< f n) (do (jx! k 17 (+% f 1)) f)
       (loop ((i (the u64 0)) (s (jx k 2)))
         (if (>= i (*% 4 n)) 18446744073709551615
@@ -1977,10 +2000,10 @@
               (let ((w (pk64 (+% um (*% 8 u)))) (e (+% (*% 65536 u) 65536)))
                 (if (or (and (> e used) (<= e top)) (or (and (!= (shr w 62) 0) (= (jx k 13) 1)) (and (< i (*% 2 n)) (and (> e mo) (<= e used))))) (recur (+% i 1) s2)
                   (if (= (bit-and (shr w 61) 1) 1) (do (po64 (+% um (*% 8 u)) (bit-xor w 2305843009213693952)) (recur (+% i 1) s2))
-                    (if (if (= (shr w 62) 0) true (unit-io k true u s2))
+                    (if (if (= (shr w 62) 0) true (if (< (hw-time) (jx k 29)) false (if (jour-flush k) (if (unit-io k true u s2) true (do (disk-bad k) false)) false)))      ; what names a record goes after it
                       (do (if (= (shr w 62) 0) () (jx! k 14 (-% (jx k 14) 1)))
                           (jx! k 2 s2) (unit-gone k u) (po64 (+% um (*% 8 u)) 0) s2)
-                      (do (jn! k 6 2) (recur (+% i 1) s2)))))))))))))) 
+                      (recur (+% i 1) s2))))))))))))) 
 (publish (defn unit-load :doc "Unit u into memory: where it lies. One behind the end of the log is new: 0." :rgn (r) :in ((k (&! r kst)) (u u64)) :out (a u64) :eff (dev div)
   :body (let ((s (unit-slot k)))
     (if (= s 18446744073709551615) (do (jx! k 21 1) (jx k 20))
@@ -2208,7 +2231,7 @@
 (publish (defn jour-keep
   :doc "What a start has to know is on the disk from now on (jour-mark): the units of the table that changed, then the numbers and the last records of the journals, with a sum, in the place the last ones are not in. A start reads the log only from here on."
   :rgn (r) :in ((k (&! r kst))) :out (ok bool) :eff (dev div)
-  :body (if (!= (jn k 6) 1) true
+  :body (if (!= (jn k 6) 1) true (if (or (not (jour-flush k)) (< (hw-time) (jx k 29))) false
     (let ((um (jx k 6)) (sm (jx k 7)) (h (jn k 0)))
       (let ((ok (loop ((s (the u64 0)))
                   (if (>= s (jx k 17)) true
@@ -2222,7 +2245,7 @@
               (jk! k 31 (jour-sum h))
               (if (and ok (and (blk-sync k) (and (blk-io k true (+% (jn k 5) (*% 256 (bit-and gen 1))) h 131072) (blk-sync k))))
                 (do (jx! k 11 gen) (jx! k 12 (jn k 2)) true)
-                (do (jn! k 6 2) (jour-told k (jn k 14)) false)))))))))
+                (do (disk-bad k) false))))))))))
 (publish (defn area-new
   :doc "Room for a table of nb bytes (a multiple of 64 KiB): a place in the area, below all others, its units 0. Where it is, 0 if there is no room."
   :rgn (r) :in ((k (&! r kst)) (nb u64)) :out (a u64) :eff (dev div)
@@ -2269,15 +2292,16 @@
   :rgn (r) :in ((k (&! r kst)) (n u64)) :out (bad u64) :eff (dev div)
   :body (if (> (+% 262144 (+% (jn k 2) (+% n 131072))) (jx k 8)) 28
     (if (not (table-room k (/ n 24))) 28
-      (do (if (or (> (-% (jn k 2) (jx k 12)) 67108864) (> (jx k 14) (shr (jx k 1) 2))) (let ((ok (jour-keep k))) ()) ())
-          (let ((t (-% (rtc-ns) 2592000000000000)))
+      (let ((late (or (> (jx k 14) (shr (jx k 1) 2)) (> (-% (jn k 2) (jx k 27)) (*% 16384 (jx k 1))))))
+      (let ((ok (if (or late (> (-% (jn k 2) (jx k 12)) 67108864)) (jour-keep k) true)))
+      (do (let ((t (-% (rtc-ns) 2592000000000000)))
             (loop ((left (the u64 64))) :dec (left)
               (let ((o (jx k 10)))
                 (if (or (= left 0) (>= o (jn k 2)) (>= (jw k o 3) t)) ()
                   ; behind the records written with this one
                   (do (jx! k 10 (loop ((x o)) (let ((e (+% x (bit-and (jw k x 0) 4294967295)))) (if (or (= (bit-and (jw k x 2) 1) 1) (<= e x)) (bit-and (+% e 511) 18446744073709551104) (recur e)))))
                       (recur (- left 1)))))))
-          (if (= (jn k 6) 2) 30 0))))))
+          (if (= (jn k 6) 2) 30 (if (and late (not ok)) 5 0)))))))))
 
 (publish (defn jour-copy :doc "Copy n bytes (a multiple of 8) from va of the program to a: did they all come?" :rgn (r) :in ((k (&! r kst)) (va u64) (a u64) (n u64)) :out (ok bool) :eff (dev div)
   :body (loop ((i (the u64 0)) (left (+% (shr n 12) 3))) :dec (left)
@@ -2298,11 +2322,6 @@
       (let ((a (+% 262144 (+% o i))))
         (let ((m (min2 (-% l i) (- 65536 (bit-and a 65535)))) (p (unit-pa k a)))
           (do (copy-at (+% (jx k 3) (+% (-% o (jx k 4)) i)) p m) (recur (+% i m))))))))) 
-(publish (defn stage-io :doc "The n bytes of the log from o on, which lie at m, to the disk (write) or from there: in pieces a disk takes." :rgn (r) :in ((k (&! r kst)) (write bool) (o u64) (m u64) (n u64)) :out (ok bool) :eff (dev div)
-  :body (loop ((i (the u64 0)))
-    (if (>= i n) true
-      (let ((l (min2 1048576 (- n i))))
-        (if (blk-io k write (+% (jn k 5) (+% 512 (shr (+% o i) 9))) (+% m i) l) (recur (+% i l)) false))))))
 (publish (defn jour-put-all
   :doc "What jour-put does, the stage made ready for it."
   :rgn (r) :in ((k (&! r kst))) :out (v u64) :eff (dev div)
@@ -2323,17 +2342,17 @@
                                        (if (>= x o) ()
                                          (do (loop ((i (the u64 0))) (if (>= i 4) () (do (let ((v (if (= p 0) (jw k 0 (+ 4 i)) (jw k p (+ 10 i))))) (jw! k x (+ 10 i) v)) (recur (+ i 1)))))
                                              (jour-hash k x) (recur (+% x (bit-and (jw k x 0) 4294967295)) x y))))
-                                     (if (!= (jx k 21) 0) 28 (if (= st 3) (the u64 0) (if (and (stage-io k true o0 (+% base o0) (-% e o0)) (blk-sync k)) 0 5)))))))))
+                                     (if (!= (jx k 21) 0) 28 (the u64 0))))))))
                   (if (!= bad 0)
                     ; as if nothing was: the last linked first
                     (do (if (and (= r 4) (!= bad 0))      ; their words 10 are hashes now: from the first again
                           (loop ((x o0) (p (the u64 0))) (if (>= x o) () (do (jw! k x 10 p) (recur (+% x (bit-and (jw k x 0) 4294967295)) x)))) ())
                         (loop ((x before)) (if (= x 0) () (do (jour-link k x true) (recur (jw k x 10)))))
                         (-% 0 bad))
-                    (do (if (= c 0) () (do (jn! k 2 (bit-and (+% o 511) 18446744073709551104)) (jn! k 7 (+% (jn k 7) c)) (jn! k 9 at) (jn! k 14 before) (jx! k 18 (hw-time)) (jour-told k before)))
+                    (do (if (= c 0) () (do (jn! k 2 (bit-and (+% o 511) 18446744073709551104)) (jn! k 7 (+% (jn k 7) c)) (jn! k 9 at) (jn! k 14 before) (jx! k 18 (hw-time)) (if (= st 1) (soon k false) ()) (jour-told k before)))
                         ans))))))))))))
 (publish (defn jour-put
-  :doc "write(fd, buf, n) to /dev/journal: the n bytes at buf are records (as many as the stage has room for: a 128th of the memory, at least 1 MiB), laid out as in the log; of their words a program gives 0, 7 and 8 (the schema it knows, or 0), the others are set here. All of them are kept, on the disk, or none: the offset of the last one (or, if its journal has one with its key, of that one). -22 one is not as it must be, -27 they are too long, -28 there is no room, -5 the disk failed, -30 nothing can be written to the journal."
+  :doc "write(fd, buf, n) to /dev/journal: the n bytes at buf are records (as many as the stage has room for: a 128th of the memory, at least 1 MiB), laid out as in the log; of their words a program gives 0, 7 and 8 (the schema it knows, or 0), the others are set here. All of them are kept or none, in memory when this returns, on the disk a second later (jour-flush): the offset of the last one (or, if its journal has one with its key, of that one). -22 one is not as it must be, -27 they are too long, -28 there is no room, -5 the disk failed and the memory is full of what it is to have, -30 nothing can be written to the journal."
   :rgn (r) :in ((k (&! r kst))) :out (v u64) :eff (dev div)
   :body (let ((n (get (. k ctx) 12)))
     (if (= (jn k 6) 2) (-% 0 30)
@@ -2410,8 +2429,8 @@
 (publish (defn jour-start :doc "What the log on the disk has behind the bytes used is read, checked, then linked in; how much there is, is told." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div io)
   :body (let ((o (jn k 2)) (nr (jn k 7)) (last (jn k 14)) (t (jn k 9)))
     (if (not (jour-scan k false 0)) (say "journal: the disk failed: nothing is written to it")
-      (let ((e (jn k 2)) (broken (jour-more? k (jn k 2) (jn k 7))))
-        (do (jn! k 2 o) (jn! k 7 nr) (jn! k 14 last) (jn! k 9 t) (jn! k 6 1)
+      (let ((e (jn k 2)) (broken (if (= (jx k 31) 0) (jour-more? k (jn k 2) (jn k 7)) (< (jn k 2) (jx k 31)))))
+        (do (jn! k 2 o) (jn! k 7 nr) (jn! k 14 last) (jn! k 9 t) (jn! k 6 1) (jx! k 27 e)
             (if (and (if (= (jn k 4) 0) (table-new k 4096) true) (jour-scan k true e)) () (jn! k 6 2))
             (say "journal: ") (say-num (jn k 7)) (say " records, ") (say-num (shr (+% (jn k 2) 1023) 10)) (say " KiB, ") (say-num (shr (-% e o) 10)) (say " of them read again; in memory up to ") (say-num (shr (jx k 1) 4)) (say " MiB of ") (say-num (shr (jx k 16) 4))
             (if broken (do (say "; it is BROKEN after them: nothing is written to it") (jn! k 6 2))
@@ -2437,6 +2456,8 @@
                     (if (not (and (blk-io k false s0 m 131072) (blk-io k false (+% s0 256) (+% m 131072) 131072))) (say "journal: the disk failed: nothing is written to it")
                       (let ((g0 (if (and (= (pk64 (+% m 768)) 3616516349484361067) (= (pk64 (+% m 1016)) (jour-sum m))) (pk64 (+% m 776)) 0))
                             (g1 (if (and (= (pk64 (+% m 131840)) 3616516349484361067) (= (pk64 (+% m 132088)) (jour-sum (+% m 131072)))) (pk64 (+% m 131848)) 0)))
+                        (do (if (and (= (pk64 (+% m 130560)) 3560222453603395947) (= (pk64 (+% m 130576)) (bit-xor (pk64 (+% m 130568)) 18446744073709551615)))
+                              (do (jx! k 31 (pk64 (+% m 130568))) (copy-at (+% m 130560) (+% a 130560) 24)) ())
                         (if (!= (bit-or g0 g1) 0)
                           (let ((h (if (> g1 g0) (+% m 131072) m)))
                             (do (copy-at (+% h 768) (+% a 768) 256) (copy-at (+% h 4096) (+% a 4096) 65536)
@@ -2445,9 +2466,9 @@
                                 (if (> (jx k 22) (jx k 23)) (say "journal: it has longer records than this machine has memory for: nothing is written to it") (jour-start k))))
                           (if (not (blk-io k false (+% s0 512) m 512)) (say "journal: the disk failed: nothing is written to it")
                             (if (or (= (pk64 m) 3544458755446565227) (jour-old k d)) (do (jn! k 2 512) (if (> (jx k 22) (jx k 23)) (say "journal: it has longer records than this machine has memory for: nothing is written to it") (jour-start k)))
-                              (do (jn! k 6 1) (jour-new k)
+                              (do (jn! k 6 1) (jour-new k) (jx! k 27 512)
                                   (let ((p (unit-pa k 262144))) (if (and (= (jx k 21) 0) (blk-io k true (+% s0 512) p 512)) () (jn! k 6 2)))
-                                  (say (if (and (jour-keep k) (= (jn k 6) 1)) "journal: new" "journal: the disk failed: nothing is written to it"))))))))))
+                                  (say (if (and (jour-keep k) (= (jn k 6) 1)) "journal: new" "journal: the disk failed: nothing is written to it")))))))))))
                 (os-put 10)
                 (jx! k 5 0) (jx! k 18 (hw-time))
                 (let ((f (file-frozen k "/journal" tmp a 131072))) (do (jn! k 8 f) (jour-told k (jn k 14))))))))))))))
@@ -2503,7 +2524,14 @@
     (let ((f (fget k (*% 3 fd))) (m (fget k (+% (*% 3 fd) 2)))) (if (= m 0) 0 (if (= f 4005) 1 (if (= f 4006) 2 (if (and (= f (get (. k nt) 638)) (> m 1)) 3 0)))))))))
 (publish (defn file-area :doc "Room for a file of n bytes, below the others: where it is in the area; 0 if there is none." :rgn (r) :in ((k (&! r kst)) (n u64)) :out (a u64) :eff (dev) :total true
   :body (let ((top (jx k 8)) (m (bit-and (+% n 65535) 18446744073709486080)))
-    (if (or (!= (jn k 6) 1) (= n 0) (> n (jx k 15)) (< top (+% m (+% 262144 (+% (jn k 2) 2162688))))) 0 (do (jx! k 8 (-% top m)) (-% top m))))))
+    (if (or (and (!= (jn k 6) 1) (!= (jn k 6) 3)) (= n 0) (> n (jx k 15)) (< top (+% m (+% 262144 (+% (jn k 2) 2162688))))) 0 (do (jx! k 8 (-% top m)) (-% top m))))))
+(publish (defn area-io :doc "The n bytes (whole sectors, 1 MiB at most) at sector sec of the area from m, or into it: on the disk; on a machine that has none, in memory." :rgn (r) :in ((k (&! r kst)) (write bool) (sec u64) (m u64) (n u64)) :out (ok bool) :eff (dev div)
+  :body (if (!= (jn k 6) 3) (blk-io k write (+% (jn k 5) sec) m n)
+    (loop ((i (the u64 0)))
+      (if (>= i n) true
+        (let ((a (+% (*% 512 sec) i)))
+          (let ((l (min2 (-% n i) (- 65536 (bit-and a 65535)))) (p (unit-pa k a)))
+            (do (if write (copy-at (+% m i) p l) (copy-at p (+% m i) l)) (recur (+% i l))))))))))
 (publish (defn file-write :doc "write(fd, buf, n) to /dev/file: the next bytes of the file, 1 MiB at most, a multiple of 512 but for the last: how many, -22 (EINVAL), -5 (EIO). They are on the disk for good when a record that names the file is." :rgn (r) :in ((k (&! r kst))) :out (z u64) :eff (dev div)
   :body (let ((fd (get (. k ctx) 10)) (buf (get (. k ctx) 11)))
     (if (>= fd 4294967295) (-% 0 9)
@@ -2513,7 +2541,7 @@
             (let ((z (bit-and (+% n 511) 18446744073709551104)))
               (do (if (= z n) () (zero-at (+% m (-% z 512)) 512))
                   (if (not (jour-copy k buf m n)) (-% 0 14)
-                    (if (blk-io k true (+% (jn k 5) (shr pos 9)) m z) (do (fset k (+% (*% 3 fd) 1) (+% pos n)) n) (-% 0 5)))))))))))))
+                    (if (area-io k true (shr pos 9) m z) (do (fset k (+% (*% 3 fd) 1) (+% pos n)) n) (-% 0 5)))))))))))))
 (publish (defn file-read :doc "read(fd, buf, n) of /dev/file: open to write, the 8 bytes that say where in the area it is; else its next bytes, from the disk as they are." :rgn (r) :in ((k (&! r kst))) :out (z u64) :eff (dev div)
   :body (let ((fd (get (. k ctx) 10)) (buf (get (. k ctx) 11)) (n0 (get (. k ctx) 12)))
     (if (>= fd 4294967295) (-% 0 9)
@@ -2521,7 +2549,7 @@
         (if (= (fget k (*% 3 fd)) 4005) (if (< n0 8) (-% 0 22) (do (pu64 k buf pos) 8))
           (let ((h (bit-and pos 511)) (n (if (>= pos sz) 0 (min2 n0 (min2 1048064 (-% sz pos))))))
             (if (= n 0) 0
-              (if (not (blk-io k false (+% (jn k 5) (shr pos 9)) m (bit-and (+% (+% h n) 511) 18446744073709551104))) (-% 0 5)
+              (if (not (area-io k false (shr pos 9) m (bit-and (+% (+% h n) 511) 18446744073709551104))) (-% 0 5)
                 (let ((done (loop ((i (the u64 0)))
                               (if (>= i n) i
                                 (let ((pa (user-pa k (+% buf i))))
@@ -2783,11 +2811,10 @@
             (if (frozen? k f) (-% 0 30)
               (do (file-gone k f) (files-changed k) 0))))))))
 
-(publish (defn file-sync :doc "What write gives, rv, for a file opened with O_SYNC: the file is on the disk for good, as all files are now (a snapshot), before the program goes on, and no other program saw it before that. -5 (EIO) if the disk failed; on a machine with no disk it is as any write. nt 703: how many there were (/dev/state)." :rgn (r) :in ((k (&! r kst)) (rv u64)) :out (n u64) :eff (dev div)
+(publish (defn file-sync :doc "What write gives, rv, for a file opened with O_SYNC: the world goes to the disk a second from now at the latest, all files as they are at one moment (soon); the program does not wait for it. nt 703: how many such writes there were (/dev/state)." :rgn (r) :in ((k (&! r kst)) (rv u64)) :out (n u64) :eff (dev)
   :body (let ((fd (get (. k ctx) 10)))
     (if (or (< fd 3) (>= fd 4294967295) (>= rv 9223372036854775808) (!= (bit-and (fget k (+% (*% 3 fd) 2)) 7) 5) (not (file? (fget k (*% 3 fd))))) rv
-      (if (= (snapshot k) 18446744073709551615) (-% 0 5)
-        (do (set-at (. k nt) 703 (+% (get (. k nt) 703) 1)) (woke k) rv))))))
+      (do (soon k true) (set-at (. k nt) 703 (+% (get (. k nt) 703) 1)) (woke k) rv)))))
 (publish (defn jour-fd? :doc "Is the first argument of the call at hand an open /dev/journal?" :rgn (r) :in ((k (& r kst))) :out (y bool) :eff (dev) :total true
   :body (let ((fd (get (. k ctx) 10))) (if (or (< fd 3) (>= fd 4294967295)) false (and (= (fget k (*% 3 fd)) 4004) (!= (fget k (+% (*% 3 fd) 2)) 0))))))
 
@@ -2986,7 +3013,7 @@
             (set-at (. k nt) 692 next)))))))
 (publish (defn first-of :in ((a u64) (t u64)) :out (v u64) :eff () :total true :body (if (and (!= t 0) (< t a)) t a)))
 (publish (defn nap-end :doc "Until when the processor may sleep while there are processes: until the first that sleeps or waits is to go on, a connection, a service or a form is to be looked at (nt 690 on), a second at most: what stands is looked at then (harts-gone, trial-tick)." :rgn (r) :in ((k (& r kst))) :out (t u64) :eff (dev) :total true
-  :body (first-of (first-of (first-of (first-of (+% (hw-time) 10000000) (get (. k g) 22)) (get (. k nt) 692)) (get (. k nt) 695)) (max2 1 (max2 (get (. k nt) 693) (+% (get (. k g) 20) 10000))))))
+  :body (first-of (first-of (first-of (first-of (first-of (+% (hw-time) 10000000) (get (. k nt) 706)) (get (. k g) 22)) (get (. k nt) 692)) (get (. k nt) 695)) (max2 1 (max2 (get (. k nt) 693) (+% (get (. k g) 20) 10000))))))
 
 (publish (defn slot-new :doc "A slot, all its words 0, the last of the list; 0 if the memory is full." :rgn (r) :in ((k (&! r kst))) :out (s u64) :eff (dev) :total true
   :body (do
@@ -3600,9 +3627,17 @@
               (fw! k f 35 3) (fw! k f 40 0) (fw! k f 42 0) (set-at (. k nt) 670 f) (set-at (. k g) 15 1))))))))
 
 (publish (defn save-quiet
-  :doc "A snapshot of the world, said only if it failed."
+  :doc "All is on the disk before this returns: the log, a snapshot of the world. Said only if it failed."
   :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div io)
-  :body (if (= (snapshot k) 18446744073709551615) (do (say "disk: the snapshot failed (the world is kept in memory only)") (os-put 10)) ())))
+  :body (if (let ((ok (jour-flush k)) (c (snapshot k))) (or (not ok) (= c 18446744073709551615))) (do (say "disk: the snapshot failed (the world is kept in memory only)") (os-put 10)) ())))
+(publish (defn behind :doc "What the disk does not have yet goes there, once its second is over (soon): the log first, then the world. If the disk fails that is said once, and it is tried again each 10 s; all goes on in memory." :rgn (r) :in ((k (&! r kst)) (tn u64)) :out (u unit) :eff (dev div io)
+  :body (if (or (= (get (. k nt) 706) 0) (< tn (get (. k nt) 706))) ()
+    (let ((w (get (. k nt) 707)))
+      (do (set-at (. k nt) 706 0) (set-at (. k nt) 707 0)
+        (let ((ok (if (jour-flush k) (or (= w 0) (!= (snapshot k) 18446744073709551615)) false)))
+          (if ok (do (if (= (get (. k nt) 708) 0) () (do (say "disk: it has all again") (os-put 10))) (set-at (. k nt) 708 0))
+            (do (if (= (get (. k nt) 708) 0) (do (say "disk: it failed or is full; all goes on in memory, it is tried again") (os-put 10)) ())
+                (set-at (. k nt) 708 1) (set-at (. k nt) 707 w) (set-at (. k nt) 706 (+% (hw-time) 100000000))))))))))
 (publish (defn files-idle :doc "The processor would sleep: files that programs wrote or removed a minute ago go to the disk, if nothing brought them there since. Was there something to do?" :rgn (r) :in ((k (&! r kst))) :out (y bool) :eff (dev div io)
   :body (if (or (= (get (. k nt) 704) 0) (< (-% (hw-time) (get (. k nt) 704)) 600000000)) false
     (let ((all (get (. k nt) 661)))
@@ -3704,7 +3739,7 @@
                 (let ((at (if (= mode 0) (get (. k g) 9) 0)))
                   (if (not (file-app k sf at f)) (do (set-at (. k g) 9 at) (job-say k j) (ksay k "no memory for the session") (kput k 10))
                   (do (set-at (. k g) 9 (file-len k sf))
-                      (if (!= mode 2) (do (world-take k j tmp) (set-at (. k g) 18 (if (or (!= mode 0) (= (get (. k g) 18) 3)) 3 2)) (save-quiet k)) ())
+                      (if (!= mode 2) (do (world-take k j tmp) (set-at (. k g) 18 (if (or (!= mode 0) (= (get (. k g) 18) 3)) 3 2)) (soon k true)) ())
                       (job-say k j) (ksay k "ok") (kput k 10)))))
               ; a :forget refused (mode 3 + 4 * where the definition taken out begins in the session): who uses it
               (let ((mode (jj k j 7)))
@@ -3784,7 +3819,7 @@
             ; nothing is left: the world is the library again
             (let ((wf (file-named k "/world.kil" tmp false)))
               (do (set-at (. k g) 9 0) (file-cut k (get (. k nt) 674) 0) (set-at (. k g) 15 0) (if (file? wf) (file-gone k wf) ())
-                  (set-at (. k g) 18 3) (save-quiet k) (job-fail k j "ok")))
+                  (set-at (. k g) 18 3) (soon k true) (job-fail k j "ok")))
             (world-job k kic j src m (+ 3 (* 4 (shr hit 32))) tmp)))))))))))
 
 (publish (defn forget-name
@@ -3960,7 +3995,7 @@
                               (do (fw! k f 35 3)
                                   (if (< j 4294967295) (serv-kill k j) ())
                                   (if (= (get (. k g) 18) 0) (set-at (. k g) 18 1) ()) (set-at (. k g) 19 0)
-                                  (save-quiet k)
+                                  (soon k true)
                                   (ksay k (if del "ok, taken away" "ok, starting: (services) shows it")) (kput k 10))))))))))))))))))))))))))
 
 (publish (defn run-word :doc "Is fm[0..n) :run and the path of a program, with its arguments after it?" :rgn (h) :in ((fm (& h (arr u8))) (n u64)) :out (y bool) :eff () :total true
@@ -3985,9 +4020,9 @@
   :body (do
     (if (and (> n 1) (= (get line 0) 58) (= (get line 1) 113)) (do (save-quiet k) false)      ; :q
     (if (and (> n 2) (= (get line 0) 58) (= (get line 1) 115) (= (get line 2) 97))                    ; :save
-      (let ((c (snapshot k)))
+      (let ((ok (jour-flush k)) (c (snapshot k)))
         (do (if (= c 18446744073709551614) (say "no disk")
-              (if (= c 18446744073709551615) (say "the snapshot failed")
+              (if (or (not ok) (= c 18446744073709551615)) (say "the snapshot failed")
                 (do (say "saved: snapshot ") (say-num (get (. k nt) 603)) (say ", ") (say-num c) (say " files"))))
             (os-put 10) true))
     (if (and (> n 1) (= (get line 0) 58) (= (get line 1) 115)) (do (say-file k (get (. k nt) 674) (get (. k g) 9)) true)   ; :s
@@ -4188,7 +4223,7 @@
               (sleep-wake k tn)
               (drain-tick k tn)
               (if (or (> got 0) (> (-% tn (get (. k g) 11)) 100000))
-                (do (set-at (. k g) 11 tn) (slots-less k) (trial-tick k tn) (if (> (deref (. k nhart)) 1) (do (harts-gone k kic tmp) (drivers-end k kic tmp)) ()) (forms-late k tn kic tmp))
+                (do (set-at (. k g) 11 tn) (slots-less k) (behind k tn) (trial-tick k tn) (if (> (deref (. k nhart)) 1) (do (harts-gone k kic tmp) (drivers-end k kic tmp)) ()) (forms-late k tn kic tmp))
                 ())
               (wait-wake k tn (> got 0))
               ; harts: hart 0 takes what stopped them and gives them what may run; what none of them has room for it runs itself, for

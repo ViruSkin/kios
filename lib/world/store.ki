@@ -1,6 +1,6 @@
 ; store.ki: what is so now, kept on the disk: one ordered map of keys (bytes) to records, which the tables (table.ki) are made of. It lies in the files /state/G-1, /state/G-2 ...
 ; (G: the generation) and /state/head. Nothing in them is ever written over: a change puts new nodes and records behind the others and then says in the head, 64 bytes
-; written at once with O_SYNC, where the new root is. So what is changed together is there whole or not at all, also after the power went; who reads goes on seeing the state it
+; written at once (O_SYNC: the disk has it a second later, with all files as they are at one moment), where the new root is. So what is changed together is there whole or not at all, also after the power went; who reads goes on seeing the state it
 ; began with, and waits for no one; and the disk gets only what is new. When more than two thirds are old, what is alive moves to the next generation.
 ; A treap: each node has a number made from its key, no child a larger one than its parent; so its shape does not depend on the order of the changes, and it is about 1.4 * 2 * log2 n deep.
 ; A node, 7 words: 0 left, 1 right, 2 how many nodes from it down, 3 where its key is, 4 the length of the key, 5 where its record is (0: none), 6 the number. An address: the file << 32 | the byte in it.
@@ -135,7 +135,7 @@
 (publish (defn st-shut :doc "The files that s has open are closed, its lock is given up." :rgn (g) :in ((s (&! g (arr u64)))) :out (u unit) :eff (fs div)
   :body (do (loop ((i (the u64 0))) (if (>= i 16) () (do (if (= (get s (+ 2064 (* 2 i))) 0) () (do (os-close (get s (+ 2065 (* 2 i)))) (set-at s (+ 2064 (* 2 i)) 0))) (recur (+ i 1)))))
             (if (= (get s 11) 0) () (do (os-close (get s 11)) (set-at s 11 0))))))
-(publish (defn st-keep :doc "What is new is written, then the head: it is the state from now on, on the disk before this returns. false if the disk failed or is full: the state is as it was." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8)))) :out (ok bool) :eff (div fs heap (err oom))
+(publish (defn st-keep :doc "What is new is written, then the head: it is the state from now on. false if the disk failed or is full: the state is as it was." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8)))) :out (ok bool) :eff (div fs heap (err oom))
   :body (region r (let ((n (bit-and (+ (get s 4) 511) 18446744073709551104)) (fd (st-path (get s 1) (get s 2) 66)) (b (new-arr r 64 (the u8 0))) (p (new-arr r 32 (the u8 0))))
     (if (> fd 1000000) false
       (let ((ok (do (let ((z (os-seek fd (get s 3)))) ())

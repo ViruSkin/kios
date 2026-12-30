@@ -3,6 +3,14 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.3.0 (2026-12-30)
+
+- **Memory first.** What is written is kept in memory and answered at once; the disk is written a second behind, and nobody waits for it: journals, tables, files, definitions. An entry takes 2 ms (13 before), a change of a row 3 (9 before).
+- **A disk that fails** stops nothing: the console says so, all goes on in memory, it is tried again every 10 s (before, the journals took nothing more).
+- **Without a disk** files (`POST /file`, the type `file`) work too, in memory.
+
+**Going over**: when the power goes, the last second is lost now, also what was answered. `:save` waits until the disk has all. A start by an older version may say that the journal is broken if the power went in the middle of a write by this one; this one reads it.
+
 ## 0.2.0 (2026-12-30)
 
 - **Tables**: rows that are changed and removed, for what is so now (settings, counters, sessions); a journal stays the place for what happened. On the disk before the answer comes, several changes all or none, indexes, counting without loss, waiting for a change. See [docs/tables.md](docs/tables.md).

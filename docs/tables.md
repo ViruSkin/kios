@@ -9,7 +9,7 @@ sessions, stock, how far a program has come: a table. What happened, and is to b
 | Its name | the next number | any text you choose, or a number given to it |
 | Change | another entry, the first one stays | the row itself |
 | Take away | no | yes |
-| On the disk before the answer comes | yes | yes |
+| Answered from memory, the disk a second behind | yes | yes |
 | Fields, types, indexes, conditions | the same | the same |
 
 ## Use
@@ -52,18 +52,18 @@ A row may name an entry of a journal (the type `ref`: `people:3`), and the entry
 
 All tables are one ordered map in the files `/state/…` (`lib/world/store.ki`, `table.ki`). Nothing in it is written over: a change puts new nodes behind the others, and then 64 bytes say where the root is now.
 
-- **All or nothing.** The root is written last, at once. When the power goes, the tables are as they were before the change or after it.
+- **All or nothing.** The root is written last, at once. No one sees half a change, nor does the disk.
 - **Who reads waits for no one**, and sees one state from the first row to the last. Those who write go one after another.
-- **The disk gets what is new only**, some KB for a change.
+- **Nobody waits for the disk.** It gets what is new, a second later. When the power goes, the last second is lost, and the tables are as they were at one moment before it.
 - **Old versions go by themselves**: when two thirds of the files are old, and they have more than 4 MiB, what is alive moves to new ones. The change that sets this off waits for it.
 - **An index** (`*`) is used for a value, for `from` and `to`, and for `order`; not for `decimal` and `data`, which are looked through.
 
-In qemu (x86-64, four processors): a change takes 9 ms, 20 000 rows in lots of 2000 take 6 s, a row by its name or by an index among 20 000 comes in 4 to 8 ms with HTTP, a search in a text without an index takes 0.17 s.
+In qemu (x86-64, four processors): a change takes 3 ms, 20 000 rows in lots of 2000 take 6 s, a row by its name or by an index among 20 000 comes in 4 to 8 ms with HTTP, a search in a text without an index takes 0.17 s.
 
 ## Files, for a program that wants its own format
 
-- A file opened with `O_SYNC` (`os-open` with 1052738: read, write, make it) is on the disk when `os-write` returns, and with it all other files as they are at that moment; `-5` if the disk failed.
-- Any other file goes to the disk with the next change of the world, or a minute after it was closed.
+- A file opened with `O_SYNC` (`os-open` with 1052738: read, write, make it) goes to the disk within a second of an `os-write`, and with it all other files as they are at that moment. The program does not wait.
+- Any other file goes to the disk with the next snapshot, a minute after it was closed at the latest.
 - Of a file that only grows, the disk gets what was added.
 - `/dev/state` gives the number of writes with `O_SYNC` so far; read again, it waits for the next.
 - A value of a type of Ki kept under a name: the module `kept` (`with-kept`), in a file as any other.

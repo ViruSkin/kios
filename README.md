@@ -36,7 +36,7 @@ What that does and does not promise is told in [build](docs/build.md) and in Ki'
 |---|---|
 | **Kernel** | processes, threads, up to 8 processors, virtual memory, TCP and UDP, a disk; RISC-V (qemu) and x86-64 (real machines). → [kernel](docs/kernel.md) |
 | **Journals** | instead of files and a database: typed entries that refer to each other, only ever added to, chained by SHA-256, asked with JSON. → [journal](docs/journal.md) |
-| **Tables** | what is so now: rows that are changed and removed, on the disk before the answer comes, several changes all or none. → [tables](docs/tables.md) |
+| **Tables** | what is so now: rows that are changed and removed, several changes all or none, answered from memory. → [tables](docs/tables.md) |
 | **A resident** | the agent that lives there. It waits for work, thinks with a model on the machine or over the network, keeps notes, writes its own skills. → [resident](docs/resident.md) |
 | **Doors** | HTTP and HTTPS, tokens with rights, a panel for the owner, keys only one service can read. → [doors](docs/doors.md), [panel](docs/panel.md) |
 | **Services** | started again when they fail; their code can be replaced while they serve, without losing a connection. → [services](docs/services.md) |
@@ -95,13 +95,14 @@ File by file: [how it is put together](docs/architecture.md#where-to-find-what).
 
 ## State
 
-Version 0.1.0 ([changes](CHANGELOG.md)). Young: the work of one person and their agents. It runs on a server (Supermicro X11SSL-F) and on a laptop started from a stick, over Wi-Fi. Names and formats still change between versions, and an
+[Versions and changes](CHANGELOG.md). Young: the work of one person and their agents. It runs on a server (Supermicro X11SSL-F) and on a laptop started from a stick, over Wi-Fi. Names and formats still change between versions, and an
 update brings the definitions and the journals along.
 
 Know before you trust it with something:
 
 - nobody outside has audited it, its cryptography included;
-- the journals and the keys lie on the disk as they are, not encrypted;
+- memory is where everything lives, and the disk is written a second behind: when the power goes, the last second goes with it;
+- all lies on the disk as it is (raw, by decision: it is read as fast as can be), the keys too;
 - it has drivers for a few network cards, SATA and USB disks, and for nothing else ([the list](docs/hardware.md));
 - an image made for writing drivers (`HW=1`) lets its programs reach all memory through a device: for a machine to experiment on.
 

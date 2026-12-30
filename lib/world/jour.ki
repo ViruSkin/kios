@@ -32,7 +32,7 @@
 (publish (defn f-len :doc "The length of the value of the field at f." :rgn (r) :in ((w (& r (arr u64))) (f u64)) :out (n u64) :eff (div fs) :body (shr (jv w f 0) 32)))
 (publish (defn j-head :doc "Word i of journal j: 0 the offset of its last record, 1 how many it has, 2 its schema." :rgn (r) :in ((w (& r (arr u64))) (j u64) (i u64)) :out (v u64) :eff (div fs) :body (if (< j 2048) (get w (+ 512 (+ (* 4 j) i))) (av w (+ (get w 7) (* 8 (+ (* 4 (- j 2048)) i)))))))
 (publish (defn f-ord :doc "What the fields of an entry are in the order of: their numbers, but 240 to 255 are the last." :in ((i u64)) :out (o u64) :eff () :body (if (and (>= i 240) (< i 256)) (+ i 65536) i)))
-(publish (defn j-last :doc "The last record of journal j that is on the disk; 0 if it has none." :rgn (r) :in ((w (& r (arr u64))) (j u64)) :out (o u64) :eff (div fs)
+(publish (defn j-last :doc "The last record of journal j that is kept; 0 if it has none." :rgn (r) :in ((w (& r (arr u64))) (j u64)) :out (o u64) :eff (div fs)
   :body (loop ((o (j-head w j 0))) (if (or (= o 0) (< o (get w 2))) o (recur (jv w o 5))))))
 (publish (defn j-seek :doc "The offset of entry s of journal j, 0 if there is none." :rgn (r) :in ((w (& r (arr u64))) (j u64) (s u64)) :out (o u64) :eff (div fs)
   :body (let ((h (j-last w j)))

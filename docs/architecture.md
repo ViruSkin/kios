@@ -12,7 +12,7 @@
  │                                   ▼                 ▼        ▼                          │
  │                              /dev/journal       /journal    /ki: a form of Ki, done     │
  ├───────────────────────────────────┼─────────────────┼────────┼──────────────────────────┤
- │ kernel       the journals: checked, numbered, hashed, on the disk before the call returns│
+ │ kernel       the journals: checked, numbered, hashed; the disk a second behind         │
  │              processes · memory · TCP/IP · disk · the shell and the world of definitions │
  ├──────────────────────────────────────────────────────────────────────────────────────────┤
  │ frozen       the kernel's code · kic, the compiler · the library · roots of trust        │
@@ -21,8 +21,8 @@
 
 ## The ideas
 
-**The world is in memory.** Definitions, files, journals: all of it is there, the disk is what brings it back after the power went. The kernel writes a snapshot of the definitions and files after each change of the
-world, and each entry of a journal at once.
+**The world is in memory.** Definitions, files, journals, tables: all of it is there, and what is there is kept: nothing waits for a disk. The disk is a side effect of the machines of today, whose memory forgets
+when the power goes: it is written behind, a second later, and brings the world back at a start. A machine without one does all the same things, until it is switched off.
 
 **The compiler is part of the system.** A form typed at the shell, sent to the door or written by the resident takes one way: `kic` checks it against the world, compiles it, and the kernel runs it as a process. A
 definition that passes becomes part of the world. There is no interpreter and nothing that skips the check.

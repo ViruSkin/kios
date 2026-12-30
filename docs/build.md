@@ -58,10 +58,10 @@ release: it holds the key its updates are signed with and its owner's token, so 
 
 ## What is not there yet
 
-- The journals are not encrypted on the disk, and are kept on this machine only. (Decided: the world lives in memory, the disk is a last resort.)
+- Decided, not missing: the world lives in memory, the disk is a side effect of the machines of today, written behind and raw.
+- The journals take a quarter of the memory; what is older than fits is read from the disk. A restart takes the world from the disk: memory that outlives it is not used yet.
 - Programs cannot read the terminal (only files and connections): the system belongs to the agent, not to someone who types.
-- The shell prints results of type `u64` only; a file a program writes is on the disk only after the next snapshot (`:save`).
+- The shell prints results of type `u64` only.
 - 4093 processors on x86-64, 4095 on RISC-V; some 3000 threads in a program at the same time (its 47 bits of addresses); 32 000 fields in a journal, names of 60 letters; an answer is 4 GiB long at most, the network has a million machines; the library has 12 MiB of room (2.6 taken; the build says so if it is more). IPv4 only; of TLS only 1.3, with no
   revocation of certificates.
-- `/key/` is in the snapshot on the disk as it is, not encrypted.
 - RISC-V and x86-64 only (`hw-user` is not there for AArch64).
