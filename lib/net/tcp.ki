@@ -3,7 +3,6 @@
 ;;   (let c (dns-dial "example.com" 80))       ; a connection: os-read, os-write, net-close
 ;;   (net-limit c 30)                          ; no read of it and no write to it waits longer than 30 s: it gives 2^64 - 11 then
 
-(publish (extern os-time :in () :out (ns u64) :eff (io)))
 (publish (deftype net-fail :doc "step: 1 no socket, 2 the address cannot be bound or listened at, 3 no connection was taken, 4 nobody answers at the address" :body (struct (step u64))))
 (publish (deftype dns-none :doc "why = 1: no server answered; 2: there is no such name, or it has no IPv4 address; 3: it cannot be a name" :body (struct (why u64))))
 
@@ -23,7 +22,7 @@
   ; a write of nothing waits until the connection is there
   (when (!= (region h (os-write c (new-arr h 1 (the u8 0)) 0 0)) 0) (os-close c) (raise (net-fail 4)))
   c))
-(publish (defn dns-left :doc "Whole seconds until the time until of os-clock, rounded up; 0 if it is over." :in ((until u64)) :out (s u64) :eff (io)
+(publish (defn dns-left :doc "Whole seconds until the time until of os-clock, rounded up; 0 if it is over." :in ((until u64)) :out (s u64) :eff (fs)
   :body (let now (os-clock)) (if (>= now until) 0 (+ (/ (- until now) 1000000000) 1))))
 (publish (defn dns-ip :doc "The IPv4 address of the name: an address already, one of /etc/hosts, or asked of the server of names. Raises dns-none." :rgn (n) :in ((name (& n str))) :out (ip u64) :eff (fs div heap (err oom) (err dns-none))
   :body

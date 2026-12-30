@@ -2,7 +2,7 @@
 # Only the shell, the disk and the start may have some (below): not what a program can reach (its traps, system calls,
 # its end), nor the scheduler, the harts, the network, the jobs. Another one ends the build.
 import re, sys
-may = set("""blk-init blk-io lib-mark disk-put-file disk-get-file snapshot restore main
+may = set("""blk-init blk-io lib-mark disk-put-file disk-get-file snapshot restore main first-files
 put-str put-arr feed head-word skip-blank sym-stop word-at form-end def-name same-bytes sess-find put-sub job-file lib-is
 say-mods say-world uses-word say-users ends-amp forget-start forget-name digits-end digits-of serv-file serv-name serv-start
 serv-list serv-do command

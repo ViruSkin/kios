@@ -19,7 +19,6 @@
 
 ; ---- the log: w is the window on it (the file /journal, jour-view bytes of it; the kernel's part is told in kernel.ki) as words of 8 bytes
 
-(publish (extern os-seek :in ((fd u64) (at u64)) :out (r u64) :eff (fs)))
 (publish (defn jour-view :doc "The bytes of the window on the journal, for map-file." :in () :out (n u64) :eff () :body 537001984))
 (publish (defn av-far :doc "av of a piece that is not in the window: the kernel brings it." :rgn (r) :in ((w (& r (arr u64))) (a u64)) :out (v u64) :eff (div fs)
   :body (let ((z (os-seek (get w 8960) a))) (get w (+ 16384 (bit-and (shr a 3) 67108863))))))

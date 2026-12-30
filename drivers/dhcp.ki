@@ -41,13 +41,13 @@
         (if (= c 255) 0 (if (= c 0) (recur (+ i 1))
           (if (and (= c op) (<= (+ i (+ 2 l)) n)) (rbe a (+ i 2) (min2 l 4)) (recur (+ i (+ 2 l)))))))))))
 
-(publish (defn dhcp-wait :doc "Wait up to ms milliseconds for a message of DHCP of kind for mac into a: its length, 0 if none came." :rgn (g b) :in ((nic (&! g (arr u64))) (a (&! b (arr u8))) (kind u64) (mac u64) (ms u64)) :out (n u64) :eff (dev io div)
+(publish (defn dhcp-wait :doc "Wait up to ms milliseconds for a message of DHCP of kind for mac into a: its length, 0 if none came." :rgn (g b) :in ((nic (&! g (arr u64))) (a (&! b (arr u8))) (kind u64) (mac u64) (ms u64)) :out (n u64) :eff (dev fs div)
   :body (let ((t (os-clock)))
     (loop () (let ((n (nic-recv nic a)))
       (if (and (> n 286) (= (rbe a 12 2) 2048) (= (rbe a 23 1) 17) (= (rbe a 36 2) 68) (= (rbe a 46 4) (bit-and mac 4294967295)) (= (rbe a 278 4) 1669485411) (= (dhcp-opt a n 53) kind)) n
         (if (> (- (os-clock) t) (* ms 1000000)) 0 (recur))))))))
 
-(publish (defn dhcp :doc "Get an address: our address, the mask, the router, the server of names and that of DHCP into o (and for how many seconds, if o has a sixth word). Did the network give one (tries times asked, 2 s each)?" :rgn (g o) :in ((nic (&! g (arr u64))) (o (&! o (arr u64))) (tries u64)) :out (ok bool) :eff (dev io div heap (err oom))
+(publish (defn dhcp :doc "Get an address: our address, the mask, the router, the server of names and that of DHCP into o (and for how many seconds, if o has a sixth word). Did the network give one (tries times asked, 2 s each)?" :rgn (g o) :in ((nic (&! g (arr u64))) (o (&! o (arr u64))) (tries u64)) :out (ok bool) :eff (dev fs div heap (err oom))
   :body (region h (let ((a (new-arr h 2048 (the u8 0))) (mac (get nic 4)))
     (loop ((k (the u64 0)))
       (if (>= k tries) false
@@ -59,4 +59,4 @@
                   (let ((n (dhcp-wait nic a 5 mac 2000)))
                     (if (= n 0) (recur (+ k 1))
                       (do (set-at o 0 ip) (set-at o 1 (dhcp-opt a n 1)) (set-at o 2 (dhcp-opt a n 3)) (set-at o 3 (dhcp-opt a n 6)) (set-at o 4 srv) (if (> (len o) 5) (set-at o 5 (dhcp-opt a n 51)) ()) true))))))))))))))
-(publish (defn say-ip :in ((ip u64)) :out (u unit) :eff (io div) :body (do (say-num (bit-and (shr ip 24) 255)) (os-put 46) (say-num (bit-and (shr ip 16) 255)) (os-put 46) (say-num (bit-and (shr ip 8) 255)) (os-put 46) (say-num (bit-and ip 255)))))
+(publish (defn say-ip :in ((ip u64)) :out (u unit) :eff (fs div) :body (do (say-num (bit-and (shr ip 24) 255)) (os-put 46) (say-num (bit-and (shr ip 16) 255)) (os-put 46) (say-num (bit-and (shr ip 8) 255)) (os-put 46) (say-num (bit-and ip 255)))))

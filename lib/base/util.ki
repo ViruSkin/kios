@@ -4,16 +4,14 @@
 ; snapshot); there are no directories: / lists them all (getdents64 of kios: the length of each file in d_ino, its kind
 ; in d_off over 2^32: 1 a file of programs, 2 frozen with the system, 3 kept by the kernel).
 
-(publish (extern os-dents :rgn (b) :in ((fd u64) (buf (&! b (arr u8))) (at u64) (n u64)) :out (r u64) :eff (fs)))
-(publish (extern os-rm :rgn (p) :in ((path (& p (arr u8)))) :out (r u64) :eff (fs)))
 
-(publish (defn out-s :doc "Print the string s." :rgn (a) :in ((s (& a str))) :out (u unit) :eff (div io)
+(publish (defn out-s :doc "Print the string s." :rgn (a) :in ((s (& a str))) :out (u unit) :eff (div fs)
   :body (loop ((i (the u64 0))) (if (>= i (len s)) () (do (os-put (cast u64 (get s i))) (recur (+ i 1)))))))
 
-(publish (defn out-n :doc "Print x in decimal." :in ((x u64)) :out (u unit) :eff (div io)
+(publish (defn out-n :doc "Print x in decimal." :in ((x u64)) :out (u unit) :eff (div fs)
   :body (do (if (>= x 10) (out-n (/ x 10)) ()) (os-put (+ 48 (mod x 10))))))
 
-(publish (defn out-b :doc "Print the bytes b[from..to)." :rgn (a) :in ((b (& a (arr u8))) (from u64) (to u64)) :out (u unit) :eff (div io)
+(publish (defn out-b :doc "Print the bytes b[from..to)." :rgn (a) :in ((b (& a (arr u8))) (from u64) (to u64)) :out (u unit) :eff (div fs)
   :body (loop ((i from)) (if (or (>= i to) (>= i (len b))) () (do (os-put (cast u64 (get b i))) (recur (+ i 1)))))))
 
 (publish (defn ndigits :doc "How many digits x has in decimal." :in ((x u64)) :out (n u64) :eff (div)
@@ -182,7 +180,7 @@
 
 (publish (defn say-doc
   :doc "Print the start of the :doc of the head whose name ends at ne (up to e): two blanks, then up to its first full stop, or 72 bytes and ..."
-  :rgn (a) :in ((b (& a (arr u8))) (ne u64) (e u64)) :out (u unit) :eff (div io)
+  :rgn (a) :in ((b (& a (arr u8))) (ne u64) (e u64)) :out (u unit) :eff (div fs)
   :body (let ((d (loop ((j ne)) (if (or (>= j (min2 e (+ ne 400))) (at-word b j ":body") (at-word b j ":in")) 0 (if (at-word b j ":doc \"") (+ j 6) (recur (+ j 1)))))))
     (if (= d 0) ()
       (do (out-s "  ")
@@ -200,7 +198,7 @@
 (publish (defn dep-next :doc "Where the next field of the line of d after the one at i begins, or where the line ends (its new line)." :rgn (c) :in ((d (& c str)) (i u64)) :out (r u64) :eff (div)
   :body (let ((e (field-end d i))) (if (and (< e (len d)) (= (get d e) 32)) (+ e 1) e))))
 
-(publish (defn out-field :doc "Print the field of the line of d at i." :rgn (c) :in ((d (& c str)) (i u64)) :out (u unit) :eff (div io)
+(publish (defn out-field :doc "Print the field of the line of d at i." :rgn (c) :in ((d (& c str)) (i u64)) :out (u unit) :eff (div fs)
   :body (loop ((j i)) (if (>= j (field-end d i)) () (do (os-put (cast u64 (get d j))) (recur (+ j 1)))))))
 
 (publish (defn dep-find-b
@@ -215,7 +213,7 @@
 
 (publish (defn say-mod
   :doc "Print a line of (modules): the name of the module whose mark is at pm of b (1: the session), padded, how many definitions it has, the start of its :doc, and the modules it uses."
-  :rgn (a) :in ((b (& a (arr u8))) (pm u64) (cnt u64) (e u64)) :out (u unit) :eff (div io)
+  :rgn (a) :in ((b (& a (arr u8))) (pm u64) (cnt u64) (e u64)) :out (u unit) :eff (div fs)
   :body (let ((w (if (= pm 1) 7 (- (name-end b pm) (+ pm 7)))))
     (do (if (= pm 1) (out-s "session") (out-b b (+ pm 7) (name-end b pm)))
         (loop ((i w)) (if (>= i 8) () (do (os-put 32) (recur (+ i 1)))))

@@ -26,7 +26,7 @@
             (let ((two (bit-or (shl (cast u64 (get k (+ ka j))) 8) (if (< (+ j 1) 32) (cast u64 (get k (+ ka (+ j 1)))) 0))))
               (recur (+ i 1) (put-b b e (cast u64 (get ab (bit-and (shr two (- 10 s)) 63)))))))))))))
 
-(publish (defn net-say :doc "A line of the log: s, then b[from..to)." :rgn (a b) :in ((s (& a str)) (b (& b (arr u8))) (from u64) (to u64)) :out (u unit) :eff (div io) :body (do (out-s s) (out-b b from to) (os-put 10))))
+(publish (defn net-say :doc "A line of the log: s, then b[from..to)." :rgn (a b) :in ((s (& a str)) (b (& b (arr u8))) (from u64) (to u64)) :out (u unit) :eff (div fs) :body (do (out-s s) (out-b b from to) (os-put 10))))
 (publish (defn net-field :doc "The string of the key s of the object at o of b[0..n), into out: how long, 0 if there is none." :rgn (b s o) :in ((b (& b (arr u8))) (o u64) (n u64) (s (& s str)) (out (&! o (arr u8)))) :out (m u64) :eff (div)
   :body (let ((v (js-has b o n s))) (if (or (>= v n) (!= (get b v) 34)) 0 (js-text b (+ v 1) n out 0)))))
 

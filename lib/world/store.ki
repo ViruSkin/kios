@@ -12,8 +12,6 @@
 ; m: the window, as much of it as there are addresses for (st-win): (map-file z (st-see s) 0 (st-win s false)).
 
 (publish (defn max2 :in ((a u64) (b u64)) :out (v u64) :eff () :body (if (< a b) b a)))
-(publish (extern os-lock :in ((fd u64)) :out (r u64) :eff (fs)))
-(publish (extern os-nap :in ((s u64) (ns u64)) :out (r u64) :eff (fs)))
 
 (publish (defn st-dir :doc "Where the files of the store lie, into p: of the tables (o 0), or of the objects (1)." :rgn (g) :in ((p (&! g (arr u8))) (o u64)) :out (e u64) :eff (div) :body (put-s p 0 (if (= o 1) "/object/" "/state/"))))
 (publish (defn st-path :doc "Open file i of generation g of the store o (flags as open has them): above 2^63 if it cannot be." :in ((o u64) (g u64) (i u64) (flags u64)) :out (fd u64) :eff (div fs heap (err oom))

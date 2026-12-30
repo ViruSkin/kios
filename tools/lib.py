@@ -8,15 +8,12 @@ for d, a in apps:
     for m in a.get("modules", []):
         if m in mods: sys.exit("two modules are named " + m)
         mods.append(m); path_of[m] = os.path.join(d, m + ".ki")
-ki = "float buf bytes fmt map vec json text list strs dict nums own-list kept sha base file ed25519 x25519 aead pk cert tls http https".split()      # modules of Ki itself (lib/ there), as they are but for their imports and what sys.ki has
-texts, docs, externs = {}, {}, set()
+ki = "float buf bytes fmt map vec json text list strs dict nums own-list kept sha base file ed25519 x25519 aead pk cert tls http https".split()      # modules of Ki itself (lib/ there), as they are but for their imports: what they have of linux.ki is in sys.ki here
+texts, docs = {}, {}
 for m in mods:
     path = sys.argv[1] + "/lib/" + m + ".ki" if m in ki else path_of[m]
     text = open(path).read()
     if m in ki: text = re.sub(r"(?m)^\(import .*\)$", "", text)
-    # a call of the system is declared once
-    if m in ki: text = re.sub(r"(?m)^\(publish \(extern (\S+) .*$", lambda x: "" if x[1] in externs else x[0], text)
-    externs.update(re.findall(r"(?m)^\(publish \(extern (\S+) ", text))
     # a function of a library may be used as a value, so its :pre must be one that can be computed, of unsigned numbers (E-FN-PRE); without it the body checks itself
     if m in ki: text = re.sub(r"(?m)^ +:pre \(and \(>= \w+ -.*$\n", "", text)
     # its address the Wi-Fi card asks for as the kernel does (drivers/dhcp.ki), over its own nic-send and nic-recv

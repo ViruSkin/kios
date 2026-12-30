@@ -82,7 +82,7 @@ ki> :kill 6
   once, into the world (below); if nothing is said against it, it is kept.
 - An expression of type `u64` becomes the body of `main`; `kic` (a process) compiles it alone against the world
   into a program in a file, and the program is run (a process); its result is printed. What it writes goes to the
-  terminal (`os-put`, `os-exit` are declared in the library).
+  terminal (`os-put`, `os-exit` and the other calls are functions of the library, `lib/base/sys.ki`, over `os-call` of Ki).
 - An expression ended by `&` is a job in the background: the shell says its number `[N]` and is ready at once; the
   value is said as `[N] = …` when it comes.
 - A fault or an abort of a program ends that program only, and the shell goes on.
@@ -152,7 +152,8 @@ ki> (quad 3)
 ```
 
 If `/lib.kil` is not the one the world was compiled on (a new system), the session's sources are compiled again
-on it at start (`compiled again on this library`): the definitions stay, their code follows the system.
+on it at start (`compiled again on this library`): the definitions stay, their code follows the system. A list of effects that has `io` and not `fs`, as kios before 0.5
+wanted it, is given `fs` (`eff-wide`).
 
 ## Programs that run programs
 
@@ -188,6 +189,7 @@ another may take its place (`(model "NAME")`).
 | 0xC2000000 | `kic`, put there by qemu: frozen, read only (to 0xC3000000) |
 | 0xC2400000 | the library of the sessions (`out/lib.kil`), put there by qemu: frozen |
 | 0xC2380000 | the roots of trust (`out/roots.bin`), put there by qemu: frozen |
+| 0xC23C0000 | the files of Ki that `kic` reads beside a program (`/lib/linux-start.ki` and others; the second half of `out/roots.bin`): frozen |
 | 0xC3000000 | the rings and buffers of virtio-net |
 | 0xC3030000 | the ring and buffer of virtio-rng |
 | 0xC3040000 | the ring of virtio-blk, the head of a request; from 0xC3050000 the directory of a snapshot (100 KiB) |

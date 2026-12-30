@@ -38,7 +38,7 @@
                 (do (loop ((i (the u64 7))) (if (>= i e) () (do (set-at nm (- i 7) (get p i)) (recur (+ i 1)))))
                     ((rgn model-make r) (map-file r fd 0 (os-size fd)) nm ctx 40)))))))))))
 
-(publish (defn say-bad :doc "Say why there is no model (the code of model-bad)." :in ((c u64)) :out (u unit) :eff (div io)
+(publish (defn say-bad :doc "Say why there is no model (the code of model-bad)." :in ((c u64)) :out (u unit) :eff (div fs)
   :body (do (out-s (if (= c 1) "no model: (models), (model \"NAME\"), (model-get URL)" (if (= c 2) "the model is not a GGUF file" "the model has tensors of a type not read"))) (os-put 10))))
 
 (publish (defn bv-put :doc "Copy b[p..e) into t from o; where it ends." :rgn (s r) :in ((b (& s bvec)) (p u64) (e u64) (t (&! r (arr u8))) (o u64)) :out (q u64) :eff (div)

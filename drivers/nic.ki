@@ -4,7 +4,7 @@
 
 (publish (defn nic-find :doc "The registers in PCI of the first card the drivers know, one of Intel before one of Realtek; 0 if there is none." :in () :out (r u64) :eff (dev div)
   :body (let ((r (igb-find))) (if (= r 0) (rtl-find) r))))
-(publish (defn nic-init :doc "Set the card r (nic-find) going with the nic-room bytes at ram. Did it?" :rgn (g) :in ((nic (&! g (arr u64))) (r u64) (ram u64)) :out (ok bool) :eff (dev io div)
+(publish (defn nic-init :doc "Set the card r (nic-find) going with the nic-room bytes at ram. Did it?" :rgn (g) :in ((nic (&! g (arr u64))) (r u64) (ram u64)) :out (ok bool) :eff (dev fs div)
   :body (if (= (bit-and (pr32 r) 65535) 4332) (rtl-init nic r ram) (if (= (pci-bar r 0) 0) false (do (set-at nic 8 0) (igb-init nic r ram))))))
 (publish (defn nic-link :doc "The speed of the link in Mbit/s, 0 if there is none." :rgn (g) :in ((nic (& g (arr u64)))) :out (v u64) :eff (dev)
   :body (if (= (get nic 8) 0) (igb-link nic) (if (= (get nic 8) 4) (let ((s (bit-and (shr (pr32 (uw (get nic 0) 19)) 10) 15))) (if (= s 1) 12 (if (= s 3) 480 5000))) (rtl-link (get nic 0) (get nic 8))))))

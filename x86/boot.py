@@ -234,4 +234,6 @@ put("""        mov rax, rdx
 """, "")
 # programs have the addresses up to 127 TiB: entries 2 to 253 of the root are theirs, not 2 to 33
 put("        mov ecx, 32\n        cld\n", "        mov ecx, 252\n        cld\n")
+# ---- clock_nanosleep too (lib/linux.ki of Ki sleeps by it)
+put(" 0x650023,", " 0x650023, 0x7300e6,")
 open(os.path.join(out, "boot.s"), "w").write(t)

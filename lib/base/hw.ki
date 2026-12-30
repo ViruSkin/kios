@@ -8,4 +8,4 @@
 (publish (defn hw-ram :doc "The real address of the 64 MiB for devices, at a multiple of 2 MiB; 0 if this kios is not made for drivers." :in () :out (a u64) :eff (fs) :body (let ((a (os-open (arr-of u8 47 100 101 118 47 104 119 0) 0 0))) (if (> a 9223372036854775807) 0 a))))
 (publish (defn hw-wc :doc "The program sees the n bytes at the real address a (on a page), the memory of a video card, write-combining from now on: writes are many times faster and go out in no order. To be called before anything there is touched. Can it?" :in ((a u64) (n u64)) :out (ok bool) :eff (fs)
   :body (= (if (= n 0) (the u64 1) (os-open (arr-of u8 47 100 101 118 47 104 119 0) a n)) 0)))
-(publish (defn dev-time :doc "The time in units of 100 ns: what hw-time is to the kernel's drivers." :in () :out (t u64) :eff (io) :body (/ (os-clock) 100)))
+(publish (defn dev-time :doc "The time in units of 100 ns: what hw-time is to the kernel's drivers." :in () :out (t u64) :eff (fs) :body (/ (os-clock) 100)))

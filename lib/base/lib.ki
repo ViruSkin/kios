@@ -83,7 +83,7 @@
 
 (publish (defn put-ip :doc "Write the IPv4 address ip (a.b.c.d) into b from at; where it ends." :rgn (g) :in ((b (&! g (arr u8))) (at u64) (ip u64)) :out (e u64) :eff (div)
   :body (put-n b (put-b b (put-n b (put-b b (put-n b (put-b b (put-n b at (bit-and (shr ip 24) 255)) 46) (bit-and (shr ip 16) 255)) 46) (bit-and (shr ip 8) 255)) 46) (bit-and ip 255))))
-(publish (defn say-ip :doc "Print the IPv4 address ip." :in ((ip u64)) :out (u unit) :eff (div io heap (err oom))
+(publish (defn say-ip :doc "Print the IPv4 address ip." :in ((ip u64)) :out (u unit) :eff (div fs heap (err oom))
   :body (region h (let ((b (new-arr h 16 (the u8 0)))) (let ((e (put-ip b 0 ip))) (loop ((i (the u64 0))) (if (>= i e) () (do (os-put (cast u64 (get b i))) (recur (+ i 1))))))))))
 (publish (defn open-net :doc "Open /net/KIND/ip/port (kind is tcp or udp): its file, or above 2^63." :rgn (a) :in ((kind (& a str)) (ip u64) (port u64)) :out (fd u64) :eff (div fs heap (err oom))
   :body (region h (let ((p (new-arr h 64 (the u8 0)))) (let ((e (put-b p (put-n p (put-b p (put-ip p (put-b p (put-s p (put-s p 0 "/net/") kind) 47) ip) 47) port) 0))) (os-open p 0 0))))))
@@ -208,14 +208,14 @@
   :body (if (and (>= c 48) (<= c 57)) (- c 48) (if (and (>= c 97) (<= c 102)) (- c 87) (if (and (>= c 65) (<= c 70)) (- c 55) 0)))))
 (publish (defn hex4 :doc "The 4 hexadecimal digits of b from i as a number." :rgn (g) :in ((b (& g (arr u8))) (i u64)) :out (v u64) :eff (div)
   :body (loop ((j (the u64 0)) (v (the u64 0))) (if (>= j 4) v (recur (+ j 1) (+ (* v 16) (hexv (if (< (+ i j) (len b)) (cast u64 (get b (+ i j))) 48))))))))
-(publish (defn put-utf8 :doc "Print the code point u in UTF-8." :in ((u u64)) :out (r unit) :eff (io)
+(publish (defn put-utf8 :doc "Print the code point u in UTF-8." :in ((u u64)) :out (r unit) :eff (fs)
   :body (if (< u 128) (os-put u)
           (if (< u 2048) (do (os-put (+ 192 (shr u 6))) (os-put (+ 128 (bit-and u 63))))
             (if (< u 65536) (do (os-put (+ 224 (shr u 12))) (os-put (+ 128 (bit-and (shr u 6) 63))) (os-put (+ 128 (bit-and u 63))))
               (do (os-put (+ 240 (bit-and (shr u 18) 7))) (os-put (+ 128 (bit-and (shr u 12) 63))) (os-put (+ 128 (bit-and (shr u 6) 63))) (os-put (+ 128 (bit-and u 63)))))))))
 (publish (defn say-json
   :doc "Print the JSON string whose inside begins at from in b[0..n), its escapes undone (\\uXXXX as UTF-8, a pair of surrogates as one code point): where it ends (after its closing quote)."
-  :rgn (g) :in ((b (& g (arr u8))) (from u64) (n u64)) :out (e u64) :eff (div io)
+  :rgn (g) :in ((b (& g (arr u8))) (from u64) (n u64)) :out (e u64) :eff (div fs)
   :body (loop ((i from))
     (if (>= i n) i
       (let ((c (cast u64 (get b i))))

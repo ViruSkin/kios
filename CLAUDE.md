@@ -36,6 +36,8 @@ The build stops at anything the checker does not confirm. Only functions with th
 - Page tables have four levels on both machines; on x86-64 the 512 GiB from 512 GiB on are the kernel's.
 - A disk is asked through `disk-cmd` (`kernel/x86/over.ki`), a network card through `nic.ki` and `kword` 30: SATA or USB, Intel, Realtek or on USB (`usbnet.ki`: kind 4, its frames through `net-next` and `net-go`), a program (kind 5: `card-take`; Wi-Fi is one, `drivers/qca.ki`, in the library as the module `wifi`). Registers above 512 GiB are seen only through `pci-bar` (`kernel/x86/pc.ki`).
 - The journal has no limit and lies in pieces in memory: so programs see it through a window (`av` in `jour.ki`), never `get w` for a word of the log.
+- The calls of the system are functions over `os-call`: `lib/base/sys.ki` for programs, the first lines of `kernel.ki` and `x86/pc.ki` for the kernel. A new one goes there; no `extern os-…` but the four of the language.
+- The files of Ki that `kic` reads beside a program (`*-start.ki`, `linux.ki`) come with the image, in the second half of `out/roots.bin` (0xC23C0000, `first-files`): `kic` and they must be of one version.
 - The start (boot.s) is that of Ki changed by `x86/boot.py`; words 40 to 46 of what the loader tells are its own, 20 to 39 the kernel's (`kword`).
 - The store of the tables and objects is seen through a window (`fam-at` in `kernel.ki`): its files are only added to, and none that someone looks at can be removed or cut (`file-seen?`, EBUSY). A region that had a window is followed by `(st-away)`.
 - What the journal holds in memory may leave it at any `unit-pa` (`kernel.ki`): keep no address from one over another.

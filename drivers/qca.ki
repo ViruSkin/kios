@@ -10,9 +10,9 @@
 (publish (defn qn! :in ((i u64) (v u64)) :out (u unit) :eff (dev) :body (pw64 (+% (qw) (*% 8 i)) v)))
 (publish (defn qr :doc "The register a of the chip." :in ((a u64)) :out (v u64) :eff (dev) :body (pr32 (+% (qn 0) a))))
 (publish (defn qr! :in ((a u64) (v u64)) :out (u unit) :eff (dev) :body (pw32 (+% (qn 0) a) v)))
-(publish (defn q-ms :doc "Wait ms milliseconds." :in ((ms u64)) :out (u unit) :eff (io dev div) :body (let ((t (dev-time))) (loop () (if (< (-% (dev-time) t) (*% ms 10000)) (recur) ())))))
+(publish (defn q-ms :doc "Wait ms milliseconds." :in ((ms u64)) :out (u unit) :eff (fs dev div) :body (let ((t (dev-time))) (loop () (if (< (-% (dev-time) t) (*% ms 10000)) (recur) ())))))
 (publish (defn q-zero :in ((a u64) (n u64)) :out (u unit) :eff (dev div) :body (loop ((i (the u64 0))) (if (>= i n) () (do (pw64 (+% a i) 0) (recur (+ i 8)))))))
-(publish (defn q-until :doc "Until the bits m of the register a are v, ms milliseconds at most: are they?" :in ((a u64) (m u64) (v u64) (ms u64)) :out (ok bool) :eff (io dev div)
+(publish (defn q-until :doc "Until the bits m of the register a are v, ms milliseconds at most: are they?" :in ((a u64) (m u64) (v u64) (ms u64)) :out (ok bool) :eff (fs dev div)
   :body (let ((t (dev-time))) (loop () (if (= (bit-and (qr a) m) v) true (if (< (-% (dev-time) t) (*% ms 10000)) (recur) false))))))
 
 ; ---- the copy engines
@@ -32,10 +32,10 @@
   :body (do (qce-init 0 256 16 0) (qce-init 1 2048 0 64) (qce-init 2 2048 0 64) (qce-init 3 2048 32 0) (qce-init 4 256 256 0) (qce-init 5 0 0 0) (qce-init 6 0 0 0) (qce-init 7 2048 2 2))))
 (publish (defn qce-send :doc "The n bytes at a go through the engine i." :in ((i u64) (a u64) (n u64) (id u64)) :out (u unit) :eff (dev)
   :body (let ((w (qn (+ 16 i)))) (do (pw64 (+% (qce-src i) (*% 8 w)) (bit-or a (bit-or (shl n 32) (shl (bit-and id 16383) 50)))) (qn! (+ 16 i) (bit-and (+% w 1) (-% (qn (+ 48 i)) 1))) (qr! (+ (qce i) 60) (qn (+ 16 i)))))))
-(publish (defn qce-sent :doc "Has all gone that was given to the engine i? ms milliseconds are waited for it." :in ((i u64) (ms u64)) :out (ok bool) :eff (io dev div) :body (q-until (+ (qce i) 68) (-% (qn (+ 48 i)) 1) (qn (+ 16 i)) ms)))
+(publish (defn qce-sent :doc "Has all gone that was given to the engine i? ms milliseconds are waited for it." :in ((i u64) (ms u64)) :out (ok bool) :eff (fs dev div) :body (q-until (+ (qce i) 68) (-% (qn (+ 48 i)) 1) (qn (+ 16 i)) ms)))
 (publish (defn qce-post :doc "The engine i may write to a." :in ((i u64) (a u64)) :out (u unit) :eff (dev)
   :body (let ((w (qn (+ 32 i)))) (do (pw64 (+% (qce-dst i) (*% 8 w)) a) (qn! (+ 32 i) (bit-and (+% w 1) (-% (qn (+ 56 i)) 1))) (qr! (+ (qce i) 64) (qn (+ 32 i)))))))
-(publish (defn qce-got :doc "Has something come through the engine i (ms milliseconds are waited for it)? Its bytes in qn 1, where it is in qn 2." :in ((i u64) (ms u64)) :out (ok bool) :eff (io dev div)
+(publish (defn qce-got :doc "Has something come through the engine i (ms milliseconds are waited for it)? Its bytes in qn 1, where it is in qn 2." :in ((i u64) (ms u64)) :out (ok bool) :eff (fs dev div)
   :body (let ((t (dev-time)) (s (qn (+ 40 i))))
     (let ((d (+% (qce-dst i) (*% 8 s))))
       (loop () (let ((v (pr64 d)))
@@ -43,11 +43,11 @@
           (do (qn! 1 (bit-and (shr v 32) 65535)) (qn! 2 (bit-and v 4294967295)) (pw64 d 0) (qn! (+ 40 i) (bit-and (+% s 1) (-% (qn (+ 56 i)) 1))) true))))))))
 
 ; ---- its start
-(publish (defn q-ready :doc "Has the chip said, within 3 s, that it is ready (2)? What it said. It does so only while its interrupts are allowed." :in () :out (v u64) :eff (io dev div)
+(publish (defn q-ready :doc "Has the chip said, within 3 s, that it is ready (2)? What it said. It does so only while its interrupts are allowed." :in () :out (v u64) :eff (fs dev div)
   :body (do (loop ((i (the u64 0))) (if (>= i 300) () (let ((v (qr 237608))) (if (and (!= v 4294967295) (!= (bit-and v 3) 0)) () (do (qr! 237576 523264) (q-ms 10) (recur (+ i 1)))))))
             (qr! 237576 0) (qr! 237588 523264) (qr! 237568 (bit-and (qr 237568) 4294965247)) (qr 237608))))
 (publish (defn q-cpu-reset :in () :out (u unit) :eff (dev) :body (do (qr! 237608 0) (qr! 2048 (bit-or (qr 2048) 64)))))
-(publish (defn q-on :doc "Wake the card at r in PCI and set it to its beginning: what it says then (2: ready)." :in ((r u64)) :out (v u64) :eff (io dev div)
+(publish (defn q-on :doc "Wake the card at r in PCI and set it to its beginning: what it says then (2: ready)." :in ((r u64)) :out (v u64) :eff (fs dev div)
   :body (do (pci-wake r) (pci-on r) (pw16 (+% r 4) (bit-or (pr16 (+% r 4)) 1024)) (q-zero (qw) 90112) (qn! 0 (pci-bar r 0))
     (qr! 524292 1) (say "awake ") (say-num (if (q-until 524288 7 3 100) 1 0))
     (say ", chip ") (say-digits (qr 2288) 8) (os-put 10)
@@ -60,14 +60,14 @@
     (q-cpu-reset) (qce-all) (let ((v (q-ready))) (do (qce-all) v)))))
 ; ---- the window on its memory
 (publish (defn qd-at :in ((a u64)) :out (v u64) :eff (dev) :body (bit-or (shl (bit-and (qr 237568) 2047) 21) (bit-or (the u64 (if (>= a 1048576) 1048576 0)) (bit-and a 1048575)))))
-(publish (defn qd-do :in ((from u64) (to u64) (n u64)) :out (ok bool) :eff (io dev div) :body (do (qce-post 7 to) (qce-send 7 from n 0) (if (qce-sent 7 100) (if (qce-got 7 100) (= (qn 1) n) false) false))))
-(publish (defn qd :doc "The word at a of the chip's memory (2^32: no answer)." :in ((a u64)) :out (v u64) :eff (io dev div) :body (do (pw64 (+% (qw) 90112) 0) (if (qd-do (qd-at a) (+% (qw) 90112) 4) (pr32 (+% (qw) 90112)) 4294967296))))
-(publish (defn qd! :in ((a u64) (v u64)) :out (ok bool) :eff (io dev div) :body (do (pw32 (+% (qw) 90112) v) (qd-do (+% (qw) 90112) (qd-at a) 4))))
+(publish (defn qd-do :in ((from u64) (to u64) (n u64)) :out (ok bool) :eff (fs dev div) :body (do (qce-post 7 to) (qce-send 7 from n 0) (if (qce-sent 7 100) (if (qce-got 7 100) (= (qn 1) n) false) false))))
+(publish (defn qd :doc "The word at a of the chip's memory (2^32: no answer)." :in ((a u64)) :out (v u64) :eff (fs dev div) :body (do (pw64 (+% (qw) 90112) 0) (if (qd-do (qd-at a) (+% (qw) 90112) 4) (pr32 (+% (qw) 90112)) 4294967296))))
+(publish (defn qd! :in ((a u64) (v u64)) :out (ok bool) :eff (fs dev div) :body (do (pw32 (+% (qw) 90112) v) (qd-do (+% (qw) 90112) (qd-at a) 4))))
 
 ; ---- what it is to know before its program runs: which engine carries what. The 5th is the firmware's own:
 ; given to the host for data, as it is on other chips, it stops the firmware at its first command
 (publish (defn q-word :doc "The next word of a table: at, moved on." :in ((at u64) (v u64)) :out (e u64) :eff (dev) :body (do (pw32 at v) (+% at 4))))
-(publish (defn q-config :in () :out (ok bool) :eff (io dev div)
+(publish (defn q-config :in () :out (ok bool) :eff (fs dev div)
   :body (let ((s (qd 4196600)) (b (+% (qw) 94208)))
     (let ((pipes (qd s)) (services (qd (+ s 4))))
       (if (or (= s 0) (or (= pipes 0) (or (= services 0) (>= (bit-or s (bit-or pipes services)) 4294967296)))) false
@@ -85,13 +85,13 @@
                   (and (qd! 4196608 (bit-or (qd 4196608) 1837760521))                                ; early allocation: 0x6d8a, 9 banks
                     (and (qd! 4196556 (bit-or (qd 4196556) 16)) (do (qr! 237568 (bit-or (qr 237568) 8192)) true)))))))))))))
 ; ---- the commands its boot program knows (BMI): the command at qw + 0x14000, its answer at + 0x15000
-(publish (defn qb :doc "Give the command of n bytes that is there, and wait for an answer if rn is not 0 (3 s): was it so?" :in ((n u64) (rn u64)) :out (ok bool) :eff (io dev div)
+(publish (defn qb :doc "Give the command of n bytes that is there, and wait for an answer if rn is not 0 (3 s): was it so?" :in ((n u64) (rn u64)) :out (ok bool) :eff (fs dev div)
   :body (do (if (= rn 0) () (do (q-zero (+% (qw) 86016) 256) (qce-post 1 (+% (qw) 86016)))) (qce-send 0 (+% (qw) 81920) n 0) (if (qce-sent 0 3000) (if (= rn 0) true (qce-got 1 3000)) false))))
 (publish (defn qb-set :doc "The words of a command." :in ((a u64) (b u64) (c u64) (d u64)) :out (u unit) :eff (dev) :body (let ((z (q-word (q-word (q-word (q-word (+% (qw) 81920) a) b) c) d))) ())))
-(publish (defn qb-rd :doc "The word at a (2^32: no answer)." :in ((a u64)) :out (v u64) :eff (io dev div) :body (do (qb-set 2 a 4 0) (if (qb 12 4) (pr32 (+% (qw) 86016)) 4294967296))))
-(publish (defn qb-wr :in ((a u64) (v u64)) :out (ok bool) :eff (io dev div) :body (do (qb-set 3 a 4 v) (qb 16 0))))
-(publish (defn qb-run :doc "Run what is at a: what came of it." :in ((a u64) (v u64)) :out (r u64) :eff (io dev div) :body (do (qb-set 4 a v 0) (if (qb 12 4) (pr32 (+% (qw) 86016)) 4294967296))))
-(publish (defn qb-put :doc "The n bytes at the real address s: to a of the chip's memory (packed false), or on to what was begun (it unpacks them)." :in ((s u64) (n u64) (a u64) (packed bool)) :out (ok bool) :eff (io dev div)
+(publish (defn qb-rd :doc "The word at a (2^32: no answer)." :in ((a u64)) :out (v u64) :eff (fs dev div) :body (do (qb-set 2 a 4 0) (if (qb 12 4) (pr32 (+% (qw) 86016)) 4294967296))))
+(publish (defn qb-wr :in ((a u64) (v u64)) :out (ok bool) :eff (fs dev div) :body (do (qb-set 3 a 4 v) (qb 16 0))))
+(publish (defn qb-run :doc "Run what is at a: what came of it." :in ((a u64) (v u64)) :out (r u64) :eff (fs dev div) :body (do (qb-set 4 a v 0) (if (qb 12 4) (pr32 (+% (qw) 86016)) 4294967296))))
+(publish (defn qb-put :doc "The n bytes at the real address s: to a of the chip's memory (packed false), or on to what was begun (it unpacks them)." :in ((s u64) (n u64) (a u64) (packed bool)) :out (ok bool) :eff (fs dev div)
   :body (loop ((i (the u64 0)))
     (if (>= i n) true
       (let ((m (if (< (- n i) 240) (- n i) 240)) (h (the u64 (if packed 8 12))))
@@ -99,16 +99,16 @@
             (pw32 (+% (qw) (+ 81920 (+ h (* 4 (/ m 4))))) 0)
             (loop ((j (the u64 0))) (if (>= j m) () (do (pw8 (+% (qw) (+ 81920 (+ h j))) (pr8 (+% s (+ i j)))) (recur (+ j 1)))))
             (if (qb (+ h (* 4 (/ (+ m 3) 4))) 0) (recur (+ i m)) false)))))))
-(publish (defn qb-load :doc "The packed program of n bytes at the real address s goes to a." :in ((s u64) (n u64) (a u64)) :out (ok bool) :eff (io dev div)
+(publish (defn qb-load :doc "The packed program of n bytes at the real address s goes to a." :in ((s u64) (n u64) (a u64)) :out (ok bool) :eff (fs dev div)
   :body (do (qb-set 13 a 0 0) (if (not (qb 8 0)) false (if (not (qb-put s n 0 true)) false (do (qb-set 13 0 0 0) (qb 8 0)))))))
 
 (publish (defn pick8 :in ((i u64) (a u64) (b u64) (c u64) (d u64) (e u64) (f u64) (g u64) (h u64)) :out (v u64) :eff () :body (if (= i 0) a (if (= i 1) b (if (= i 2) c (if (= i 3) d (if (= i 4) e (if (= i 5) f (if (= i 6) g h)))))))))
-(publish (defn qb-reg :doc "The register a, as its processor sees it (2^32: no answer)." :in ((a u64)) :out (v u64) :eff (io dev div) :body (do (qb-set 6 a 0 0) (if (qb 8 4) (pr32 (+% (qw) 86016)) 4294967296))))
-(publish (defn qb-reg! :doc "The bits m of the register a become v." :in ((a u64) (m u64) (v u64)) :out (ok bool) :eff (io dev div)
+(publish (defn qb-reg :doc "The register a, as its processor sees it (2^32: no answer)." :in ((a u64)) :out (v u64) :eff (fs dev div) :body (do (qb-set 6 a 0 0) (if (qb 8 4) (pr32 (+% (qw) 86016)) 4294967296))))
+(publish (defn qb-reg! :doc "The bits m of the register a become v." :in ((a u64) (m u64) (v u64)) :out (ok bool) :eff (fs dev div)
   :body (let ((o (qb-reg a))) (if (= o 4294967296) false (do (qb-set 7 a (bit-or (bit-and o (bit-xor m 4294967295)) v) 0) (qb 12 0))))))
-(publish (defn qb-calm :doc "Has its clock settled, within a second?" :in () :out (ok bool) :eff (io dev div)
+(publish (defn qb-calm :doc "Has its clock settled, within a second?" :in () :out (ok bool) :eff (fs dev div)
   :body (loop ((i (the u64 0))) (if (>= i 1000) false (if (= (bit-and (qb-reg 4676) 32) 0) true (do (q-ms 1) (recur (+ i 1))))))))
-(publish (defn qb-clock :doc "Its processor to 176 MHz: by the crystal it has (the bits 8 to 10 of its fuses), what to multiply by." :in () :out (ok bool) :eff (io dev div)
+(publish (defn qb-clock :doc "Its processor to 176 MHz: by the crystal it has (the bits 8 to 10 of its fuses), what to multiply by." :in () :out (ok bool) :eff (fs dev div)
   :body (let ((x (bit-and (shr (qb-reg 2860) 8) 7)))
     (let ((mul (pick8 x 14 36 29 27 18 18 18 27)) (frac (pick8 x 174760 174760 87377 20164 215881 87377 157285 20164)) (settle (pick8 x 2400 960 1200 1300 1870 1920 2000 2600)))
       (do (say "crystal ") (say-num x) (os-put 10)
@@ -139,7 +139,7 @@
 ; What the firmware says of data is looked at as soon as it is taken, whoever waits for what: qn 95 what became of the last frame sent (256 + the firmware's word), 94 the
 ; number of the neighbour 90, and the frames that came: 1024 places of 8 bytes from 0x118000 on, the address and the length; qn 96 of them written, 97 read; 98 the network sent us away, 99 when
 ; it was heard last, 103 how many of the frames sent are done with
-(publish (defn q-hear :in () :out (u unit) :eff (io dev div)
+(publish (defn q-hear :in () :out (u unit) :eff (fs dev div)
   :body (if (or (= (qn 86) 0) (!= (qn 81) (qn 86)))
       (if (or (= (qn 85) 0) (or (!= (qn 81) (qn 85)) (!= (qm-is) 28673))) ()
         (let ((f (qm-piece 17))) (if (or (= f 0) (!= (bit-or (pr32 (+% f 10)) (shl (pr16 (+% f 14)) 32)) (qn 90))) ()
@@ -149,14 +149,14 @@
         (if (= k 3) (if (= (bit-or (pr32 (+% (qh-at) 4)) (shl (pr16 (+% (qh-at) 8)) 32)) (qn 90)) (qn! 94 (pr16 (+% (qh-at) 2))) ())
           (if (!= k 18) () (let ((n (min2 (pr16 (+% (qh-at) 6)) 250)))
             (loop ((i (the u64 0))) (if (>= i n) () (let ((e (+% (qh-at) (+ 8 (* 8 i))))) (do (pw64 (+% (qw) (+ 1146880 (* 8 (mod (qn 96) 1024)))) (bit-and (pr64 e) 281474976710655)) (qn! 96 (+ (qn 96) 1)) (recur (+ i 1))))))))))))))
-(publish (defn qh-get :doc "The next message, ms milliseconds are waited for it: is there one?" :in ((ms u64)) :out (ok bool) :eff (io dev div)
+(publish (defn qh-get :doc "The next message, ms milliseconds are waited for it: is there one?" :in ((ms u64)) :out (ok bool) :eff (fs dev div)
   :body (let ((t (dev-time))) (loop () (if (qce-got 1 0) (do (qh-take 1) (q-hear) true) (if (qce-got 2 0) (do (qh-take 2) true) (if (< (-% (dev-time) t) (*% ms 10000)) (recur) false)))))))
-(publish (defn qh-put :doc "The 12 bytes a, b, c go to the end point 0." :in ((a u64) (b u64) (c u64)) :out (ok bool) :eff (io dev div)
+(publish (defn qh-put :doc "The 12 bytes a, b, c go to the end point 0." :in ((a u64) (b u64) (c u64)) :out (ok bool) :eff (fs dev div)
   :body (let ((t (+% (qw) (+% 851968 (*% 256 (qn 16)))))) (do (let ((z (q-word (q-word (q-word (q-word (q-word t 786432) 0) a) b) c))) ()) (qce-send 0 t 20 0) (qce-sent 0 1000)))))
-(publish (defn qh-join :doc "Connect the service s: its end point, 255 if that was refused." :in ((s u64) (flags u64)) :out (e u64) :eff (io dev div)
+(publish (defn qh-join :doc "Connect the service s: its end point, 255 if that was refused." :in ((s u64) (flags u64)) :out (e u64) :eff (fs dev div)
   :body (if (not (qh-put (bit-or 2 (shl s 16)) flags 0)) 255
     (if (not (qh-get 3000)) 255 (if (and (= (pr16 (qh-at)) 3) (= (pr8 (+% (qh-at) 4)) 0)) (pr8 (+% (qh-at) 5)) 255)))))
-(publish (defn q-run :doc "The boot program ends, the firmware begins: 0, or the step that failed." :in () :out (v u64) :eff (io dev div)
+(publish (defn q-run :doc "The boot program ends, the firmware begins: 0, or the step that failed." :in () :out (v u64) :eff (fs dev div)
   :body (do (qb-set 1 0 0 0) (qn! 85 255) (qn! 86 255)
     (if (not (qb 4 0)) 1
       (do (qh-feed)
@@ -172,21 +172,21 @@
 (publish (defn qm :doc "Begin the command c." :in ((c u64)) :out (u unit) :eff (dev) :body (let ((b (+% (qw) (+% 786432 (*% 2048 (qn 19)))))) (do (pw32 (+% b 8) c) (qn! 84 (+% b 12))))))
 (publish (defn qm-w :in ((v u64)) :out (u unit) :eff (dev) :body (do (pw32 (qn 84) v) (qn! 84 (+% (qn 84) 4)))))
 (publish (defn qm-tag :in ((tag u64) (n u64)) :out (u unit) :eff (dev) :body (qm-w (bit-or n (shl tag 16)))))
-(publish (defn qm-go :doc "Send the command, when there are credits for it (2 s; what comes meanwhile goes by)." :in () :out (ok bool) :eff (io dev div)
+(publish (defn qm-go :doc "Send the command, when there are credits for it (2 s; what comes meanwhile goes by)." :in () :out (ok bool) :eff (fs dev div)
   :body (let ((b (+% (qw) (+% 786432 (*% 2048 (qn 19)))))) (let ((n (-% (qn 84) b))) (let ((c (if (= (qn 83) 0) 1 (let ((z (qn 83))) (if (= z 0) 1 (/ (+ n (- z 1)) z))))))
     (if (loop ((i (the u64 0))) (if (>= (qn 82) c) false (if (>= i 20) true (do (let ((z (qh-get 100))) ()) (recur (+ i 1)))))) false
       (do (pw32 b (bit-or (qn 85) (bit-or 256 (shl (-% n 8) 16)))) (pw32 (+% b 4) 0) (qn! 82 (- (qn 82) c)) (qce-send 3 b n (qn 85)) (qce-sent 3 2000))))))))
-(publish (defn qm-wait :doc "The event e, ms milliseconds are waited for it; others go by." :in ((e u64) (ms u64)) :out (ok bool) :eff (io dev div)
+(publish (defn qm-wait :doc "The event e, ms milliseconds are waited for it; others go by." :in ((e u64) (ms u64)) :out (ok bool) :eff (fs dev div)
   :body (let ((t (dev-time))) (loop () (if (> (-% (dev-time) t) (*% ms 10000)) false (if (qh-get 100) (if (= (qm-is) e) true (do (say "(") (say-digits (if (= (qm-is) 0) (+ 1048576 (pr32 (qh-at))) (qm-is)) 5) (say ") ") (recur))) (recur)))))))
 
 ; ---- data (HTT): what is received goes into 1023 buffers of 2048 bytes, from 0x600000 on, whose addresses stand in the ring of 2048 at 0x110000; the word at
 ; 0x113000 is how far it is filled. Before the frame in a buffer lies what the receiver says of it, 300 bytes; the places of its parts, in words, are told here.
 ; From 0x120000 on what is sent through 4
-(publish (defn qt-go :doc "Send the n bytes of a message for data that lie at (qt-at)." :in ((n u64)) :out (ok bool) :eff (io dev div)
+(publish (defn qt-go :doc "Send the n bytes of a message for data that lie at (qt-at)." :in ((n u64)) :out (ok bool) :eff (fs dev div)
   :body (let ((b (+% (qw) (+% 1179648 (*% 256 (qn 20)))))) (do (pw32 b (bit-or (qn 86) (shl n 16))) (pw32 (+% b 4) 0) (qce-send 4 b (+ n 8) (qn 86)) (qce-sent 4 1000)))))
 (publish (defn qt-at :in () :out (a u64) :eff (dev) :body (+% (qw) (+% 1179656 (*% 256 (qn 20))))))
 (publish (defn qt-buf :in ((i u64)) :out (a u64) :eff (dev) :body (+% (qw) (+% 6291456 (*% 2048 i)))))
-(publish (defn qt-setup :doc "The version of the firmware's talk about data (major * 256 + minor), with the ring told to it; 0: it did not answer." :in () :out (v u64) :eff (io dev div)
+(publish (defn qt-setup :doc "The version of the firmware's talk about data (major * 256 + minor), with the ring told to it; 0: it did not answer." :in () :out (v u64) :eff (fs dev div)
   :body (do (pw32 (qt-at) 0)
     (if (not (qt-go 1)) 0
       (let ((v (loop ((i (the u64 0))) (if (>= i 30) 0 (if (qh-get 100) (if (and (= (qn 81) (qn 86)) (= (pr8 (qh-at)) 0)) (bit-or (shl (pr8 (+% (qh-at) 2)) 8) (pr8 (+% (qh-at) 1))) (recur (+ i 1))) (recur (+ i 1)))))))
@@ -199,7 +199,7 @@
 ; ---- the card set up, and what networks are around. qn 88: its address; the networks: qn 89 of them, 64 bytes each from 0x100000 on: the address, the channel,
 ; the signal (dB over the noise), 1 if it wants a key (RSN), the bytes of the name, the name
 (publish (defn qm-ws :doc "n words v." :in ((n u64) (v u64)) :out (u unit) :eff (dev div) :body (loop ((i (the u64 0))) (if (>= i n) () (do (qm-w v) (recur (+ i 1)))))))
-(publish (defn q-setup :doc "Answer the firmware's service ready, which is at (qh-at), with what is to be prepared: true when it is ready." :in () :out (ok bool) :eff (io dev div)
+(publish (defn q-setup :doc "Answer the firmware's service ready, which is at (qh-at), with what is to be prepared: true when it is ready." :in () :out (ok bool) :eff (fs dev div)
   :body (let ((s (qm-piece 32)))
     (if (= s 0) false
       (do (qm 1) (qm-tag 74 28) (qm-w 16777216) (qm-w 53) (qm-w 1598112593) (qm-w 19533) (qm-ws 3 0)          ; the version of the protocol (QCA_ML 1.0.53)
@@ -212,7 +212,7 @@
           (let ((r (qm-piece 35))) (if (= r 0) false (do (qn! 88 (bit-and (pr64 (+% r 24)) 281474976710655)) (= (pr32 (+% r 32)) 0)))))))))))
 (publish (defn q-chan :doc "The i-th channel looked at, MHz; 0: no more. 1 to 13, 36 to 48, 149 to 165." :in ((i u64)) :out (f u64) :eff ()
   :body (if (< i 13) (+% 2412 (*% 5 i)) (if (< i 17) (+% 5180 (*% 20 (-% i 13))) (if (< i 22) (+% 5745 (*% 20 (-% i 17))) 0)))))
-(publish (defn q-station :doc "Make the interface 0, a station, and tell the channels: on those above the 11th it only listens." :in () :out (ok bool) :eff (io dev div)
+(publish (defn q-station :doc "Make the interface 0, a station, and tell the channels: on those above the 11th it only listens." :in () :out (ok bool) :eff (fs dev div)
   :body (do (qm 20481) (qm-tag 86 20) (qm-w 0) (qm-w 2) (qm-w 0) (qm-w (bit-and (qn 88) 4294967295)) (qm-w (shr (qn 88) 32))
     (if (not (qm-go)) false
       (do (let ((z (qh-get 200))) ())
@@ -234,7 +234,7 @@
                       (do (if (and (= k 0) (and (<= l 32) (> l 0))) (do (pw32 (+% e 20) l) (loop ((j (the u64 0))) (if (>= j l) () (do (pw8 (+% e (+ 24 j)) (pr8 (+% f (+ at (+ 2 j))))) (recur (+ j 1)))))) ())
                           (if (= k 48) (pw32 (+% e 16) 1) ())
                           (recur (+ at (+ 2 l))))))))))))))))
-(publish (defn q-scan :doc "Look for networks: how many there are; 2^32: it could not begin." :in () :out (n u64) :eff (io dev div)
+(publish (defn q-scan :doc "Look for networks: how many there are; 2^32: it could not begin." :in () :out (n u64) :eff (fs dev div)
   :body (do (qn! 89 0) (qm 12289) (qm-tag 77 100)
     (qm-w 40961) (qm-w 40961) (qm-w 0) (qm-w 1) (qm-w 351) (qm-w 150) (qm-w 150) (qm-w 50) (qm-w 500) (qm-ws 3 0) (qm-w 20000) (qm-w 5) (qm-w 60)
     (qm-w 0) (qm-w 22) (qm-w 1) (qm-w 1) (qm-w 0) (qm-w 3) (qm-ws 4 0)
@@ -249,13 +249,13 @@
               (if (= (qm-is) 12289)
                 (let ((p (qm-piece 36))) (let ((k (if (= p 0) 0 (pr32 p)))) (if (= k 2) (qn 89) (if (= k 64) 4294967296 (recur)))))
                 (recur)))))))))))
-(publish (defn q-list :in () :out (u unit) :eff (io dev div)
+(publish (defn q-list :in () :out (u unit) :eff (fs dev div)
   :body (loop ((i (the u64 0))) (if (>= i (qn 89)) ()
     (let ((e (q-net i))) (do (say-num (pr32 (+% e 8))) (say " channel, signal ") (say-num (pr32 (+% e 12))) (say (if (= (pr32 (+% e 16)) 0) ", open  " ", key  "))
       (loop ((j (the u64 0))) (if (>= j (min2 32 (pr32 (+% e 20)))) () (do (os-put (pr8 (+% e (+ 24 j)))) (recur (+ j 1))))) (os-put 10) (recur (+ i 1))))))))
 ; ---- all of it
 (publish (defn q-start :doc "Start the card at r in PCI: the firmware (n bytes at the real address f), the program for its fuses (on bytes at o) and what is known of this card (bn bytes at b). 0, or the step that failed."
-  :in ((r u64) (f u64) (n u64) (o u64) (on u64) (b u64) (bn u64)) :out (v u64) :eff (io dev div)
+  :in ((r u64) (f u64) (n u64) (o u64) (on u64) (b u64) (bn u64)) :out (v u64) :eff (fs dev div)
   :body (if (!= (q-on r) 2) 1 (if (not (q-config)) 2
     (do (qb-set 8 0 0 0)
       (if (not (qb 4 12)) 3 (if (!= (pr32 (+% (qw) 86020)) 84082688) 4 (if (not (qb-clock)) 5
@@ -275,7 +275,7 @@
           (if (and same (>= (pr32 (+% e 12)) snr)) (recur (+ i 1) i (pr32 (+% e 12))) (recur (+ i 1) best snr))))))))
 (publish (defn q-mac :doc "Write the address v at a." :in ((a u64) (v u64)) :out (u unit) :eff (dev) :body (do (pw32 a (bit-and v 4294967295)) (pw16 (+% a 4) (bit-and (shr v 32) 65535)))))
 (publish (defn q-room :doc "Where the next frame to send is to be written." :in () :out (a u64) :eff (dev div) :body (+% (qw) (+ 1245184 (* 2048 (mod (qn 93) 32))))))
-(publish (defn q-send :doc "Send the frame of n bytes that lies at (q-room), as a frame of the network's own talk (kind 3) or of data (kind 1); plain: not to be encrypted." :in ((n u64) (kind u64) (tid u64) (plain bool)) :out (ok bool) :eff (io dev div)
+(publish (defn q-send :doc "Send the frame of n bytes that lies at (q-room), as a frame of the network's own talk (kind 3) or of data (kind 1); plain: not to be encrypted." :in ((n u64) (kind u64) (tid u64) (plain bool)) :out (ok bool) :eff (fs dev div)
   :body (let ((a (q-room)) (id (mod (qn 93) 32)) (b (qt-at)) (pre (* 4 (/ (+ (min2 n 50) 3) 4))))
     (let ((frag (+% (qw) (+ 1310720 (* 16 id)))))
       (do (pw64 frag (bit-or a (shl n 32))) (pw64 (+% frag 8) 0)
@@ -283,14 +283,14 @@
         (pw32 (+% b 4) (bit-or n (shl id 16))) (pw32 (+% b 8) (if (= kind 3) a frag)) (pw32 (+% b 12) 65535)
         (loop ((i (the u64 0))) (if (>= i pre) () (do (pw8 (+% b (+ 16 i)) (pr8 (+% a i))) (recur (+ i 1)))))
         (qn! 95 0) (qn! 93 (+ (qn 93) 1)) (qt-go (+ 16 pre)))))))
-(publish (defn q-reply :doc "Wait ms milliseconds for a frame of this kind from our network: where it is, 0 if none came." :in ((fc u64) (ms u64)) :out (a u64) :eff (io dev div)
+(publish (defn q-reply :doc "Wait ms milliseconds for a frame of this kind from our network: where it is, 0 if none came." :in ((fc u64) (ms u64)) :out (a u64) :eff (fs dev div)
   :body (let ((t (dev-time))) (loop () (if (> (-% (dev-time) t) (*% ms 10000)) 0
     (if (not (qh-get 20)) (recur)
       (if (= (qm-is) 28673)
         (let ((f (qm-piece 17))) (if (= f 0) (recur) (if (and (= (bit-and (pr8 f) 252) fc) (= (bit-or (pr32 (+% f 10)) (shl (pr16 (+% f 14)) 32)) (qn 90))) f (recur))))
         (recur))))))))
 (publish (defn q-head :doc "The head of a frame to our network, 24 bytes at a." :in ((a u64) (fc u64)) :out (u unit) :eff (dev) :body (do (pw32 a fc) (q-mac (+% a 4) (qn 90)) (q-mac (+% a 10) (qn 88)) (q-mac (+% a 16) (qn 90)) (pw16 (+% a 22) 0))))
-(publish (defn q-tune :doc "The interface 0 goes to the network i: its channel, and the network as a neighbour." :in ((i u64)) :out (ok bool) :eff (io dev div)
+(publish (defn q-tune :doc "The interface 0 goes to the network i: its channel, and the network as a neighbour." :in ((i u64)) :out (ok bool) :eff (fs dev div)
   :body (let ((e (q-net i)))
     (do (qn! 90 (pr64 e)) (qn! 91 (q-mhz (pr32 (+% e 8)))) (qn! 94 65535)
       (qm 20483) (qm-tag 88 72) (qm-w 0) (qm-w 1) (qm-w 100) (qm-w 1) (qm-w 0) (qm-w (pr32 (+% e 20))) (loop ((j (the u64 0))) (if (>= j 8) () (do (qm-w (pr32 (+% e (+ 24 (* 4 j))))) (recur (+ j 1))))) (qm-ws 4 0)
@@ -299,7 +299,7 @@
         (let ((p (qm-piece 40))) (if (or (= p 0) (!= (pr32 (+% p 12)) 0)) false
           (do (qm 24577) (qm-tag 97 16) (qm-w 0) (qm-w (bit-and (qn 90) 4294967295)) (qm-w (shr (qn 90) 32)) (qm-w 0)
             (if (not (qm-go)) false (loop ((i (the u64 0))) (if (!= (qn 94) 65535) true (if (>= i 100) false (do (let ((z (qh-get 20))) ()) (recur (+ i 1)))))))))))))))) 
-(publish (defn q-enter :doc "Ask the network in, as WPA2 with a password wants it (AES): 0; or the step that failed, times 65536, and what the network said." :in ((i u64)) :out (v u64) :eff (io dev div)
+(publish (defn q-enter :doc "Ask the network in, as WPA2 with a password wants it (AES): 0; or the step that failed, times 65536, and what the network said." :in ((i u64)) :out (v u64) :eff (fs dev div)
   :body (if (not (q-tune i)) 65536
     (let ((a (q-room)))
       (do (q-head a 176) (pw32 (+% a 24) 65536) (pw16 (+% a 28) 0)
@@ -316,7 +316,7 @@
                         (let ((r (q-reply 16 1000)))
                           (if (= r 0) (+ 393216 (qn 95)) (if (!= (pr16 (+% r 26)) 0) (+ 458752 (pr16 (+% r 26)))
                             (do (qn! 92 (bit-and (pr16 (+% r 28)) 16383)) 0))))))))))))))))))
-(publish (defn q-settle :doc "Tell the firmware that we are in: the rates 6 to 54, the keys still to come." :in () :out (ok bool) :eff (io dev div)
+(publish (defn q-settle :doc "Tell the firmware that we are in: the rates 6 to 54, the keys still to come." :in () :out (ok bool) :eff (fs dev div)
   :body (let ((lo (bit-and (qn 90) 4294967295)) (hi (shr (qn 90) 32)))
     (do (qm 24581) (qm-tag 101 76) (qm-w lo) (qm-w hi) (qm-w 0) (qm-w 1) (qm-w (qn 92)) (qm-w 5) (qm-w 17) (qm-w 10) (qm-ws 4 0) (qm-w 1) (qm-ws 4 0) (qm-w 8) (qm-w 0)
         (qm-tag 17 8) (qm-w 605557260) (qm-w 1818249264) (qm-tag 17 0) (qm-tag 102 16) (qm-ws 4 0)
@@ -353,12 +353,12 @@
                   (loop ((i (the u64 0))) (if (>= i 8) () (do (set-at b i (cast% u8 (aes-out q i))) (set-at b (+ at i) (cast% u8 (aes-out q (+ 8 i)))) (recur (+ i 1)))))
                   (recur (- t 1))))))
           (loop ((i (the u64 0))) (if (>= i 8) true (if (= (get b i) (the u8 166)) (recur (+ i 1)) false)))))))))
-(publish (defn w-put :doc "Give the card the key s[kat..kat+16): number idx, for frames to us alone (all: for those to everybody)." :rgn (g) :in ((s (& g (arr u8))) (kat u64) (idx u64) (all bool)) :out (ok bool) :eff (io dev div)
+(publish (defn w-put :doc "Give the card the key s[kat..kat+16): number idx, for frames to us alone (all: for those to everybody)." :rgn (g) :in ((s (& g (arr u8))) (kat u64) (idx u64) (all bool)) :out (ok bool) :eff (fs dev div)
   :body (do (qm 20489) (qm-tag 96 92) (qm-w 0) (qm-w (bit-and (qn 90) 4294967295)) (qm-w (shr (qn 90) 32)) (qm-w idx) (qm-w (the u64 (if all 1 0))) (qm-w 4) (qm-ws 14 0) (qm-w 16) (qm-w 0) (qm-w 0) (qm-tag 17 16)
     (let ((a (qn 84)))
       (do (loop ((i (the u64 0))) (if (>= i 16) () (do (pw8 (+% a i) (cast u64 (get s (+ kat i)))) (recur (+ i 1))))) (qn! 84 (+% a 16))
         (let ((ok (if (qm-go) (qm-wait 20483 1000) false))) (do (pw64 a 0) (pw64 (+% a 8) 0) ok)))))))
-(publish (defn w-say :doc "Send a message about keys: its kind (info), the counter that is answered, with what we want of the network (RSN) if want; signed." :rgn (g) :in ((s (& g (arr u8))) (info u64) (rc u64) (want bool) (plain bool)) :out (ok bool) :eff (io dev div heap (err oom))
+(publish (defn w-say :doc "Send a message about keys: its kind (info), the counter that is answered, with what we want of the network (RSN) if want; signed." :rgn (g) :in ((s (& g (arr u8))) (info u64) (rc u64) (want bool) (plain bool)) :out (ok bool) :eff (fs dev div heap (err oom))
   :body (region r (let ((dl (the u64 (if want 22 0))) (m (new-arr r 121 (the u8 0))) (o (new-arr r 20 (the u8 0))) (a (q-room)))
     (let ((n (+ 99 dl)))
       (do (set-at m 0 (the u8 1)) (set-at m 1 (the u8 3)) (set-at m 3 (cast% u8 (- n 4))) (set-at m 4 (the u8 2)) (set-at m 5 (cast% u8 (shr info 8))) (set-at m 6 (cast% u8 (bit-and info 255)))
@@ -429,13 +429,13 @@
 ; ---- the network carried: DHCP (drivers/dhcp.ki, over nic-send and nic-recv), then the frames go between the card and the kernel by way of the memory they share (card-take of
 ; kernel/x86/over.ki says how it lies), at (w-card)
 (publish (defn w-card :in () :out (c u64) :eff (dev) :body (+% (qw) 2097152)))
-(publish (defn w-send :doc "Send the n bytes at (q-room) + 32 to the neighbour mac, as what they are (kind: 8 IPv4, 1544 ARP)." :in ((mac u64) (kind u64) (n u64)) :out (u unit) :eff (io dev div)
+(publish (defn w-send :doc "Send the n bytes at (q-room) + 32 to the neighbour mac, as what they are (kind: 8 IPv4, 1544 ARP)." :in ((mac u64) (kind u64) (n u64)) :out (u unit) :eff (fs dev div)
   :body (let ((a (q-room))) (do (q-head a 264) (q-mac (+% a 16) mac) (pw32 (+% a 24) 240298) (pw32 (+% a 28) (shl kind 16)) (let ((z (q-send (+ 32 n) 1 16 false))) ())))))
-(publish (defn nic-send :rgn (g a) :in ((nic (&! g (arr u64))) (a (& a (arr u8))) (n u64)) :out (u unit) :eff (io dev div)
+(publish (defn nic-send :rgn (g a) :in ((nic (&! g (arr u64))) (a (& a (arr u8))) (n u64)) :out (u unit) :eff (fs dev div)
   :body (if (< n 15) () (let ((r (q-room)))
     (do (loop ((i (the u64 14))) (if (>= i n) () (do (pw8 (+% r (+ 18 i)) (cast u64 (get a i))) (recur (+ i 1)))))
         (w-send (loop ((i (the u64 0)) (m (the u64 0))) (if (>= i 6) m (recur (+ i 1) (bit-or m (shl (cast u64 (get a i)) (* 8 i)))))) (bit-or (cast u64 (get a 12)) (shl (cast u64 (get a 13)) 8)) (- n 14)))))))
-(publish (defn nic-recv :rgn (g a) :in ((nic (&! g (arr u64))) (a (&! a (arr u8)))) :out (n u64) :eff (io dev div)
+(publish (defn nic-recv :rgn (g a) :in ((nic (&! g (arr u64))) (a (&! a (arr u8)))) :out (n u64) :eff (fs dev div)
   :body (do (let ((z (qh-get 0))) ()) (loop () (let ((e (q-came))) (if (= e 0) 0
     (let ((p (bit-and e 4294967295)) (n (shr e 32)))
       (if (or (<= n 32) (or (> n 1600) (or (not (q-good? p)) (!= (pr32 (+% p 324)) 240298)))) (do (q-back p) (recur))
@@ -445,7 +445,7 @@
 ;;DHCP
 (publish (defn w-me :doc "The card's address as the kernel and dhcp.ki have such: the first byte the highest." :in () :out (m u64) :eff (dev div) :body (loop ((i (the u64 0)) (m (the u64 0))) (if (>= i 6) m (recur (+ i 1) (bit-or (shl m 8) (bit-and (shr (qn 88) (* 8 i)) 255)))))))
 (publish (defn w-swap :doc "The 4 bytes of an address the other way round." :in ((v u64)) :out (r u64) :eff () :body (bit-or (bit-or (shl (bit-and v 255) 24) (shl (bit-and v 65280) 8)) (bit-or (bit-and (shr v 8) 65280) (bit-and (shr v 24) 255)))))
-(publish (defn w-arp :doc "Ask who has the address ip; addresses as they lie in memory." :in ((ip u64) (ours u64)) :out (u unit) :eff (io dev div)
+(publish (defn w-arp :doc "Ask who has the address ip; addresses as they lie in memory." :in ((ip u64) (ours u64)) :out (u unit) :eff (fs dev div)
   :body (let ((p (+% (q-room) 32)))
     (do (pw32 p 524544) (pw16 (+% p 4) 1030) (pw16 (+% p 6) 256) (q-mac (+% p 8) (qn 88)) (pw16 (+% p 14) (bit-and ours 65535)) (pw16 (+% p 16) (shr ours 16))
         (q-mac (+% p 18) 0) (pw32 (+% p 24) ip) (w-send 281474976710655 1544 28)))))
@@ -456,7 +456,7 @@
         (do (pw64 (+% p 16) (pr64 (+% a 304))) (pw32 (+% p 22) (pr32 (+% a 316))) (pw16 (+% p 26) (pr16 (+% a 320)))
             (loop ((j (the u64 30))) (if (>= j n) () (do (pw64 (+% p (- (+ j 28) 30)) (pr64 (+% a (+ 300 j)))) (recur (+ j 8)))))
             (pw64 p (- n 18)) (pw64 (+% c 48) (+% i 1)))))))))
-(publish (defn w-down :doc "The next frame of the kernel's goes, if fewer than 30 are on their way: was there one?" :in () :out (did bool) :eff (io dev div)
+(publish (defn w-down :doc "The next frame of the kernel's goes, if fewer than 30 are on their way: was there one?" :in () :out (did bool) :eff (fs dev div)
   :body (let ((c (w-card))) (let ((i (pr64 (+% c 72))))
     (if (or (= i (pr64 (+% c 64))) (>= (- (qn 93) (min2 (qn 93) (qn 103))) 30)) false
       (let ((p (+% c (+ 528384 (* 2048 (bit-and i 255))))) (r (q-room)))
@@ -487,7 +487,7 @@
 (publish (defn w-file :doc "The file at path into the memory of the card at a: its bytes, 0 if it is not there." :rgn (s) :in ((path (& s str)) (a u64)) :out (n u64) :eff (dev div fs heap (err oom))
   :body (region r (let ((b (new-arr r 1048576 (the u8 0)))) (let ((n (read-file path b))) (if (> n 1048576) 0 (do (loop ((i (the u64 0))) (if (>= i n) () (do (pw8 (+% a i) (cast u64 (get b i))) (recur (+ i 1))))) n)))))))
 (publish (defn wifi-find :doc "The card QCA6174 in PCI: its registers there, 0 if there is none." :in () :out (r u64) :eff (dev div) :body (pci-find 640 5772 0)))
-(publish (defn w-at :doc "Say how many seconds the machine runs: what follows in the log happens then." :in () :out (u unit) :eff (io div) :body (do (say "[") (say-num (/ (dev-time) 10000000)) (say " s] "))))
+(publish (defn w-at :doc "Say how many seconds the machine runs: what follows in the log happens then." :in () :out (u unit) :eff (fs div) :body (do (say "[") (say-num (/ (dev-time) 10000000)) (say " s] "))))
 (publish (defn wifi-serve :doc "Carry the network whose key is there, for as long as the machine runs; it ends if there is no card, or no firmware for it." :in () :out (r u64) :eff (io dev div fs heap (err oom))
   :body (let ((r (wifi-find)))
     (if (or (= r 0) (= (hw-ram) 0)) (do (say "no Wi-Fi card that is known here\n") 0)

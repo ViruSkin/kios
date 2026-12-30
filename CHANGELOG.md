@@ -3,6 +3,15 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.5.0 (2026-12-30)
+
+- **Ki 0.64.0** (before: 0.59.2). The language knows no operating system any more; the calls of kios are functions of its library (`lib/base/sys.ki`), with the names they had.
+- **`kic` in kios** finds what it reads beside a program: `/lib/linux-start.ki`, `bare-start`, `virt-start`, `efi-start` and `linux.ki`. A program with `(import linux)` is compiled and run in kios as on Linux.
+- `clock_nanosleep` is answered. `fstat` and `clock_gettime` give the length and the time as their result if the place for the answer is 0.
+
+**Going over**: a program that prints or asks the clock has the effect `fs` now, not `io`. Your definitions are given it by the first start of this version, by themselves; a program on top adds `fs` where its `:eff` has `io` alone, and
+drops every `(extern os-...)`. The build wants `kic`, `ki-check` and `lib/` of Ki, all of one version.
+
 ## 0.4.0 (2026-12-30)
 
 - **Objects**: things with a number for good, lists, parts and links to one another. A link never leads to nothing, who refers to an object can be asked, several changes are made all or none, a kind gets more fields while it is in use. Beside journals and tables, and apart from both. See [docs/objects.md](docs/objects.md).

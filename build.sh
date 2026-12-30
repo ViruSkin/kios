@@ -41,10 +41,16 @@ python3 tools/lib.py "$kilang" $app
 [ "$(wc -c < out/lib.kil)" -le 12582912 ] || { echo "the library has outgrown its place (12 MiB from 0xC2400000)"; exit 1; }
 # the roots of trust (lib/crypto/roots.pem: Mozilla's, as curl.se gives them) for TLS: "kiroots1", their length (8 bytes, the lowest
 # first), then the certificates in DER one after another; qemu puts it at 0xC2380000 and the kernel makes it /etc/roots.der
-python3 -c '
-import base64, re, struct, sys
+KILANG_LIB=$kilang/lib python3 -c '
+import base64, os, re, struct, sys
 d = b"".join(base64.b64decode("".join(b.split())) for b in re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", "".join(open(p).read() for p in sys.argv[1:]), re.S))
-open("out/roots.bin", "wb").write(b"kiroots1" + struct.pack("<Q", len(d)) + d)' lib/crypto/roots.pem $(cat out/app.roots)
+d = b"kiroots1" + struct.pack("<Q", len(d)) + d
+# 256 KiB on, at 0xC23C0000 (first-files): what the kic in kios reads beside a program, the files of the systems it writes for and the calls of Linux
+g = [("/lib/" + n + ".ki", open(os.environ["KILANG_LIB"] + "/" + n + ".ki", "rb").read()) for n in ("linux-start", "bare-start", "virt-start", "efi-start", "linux")]
+h, b = b"kifiles1" + struct.pack("<Q", len(g)), b""
+for n, c in g: h += n.encode().ljust(64, b"\0") + struct.pack("<QQ", 4096 + len(b), len(c)); b += c + bytes(-len(c) % 4096)
+if len(d) > 262144 or len(b) > 258048: sys.exit("the roots of trust or the files of Ki have outgrown their place")
+open("out/roots.bin", "wb").write(d.ljust(262144, b"\0") + h.ljust(4096, b"\0") + b)' lib/crypto/roots.pem $(cat out/app.roots)
 wait $building
 wait $checking
 echo "out/kernel: $(wc -c < out/kernel) bytes, out/kic: $(wc -c < out/kic) bytes, out/lib.kil: $(wc -c < out/lib.kil) bytes, out/roots.bin: $(wc -c < out/roots.bin) bytes"

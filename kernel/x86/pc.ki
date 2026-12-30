@@ -1,9 +1,14 @@
 ; pc.ki: the machine x86-64 as the loader leaves it (examples/x86/boot.s of Ki): what it says of the machine, the physical
 ; memory (at 0x8000000000 + its address), the tables of ACPI, the devices of PCI Express.
 
-(publish (extern os-put :in ((c u64)) :out (u unit) :eff (io)))
-(publish (extern os-clock :in () :out (ns u64) :eff (io)))
+(publish (extern os-call :in ((n u64) (a u64) (b u64) (c u64) (d u64) (e u64) (f u64)) :out (r u64) :eff (fs)))
+(publish (extern os-place :rgn (b) :in ((buf (& b (arr u8))) (at u64)) :out (a u64) :eff ()))
+(publish (extern os-cpu :in () :out (c u64) :eff ()))
+(publish (defn os-bytes :doc "The 256 bytes, each at its own place." :in () :out (t (& static (arr u8))) :eff () :total true :body (arr-of u8 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151 152 153 154 155 156 157 158 159 160 161 162 163 164 165 166 167 168 169 170 171 172 173 174 175 176 177 178 179 180 181 182 183 184 185 186 187 188 189 190 191 192 193 194 195 196 197 198 199 200 201 202 203 204 205 206 207 208 209 210 211 212 213 214 215 216 217 218 219 220 221 222 223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 244 245 246 247 248 249 250 251 252 253 254 255)))
+(publish (defn os-put :doc "One byte to the terminal, by the start-up code (as the call write of Linux)." :in ((c u64)) :out (u unit) :eff (fs) :total true
+  :body (do (let r (os-call (if (= (os-cpu) 2) 1 64) 1 (os-place (os-bytes) (bit-and c 255)) 1 0 0 0)) ())))
 (publish (extern hw-time :in () :out (t u64) :eff (dev)))
+(publish (defn os-clock :doc "A clock that only goes forward, in nanoseconds." :in () :out (ns u64) :eff (dev) :total true :body (*% 100 (hw-time))))
 (publish (extern hw-call :in ((n u64) (a u64) (b u64)) :out (v u64) :eff (dev)))
 
 (publish (defn pr8 :doc "The byte at the physical address a." :in ((a u64)) :out (r u64) :eff (dev) :total true :body (device d (u u8 (+% 549755813888 a)) (cast u64 (mmio-load u)))))
@@ -16,11 +21,11 @@
 (publish (defn pw64 :in ((a u64) (v u64)) :out (r unit) :eff (dev) :total true :body (device d (u u64 (+% 549755813888 a)) (mmio-store u v))))
 (publish (defn pwq :doc "8 bytes into a register, the lower 4 first: not every device takes them at once." :in ((a u64) (v u64)) :out (r unit) :eff (dev) :total true :body (do (pw32 a (bit-and v 4294967295)) (pw32 (+% a 4) (shr v 32)))))
 
-(publish (defn say :doc "Write s to the serial ports." :rgn (a) :in ((s (& a str))) :out (u unit) :eff (io) :total true
+(publish (defn say :doc "Write s to the serial ports." :rgn (a) :in ((s (& a str))) :out (u unit) :eff (fs) :total true
   :body (loop ((i (the u64 0))) :dec ((- (len s) i)) (if (>= i (len s)) () (do (os-put (cast u64 (get s i))) (recur (+ i 1)))))))
-(publish (defn say-num :doc "Print n in decimal." :in ((n u64)) :out (r unit) :eff (io) :total true
+(publish (defn say-num :doc "Print n in decimal." :in ((n u64)) :out (r unit) :eff (fs) :total true
   :dec (n) :body (if (< n 10) (os-put (+ 48 n)) (do (say-num (/ n 10)) (os-put (+ 48 (mod n 10)))))))
-(publish (defn say-digits :doc "Write the lowest d hexadecimal digits of v." :in ((v u64) (d u64)) :out (u unit) :eff (io) :total true :pre (<= d 16)
+(publish (defn say-digits :doc "Write the lowest d hexadecimal digits of v." :in ((v u64) (d u64)) :out (u unit) :eff (fs) :total true :pre (<= d 16)
   :body (loop ((i d)) :inv (<= i 16) :dec (i) (if (= i 0) () (let ((x (bit-and (shr v (* 4 (- i 1))) 15))) (do (os-put (+ x (the u64 (if (< x 10) 48 87)))) (recur (- i 1))))))))
 
 (publish (defn min2 :in ((a u64) (b u64)) :out (v u64) :eff () :total true :post (and (<= v a) (<= v b)) :body (if (< a b) a b)))

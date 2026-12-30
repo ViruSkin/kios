@@ -4,7 +4,7 @@
 (import pc)
 
 (publish (defn nic-room :doc "Bytes of memory a card needs: 256 descriptors each way and their buffers of 2048." :in () :out (n u64) :eff () :total true :body 1114112))
-(publish (defn nic-wait :doc "Wait ms milliseconds." :in ((ms u64)) :out (u unit) :eff (io div) :body (let ((t (os-clock))) (loop () (if (< (- (os-clock) t) (* ms 1000000)) (recur) ())))))
+(publish (defn nic-wait :doc "Wait ms milliseconds." :in ((ms u64)) :out (u unit) :eff (fs dev div) :body (let ((t (os-clock))) (loop () (if (< (- (os-clock) t) (* ms 1000000)) (recur) ())))))
 (publish (defn igb-find :doc "The registers in PCI of the first card this driver knows; 0 if there is none." :in () :out (r u64) :eff (dev div)
   :body (loop ((k (the u64 0)))
     (let ((r (pci-find 512 32902 k)))
@@ -17,7 +17,7 @@
   :body (do (pw32 (+ b 32) (bit-or cmd 2097152))
             (loop ((i (the u64 0))) (let ((v (pr32 (+ b 32)))) (if (!= (bit-and v 268435456) 0) (bit-and v 65535) (if (> i 1000000) 18446744073709551615 (recur (+ i 1))))))))) 
 
-(publish (defn igb-init :doc "Set the card r (igb-find) going with the memory at ram. Did it?" :rgn (g) :in ((nic (&! g (arr u64))) (r u64) (ram u64)) :out (ok bool) :eff (dev io div)
+(publish (defn igb-init :doc "Set the card r (igb-find) going with the memory at ram. Did it?" :rgn (g) :in ((nic (&! g (arr u64))) (r u64) (ram u64)) :out (ok bool) :eff (dev fs div)
   :body (let ((b (pci-bar r 0)))
     (do
       (pci-on r)
