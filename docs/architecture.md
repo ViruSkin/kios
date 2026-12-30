@@ -21,7 +21,7 @@
 
 ## The ideas
 
-**The world is in memory.** Definitions, files, journals, tables: all of it is there, and what is there is kept: nothing waits for a disk. The disk is a side effect of the machines of today, whose memory forgets
+**The world is in memory.** Definitions, files, journals, tables, objects: all of it is there, and what is there is kept: nothing waits for a disk. The disk is a side effect of the machines of today, whose memory forgets
 when the power goes: it is written behind, a second later, and brings the world back at a start. A machine without one does all the same things, until it is switched off.
 
 **The compiler is part of the system.** A form typed at the shell, sent to the door or written by the resident takes one way: `kic` checks it against the world, compiles it, and the kernel runs it as a process. A
@@ -90,7 +90,8 @@ docs/
 | `crypto.ki` `tlsd.ki` `roots.pem` | cryptography; TLS as a server; the certificate authorities trusted |
 | **lib/world/** | |
 | `jour.ki` | the journals and their requests |
-| `store.ki` `table.ki` | an ordered map on the disk; the tables made of it |
+| `store.ki` `table.ki` | an ordered map, seen through a window on the memory of the kernel; the tables made of it |
+| `object.ki` `kind.ki` | the objects made of it, and their requests; `defkind`, objects as values of a program |
 | `world.ki` | the one place where a request is taken: `world-do` |
 | `door.ki` `door.html` | who comes in from outside; the panel |
 | `resident.ki` | the agent that lives there |

@@ -99,6 +99,8 @@
 (publish (defn pte-ro :in ((a u64)) :out (v u64) :eff (dev) :total true :body (bit-or (+% a (kd)) 9223372036854775845)))      ; present, for programs, seen, not to run
 (publish (defn pte-rx :in ((a u64)) :out (v u64) :eff (dev) :total true :body (bit-or (+% a (kd)) 37)))
 (publish (defn pte-rw :in ((a u64)) :out (v u64) :eff (dev) :total true :body (bit-or (+% a (kd)) 9223372036854775911)))      ; written too
+(publish (defn pte-sh :in ((a u64)) :out (v u64) :eff (dev) :total true :body (bit-or (pte-ro a) 512)))
+(publish (defn pte-sh? :in ((v u64)) :out (y bool) :eff () :total true :body (!= (bit-and v 512) 0)))
 (publish (defn pte-w? :in ((v u64)) :out (y bool) :eff () :total true :body (= (bit-and v 3) 3)))
 (publish (defn hart-until :in ((h u64) (t u64)) :out (u unit) :eff (dev) :total true :body (let ((z (hw-call 2 h t))) ())))
 (publish (defn wake-clear :in () :out (u unit) :eff (dev) :total true :body ()))

@@ -1,46 +1,40 @@
-; store.ki: what is so now, kept on the disk: one ordered map of keys (bytes) to records, which the tables (table.ki) are made of. It lies in the files /state/G-1, /state/G-2 ...
-; (G: the generation) and /state/head. Nothing in them is ever written over: a change puts new nodes and records behind the others and then says in the head, 64 bytes
+; store.ki: what is so now: one ordered map of keys (bytes) to records, which the tables (table.ki) are made of, and in one of their own the objects (object.ki). It is one row of bytes, /state/G-1, /state/G-2 ...
+; (G: the generation), 64 MiB of it in each file, and /state/root. Nothing in it is ever written over: a change puts new nodes and records behind the others and then says in the head, 64 bytes
 ; written at once (O_SYNC: the disk has it a second later, with all files as they are at one moment), where the new root is. So what is changed together is there whole or not at all, also after the power went; who reads goes on seeing the state it
-; began with, and waits for no one; and the disk gets only what is new. When more than two thirds are old, what is alive moves to the next generation.
+; began with, and waits for no one; and the disk gets only what is new. When more than two thirds are old, what is alive moves to the next generation; the old one goes when no one looks at it any more.
+; Programs copy nothing: they have a window on the files (fam-at in kernel.ki), and see them where they lie in the memory of the kernel. What they write into the window is theirs alone, until st-keep puts it into the files.
 ; A treap: each node has a number made from its key, no child a larger one than its parent; so its shape does not depend on the order of the changes, and it is about 1.4 * 2 * log2 n deep.
-; A node, 7 words: 0 left, 1 right, 2 how many nodes from it down, 3 where its key is, 4 the length of the key, 5 where its record is (0: none), 6 the number. An address: the file << 32 | the byte in it.
+; A node, 7 words: 0 left, 1 right, 2 how many nodes from it down, 3 where its key is, 4 the length of the key, 5 where its record is (0: none), 6 the number. An address is the place in the row of bytes (the first 64 are not used), and in the window.
 ;
-; Who works on it has two arrays. s, 2600 words: 0 the root, 1 the generation, 2 the file that is written, 3 its bytes, 4 how many are new, 5 the version (one more with each change of a row), 6 the bytes of
-; the records and keys that are alive, 7 the bytes of all files, 8 1 if something could not be read (the generation is gone: begin again), 9 and 10 what st-split gives, 11 the file that has the lock, 12 and 13 for table.ki,
-; from 16 on 2048 which page is in each place of m, from 2064 on 16 files that are open (which, its number), from 2100 on where a walk is (st-from).
-; m, (much) bytes: 2048 pages of 4 KiB as they were read, then what is new.
+; Who works on it has two arrays. s, 2600 words: 0 the root, 1 the generation, 2 if it was made from what an older kios left: 1 + the version that had (st-old), 3 where the new begins, 4 how many bytes are new, 5 the version (one more with each change of a row), 6 the bytes of
+; the records and keys that are alive, 7 the bytes of all files, 8 1 if something could not be read (begin again), 9 and 10 what st-split gives, 11 the file that has the lock, 12 and 13 for table.ki, 14 which store it is (0 the tables, 1 the
+; objects, in /object/; they have nothing to do with each other), 15 for object.ki, from 2100 on where a walk is (st-from); from 2584 on those of object.ki.
+; m: the window, as much of it as there are addresses for (st-win): (map-file z (st-see s) 0 (st-win s false)).
 
 (publish (defn max2 :in ((a u64) (b u64)) :out (v u64) :eff () :body (if (< a b) b a)))
 (publish (extern os-lock :in ((fd u64)) :out (r u64) :eff (fs)))
 (publish (extern os-nap :in ((s u64) (ns u64)) :out (r u64) :eff (fs)))
 
-(publish (defn st-path :doc "Open file i of generation g of the state (flags as open has them): above 2^63 if it cannot be." :in ((g u64) (i u64) (flags u64)) :out (fd u64) :eff (div fs heap (err oom))
-  :body (region h (let ((p (new-arr h 64 (the u8 0)))) (let ((e (put-n p (put-b p (put-n p (put-s p 0 "/state/") g) 45) i))) (os-open p flags 420))))))
-(publish (defn st-page :doc "Page of the file seg that has byte off is in m: where." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (seg u64) (off u64)) :out (at u64) :eff (div fs heap (err oom))
-  :body (let ((pg (shr off 12)))
-    (let ((sl (bit-and (+ pg (* 257 seg)) 2047)) (id (+ 1 (bit-or (shl seg 20) pg))))
-      (do (if (= (get s (+ 16 sl)) id) ()
-            (let ((fs (+ 2064 (* 2 (bit-and seg 15)))))
-              (do (if (= (get s fs) seg) ()
-                    (do (if (= (get s fs) 0) () (os-close (get s (+ fs 1))))
-                        (let ((fd (st-path (get s 1) seg 0))) (if (> fd 1000000) (do (set-at s fs 0) (set-at s 8 1)) (do (set-at s fs seg) (set-at s (+ fs 1) fd))))))
-                  (if (= (get s 8) 1) ()
-                    (let ((z (os-seek (get s (+ fs 1)) (* 4096 pg))))
-                      (let ((n (os-read (get s (+ fs 1)) m (* 4096 sl) 4096)))
-                        (if (or (= n 0) (> n 4096)) (set-at s 8 1) (set-at s (+ 16 sl) id))))))))
-          (+ (* 4096 sl) (bit-and off 4095)))))))
-(publish (defn st-at :doc "Where in m the byte at a is." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (a u64)) :out (at u64) :eff (div fs heap (err oom))
-  :body (let ((seg (shr a 32)) (off (bit-and a 4294967295)))
-    (if (and (= seg (get s 2)) (>= off (get s 3))) (+ 8388608 (- off (get s 3))) (st-page s m seg off)))))
-(publish (defn st-w :doc "The word at a (a multiple of 8); 0 if a is 0 or it cannot be read (s 8)." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (a u64)) :out (v u64) :eff (div fs heap (err oom))
-  :body (if (or (= a 0) (= (get s 8) 1)) 0 (let ((p (st-at s m a))) (if (= (get s 8) 1) 0 (le64 m p))))))
+(publish (defn st-dir :doc "Where the files of the store lie, into p: of the tables (o 0), or of the objects (1)." :rgn (g) :in ((p (&! g (arr u8))) (o u64)) :out (e u64) :eff (div) :body (put-s p 0 (if (= o 1) "/object/" "/state/"))))
+(publish (defn st-path :doc "Open file i of generation g of the store o (flags as open has them): above 2^63 if it cannot be." :in ((o u64) (g u64) (i u64) (flags u64)) :out (fd u64) :eff (div fs heap (err oom))
+  :body (region h (let ((p (new-arr h 64 (the u8 0)))) (let ((e (put-n p (put-b p (put-n p (st-dir p o) g) 45) i))) (os-open p flags 420))))))
+(publish (defn st-see :doc "The file by which the window on the store is had (map-file), once st-open was done; above 2^63 if there is none." :rgn (g) :in ((s (& g (arr u64)))) :out (fd u64) :eff (div fs heap (err oom)) :body (st-path (get s 14) (get s 1) 1 65536)))
+(publish (defn st-win :doc "How many bytes the window is to have, for what there is and 16 GiB more: 64 GiB, or 1 TiB. again: that was too much here (in a thread there are not so many addresses): as many as there are, oom if that is not enough." :rgn (g) :in ((s (& g (arr u64))) (again bool)) :out (n u64) :eff (div fs heap (err oom))
+  :body (let ((need (+ (get s 3) 67108864)))
+    (if (not again) (if (< need 51539607552) 68719476736 1099511627776)
+      (let ((n (loop ((n (the u64 1099511627776))) (if (< n need) 0 (if (try (region z (let ((m (new-arr z (* 2 n) (the u8 0)))) true)) (catch (e oom) false)) n (recur (/ n 4)))))))
+        (if (= n 0) (region z (let ((x (new-arr z 4611686018427387904 (the u8 0)))) (len x))) n))))))
+(publish (defn st-away :doc "The window a region had that has ended is given up at once, not when its place is taken again: else the files stay as long as this thread does nothing (what lies at the same place now is an array, given back in its turn)." :in () :out (u unit) :eff (div heap)
+  :body (loop ((n (the u64 68719476736))) (if (or (< n 1048576) (try (region z (let ((x (new-arr z n (the u8 0)))) true)) (catch (e oom) false))) () (recur (/ n 4))))))
+(publish (defn st-w :doc "The word at a (a multiple of 8); 0 if a is 0." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (a u64)) :out (v u64) :eff (div fs heap (err oom))
+  :body (if (= a 0) 0 (slice-as u64 m a 1 w (get w 0)))))
 (publish (defn st-new :doc "n bytes more (up to a multiple of 8), 0 at first: their address." :rgn (g) :in ((s (&! g (arr u64))) (n u64)) :out (a u64) :eff ()
-  :body (let ((at (get s 4))) (do (set-at s 4 (+ at (bit-and (+ n 7) 18446744073709551608))) (bit-or (shl (get s 2) 32) (+ (get s 3) at))))))
-(publish (defn st-new? :doc "Is what lies at a new, so that it may be changed?" :rgn (g) :in ((s (&! g (arr u64))) (a u64)) :out (y bool) :eff () :body (and (= (shr a 32) (get s 2)) (>= (bit-and a 4294967295) (get s 3)))))
+  :body (let ((at (get s 4))) (do (set-at s 4 (+ at (bit-and (+ n 7) 18446744073709551608))) (+ (get s 3) at)))))
+(publish (defn st-new? :doc "Is what lies at a new, so that it may be changed?" :rgn (g) :in ((s (&! g (arr u64))) (a u64)) :out (y bool) :eff () :body (>= a (get s 3))))
 (publish (defn st-w! :doc "The word at a, which is new, is v." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (a u64) (v u64)) :out (u unit) :eff (div)
-  :body (let ((p (+ 8388608 (- (bit-and a 4294967295) (get s 3))))) (loop ((i (the u64 0))) (if (>= i 8) () (do (set-at m (+ p i) (cast% u8 (shr v (* 8 i)))) (recur (+ i 1))))))))
+  :body (slice-as u64 m a 1 w (set-at w 0 v))))
 (publish (defn st-put :doc "The bytes b[p..e) are new in the store: their address." :rgn (g h a) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (b (& a (arr u8))) (p u64) (e u64)) :out (a u64) :eff (div)
-  :body (let ((x (st-new s (- e p)))) (let ((q (+ 8388608 (- (bit-and x 4294967295) (get s 3))))) (do (loop ((i p)) (if (>= i e) () (do (set-at m (+ q (- i p)) (get b i)) (recur (+ i 1))))) x)))))
+  :body (let ((x (st-new s (- e p)))) (do (loop ((i p)) (if (>= i e) () (do (set-at m (+ x (- i p)) (get b i)) (recur (+ i 1))))) x))))
 
 ; ---- the tree
 
@@ -48,10 +42,12 @@
   :body (loop ((i p) (h (the u64 14695981039346656037))) (if (>= i e) (let ((x (*% (bit-xor h (shr h 32)) 15485863426117043713))) (bit-xor x (shr x 29))) (recur (+ i 1) (*% (bit-xor h (cast u64 (get b i))) 1099511628211))))))
 (publish (defn st-cmp :doc "The key b[p..e) against that of node t: 0 it is less, 1 the same, 2 more." :rgn (g h a) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (t u64) (b (& a (arr u8))) (p u64) (e u64)) :out (c u64) :eff (div fs heap (err oom))
   :body (let ((k (st-w s m (+ t 24))) (n (st-w s m (+ t 32))) (l (- e p)))
-    (loop ((i (the u64 0)) (w (the u64 0)))
-      (if (>= i l) (if (>= i n) 1 0) (if (>= i n) 2
-        (let ((w (if (= (bit-and i 7) 0) (st-w s m (+ k i)) w)))
-          (let ((x (cast u64 (get b (+ p i)))) (y (bit-and (shr w (* 8 (bit-and i 7))) 255))) (if (= x y) (recur (+ i 1) w) (if (< x y) 0 2))))))))))
+    (let ((both (if (< l n) l n)))
+      ; eight bytes at a time as long as they are the same
+      (let ((i (loop ((i (the u64 0))) (if (> (+ i 8) both) i (if (= (st-w s m (+ k i)) (le64 b (+ p i))) (recur (+ i 8)) i)))))
+        (let ((w (if (< i n) (st-w s m (+ k i)) 0)))
+          (loop ((j i) (w w)) (if (>= j l) (if (>= j n) 1 0) (if (>= j n) 2
+            (let ((x (cast u64 (get b (+ p j)))) (y (bit-and w 255))) (if (= x y) (recur (+ j 1) (shr w 8)) (if (< x y) 0 2))))))))))))
 (publish (defn st-size :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (t u64)) :out (n u64) :eff (div fs heap (err oom)) :body (if (= t 0) 0 (st-w s m (+ t 16)))))
 (publish (defn st-own :doc "Node t to change: itself if it is new, else a copy." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (t u64)) :out (c u64) :eff (div fs heap (err oom))
   :body (if (st-new? s t) t (let ((c (st-new s 56))) (do (loop ((i (the u64 0))) (if (>= i 7) () (let ((v (st-w s m (+ t (* 8 i))))) (do (st-w! s m (+ c (* 8 i)) v) (recur (+ i 1)))))) c)))))
@@ -117,42 +113,50 @@
 
 ; ---- the files
 
-(publish (defn st-open :doc "The state as it is now into s (0 at first). lock: no one else changes it until st-shut. 0, or 1 it cannot be read, 2 another has had it for 10 s." :rgn (g) :in ((s (&! g (arr u64))) (lock bool)) :out (e u64) :eff (div fs heap (err oom))
+(publish (defn st-size-of :doc "How many bytes file i of the generation of s has, 0 if there is none." :rgn (g) :in ((s (& g (arr u64))) (i u64)) :out (n u64) :eff (div fs heap (err oom)) :body (let ((fd (st-path (get s 14) (get s 1) i 0))) (if (> fd 1000000) 0 (let ((n (os-size fd))) (do (os-close fd) n))))))
+(publish (defn st-rid :doc "The files of generation g of the store o are removed, if no one looks at them: how many." :in ((o u64) (g u64)) :out (n u64) :eff (div fs heap (err oom))
+  :body (region h (let ((p (new-arr h 64 (the u8 0))))
+    (loop ((i (the u64 1))) (let ((e (put-n p (put-b p (put-n p (st-dir p o) g) 45) i))) (do (set-at p e 0) (if (= (os-rm p) 0) (recur (+ i 1)) (- i 1)))))))))
+(publish (defn st-was :doc "What kios 0.2 or 0.3 left as /state/head is still there: 1 + its version, else 0." :in () :out (v u64) :eff (div fs heap (err oom))
+  :body (region h (let ((b (new-arr h 64 (the u8 0))) (p (new-arr h 16 (the u8 0))))
+    (let ((fd (let ((e (put-s p 0 "/state/head"))) (os-open p 0 0)))) (if (> fd 1000000) 0
+      (let ((n (os-read fd b 0 64))) (do (os-close fd) (if (or (!= n 64) (!= (le64 b 0) 3559379042420615531)) 0 (+ 1 (le64 b 40)))))))))))
+(publish (defn st-open :doc "The state as it is now into s (0 at first, but for s 14). lock: no one else changes it until st-shut. 0, or 1 it cannot be read, 2 another has had it for 10 s, 3 it is as an older kios left it (st-old)." :rgn (g) :in ((s (&! g (arr u64))) (lock bool)) :out (e u64) :eff (div fs heap (err oom))
   :body (region h (let ((p (new-arr h 32 (the u8 0))) (b (new-arr h 64 (the u8 0))))
-    (let ((le (put-s p 0 "/state/lock")))
+    (let ((le (let ((x (st-dir p (get s 14)))) (put-s p x "lock"))))
       (let ((lf (if lock (os-open p 66 420) 0)))
         (if (> lf 1000000) 1
           (if (and lock (not (loop ((i (the u64 0))) (if (= (os-lock lf) 0) true (if (> i 10000) false (let ((z (os-nap 0 1000000))) (recur (+ i 1)))))))) (do (os-close lf) 2)
-            (let ((z (put-s p 0 "/state/head")))
+            (let ((z (let ((x (st-dir p (get s 14)))) (put-s p x "root"))) (was (if (= (get s 14) 0) (st-was) 0)))
               (let ((fd (os-open p 0 0)))
                 (let ((n (if (> fd 1000000) 0 (let ((n (os-read fd b 0 64))) (do (os-close fd) n)))))
-                  (do (set-at s 11 lf) (set-at s 1 1) (set-at s 2 1)
-                      (if (= n 0) 0
-                        (if (or (!= n 64) (!= (le64 b 0) 3559379042420615531)) (do (if lock (os-close lf) ()) 1)
-                          (do (set-at s 0 (le64 b 8)) (set-at s 1 (le64 b 16)) (set-at s 2 (le64 b 24)) (set-at s 3 (le64 b 32)) (set-at s 5 (le64 b 40)) (set-at s 6 (le64 b 48)) (set-at s 7 (le64 b 56))
-                              (if (and lock (> (get s 3) 1048576)) (do (set-at s 2 (+ (get s 2) 1)) (set-at s 3 0)) ())
-                              0)))))))))))))))
-(publish (defn st-shut :doc "The files that s has open are closed, its lock is given up." :rgn (g) :in ((s (&! g (arr u64)))) :out (u unit) :eff (fs div)
-  :body (do (loop ((i (the u64 0))) (if (>= i 16) () (do (if (= (get s (+ 2064 (* 2 i))) 0) () (do (os-close (get s (+ 2065 (* 2 i)))) (set-at s (+ 2064 (* 2 i)) 0))) (recur (+ i 1)))))
-            (if (= (get s 11) 0) () (do (os-close (get s 11)) (set-at s 11 0))))))
-(publish (defn st-keep :doc "What is new is written, then the head: it is the state from now on. false if the disk failed or is full: the state is as it was." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8)))) :out (ok bool) :eff (div fs heap (err oom))
-  :body (region r (let ((n (bit-and (+ (get s 4) 511) 18446744073709551104)) (fd (st-path (get s 1) (get s 2) 66)) (b (new-arr r 64 (the u8 0))) (p (new-arr r 32 (the u8 0))))
-    (if (> fd 1000000) false
-      (let ((ok (do (let ((z (os-seek fd (get s 3)))) ())
-                    (loop ((at (the u64 0))) (if (>= at n) true (let ((k (os-write fd m (+ 8388608 at) (min2 1048576 (- n at))))) (if (or (= k 0) (> k 1048576)) false (recur (+ at k)))))))))
-        (do (os-close fd)
-            (if (not ok) false
-              (let ((e (put-s p 0 "/state/head")))
-                (let ((old (os-open p 0 0)) (o (new-arr r 64 (the u8 0))))
-                  (let ((on (if (> old 1000000) 0 (let ((k (os-read old o 0 64))) (do (os-close old) k)))) (hf (os-open p 1052738 420)))      ; O_RDWR | O_CREAT | O_SYNC
-                    (if (> hf 1000000) false
-                      (do (set-at s 3 (+ (get s 3) n)) (set-at s 7 (+ (get s 7) n)) (set-at s 4 0)
-                          (set8 b 0 3559379042420615531) (set8 b 8 (get s 0)) (set8 b 16 (get s 1)) (set8 b 24 (get s 2)) (set8 b 32 (get s 3)) (set8 b 40 (get s 5)) (set8 b 48 (get s 6)) (set8 b 56 (get s 7))
-                          (let ((w (os-write hf b 0 64)))
-                            (do (os-close hf)
-                                (if (= w 64) true
-                                  ; the disk did not take it: the head says again what it said
-                                  (do (if (= on 64) (let ((f2 (os-open p 2 0))) (let ((z (os-write f2 o 0 64))) (os-close f2))) (let ((z (os-rm p))) ())) false))))))))))))))))) 
+                  (do (set-at s 11 lf) (set-at s 1 1) (set-at s 3 64) (set-at s 4 0)
+                      ; an older kios was at work since: what it left counts
+                      (if (and (!= was 0) (or (!= n 64) (!= (le64 b 32) was))) 3
+                      (if (= n 0) (let ((fd (st-path (get s 14) 1 1 66))) (if (> fd 1000000) 1 (do (os-close fd) 0)))      ; the first file is there, so that there is something to look at
+                        (if (or (!= n 64) (!= (le64 b 0) 3631436636458543467)) 1
+                          (do (set-at s 0 (le64 b 8)) (set-at s 1 (le64 b 16)) (set-at s 2 (le64 b 32)) (set-at s 3 (le64 b 24)) (set-at s 5 (le64 b 40)) (set-at s 6 (le64 b 48)) (set-at s 7 (le64 b 56))
+                              ; a file that has much is written to no more, nor one with bytes that no head told of: on with the next
+                              (if (not lock) () (loop () (let ((a (get s 3))) (let ((o (bit-and a 67108863)) (had (st-size-of s (+ 1 (shr a 26)))))
+                                (if (if (= o 0) (= had 0) (and (<= o (max2 1048576 (shr (get s 6) 8))) (<= had o))) () (do (set-at s 3 (bit-and (+ a 67108863) 18446744073642442752)) (if (= o 0) (set-at s 3 (+ a 67108864)) ()) (recur)))))))
+                              0))))))))))))))))
+(publish (defn st-shut :doc "The lock is given up." :rgn (g) :in ((s (&! g (arr u64)))) :out (u unit) :eff (fs div) :body (if (= (get s 11) 0) () (do (os-close (get s 11)) (set-at s 11 0)))))
+(publish (defn st-keep :doc "What is new is written, then the head: it is the state from now on. false if there is no room: the state is as it was." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8)))) :out (ok bool) :eff (div fs heap (err oom))
+  :body (region r (let ((n (bit-and (+ (get s 4) 511) 18446744073709551104)) (from (get s 3)) (b (new-arr r 64 (the u8 0))) (p (new-arr r 32 (the u8 0))))
+    (let ((ok (loop ((a (if (= from 64) 0 from)) (fd (the u64 0)))      ; (the first bytes too)
+        (let ((o (bit-and a 67108863)))
+          (if (>= a (+ from n)) (do (if (= fd 0) () (os-close fd)) true)
+            (let ((f (if (or (= fd 0) (= o 0)) (do (if (= fd 0) () (os-close fd)) (st-path (get s 14) (get s 1) (+ 1 (shr a 26)) 66)) fd)))
+              (if (> f 1000000) false
+                (let ((z (os-seek f o)) (l (min2 (- (+ from n) a) (min2 1048576 (- 67108864 o)))))
+                  (let ((k (os-write f m a l))) (if (or (= k 0) (> k 1048576)) (do (os-close f) false) (recur (+ a k) f)))))))))))
+      (if (not ok) false
+        (let ((e (let ((x (st-dir p (get s 14)))) (put-s p x "root"))))
+          (let ((hf (os-open p 1052738 420)))      ; O_RDWR | O_CREAT | O_SYNC
+            (if (> hf 1000000) false
+              (do (set-at s 3 (+ from n)) (set-at s 7 (+ (get s 7) n)) (set-at s 4 0)
+                  (set8 b 0 3631436636458543467) (set8 b 8 (get s 0)) (set8 b 16 (get s 1)) (set8 b 24 (get s 3)) (set8 b 32 (get s 2)) (set8 b 40 (get s 5)) (set8 b 48 (get s 6)) (set8 b 56 (get s 7))
+                  (let ((w (os-write hf b 0 64))) (do (os-close hf) (= w 64)))))))))))))
 (publish (defn st-move :doc "What is under t in s and m, as new in the store of s2 and m2: where it is there." :rgn (g h x y) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (s2 (&! x (arr u64))) (m2 (&! y (arr u8))) (t u64)) :out (c u64) :eff (div fs heap (err oom))
   :body (if (= t 0) 0
     (let ((l (let ((a (st-w s m t))) (st-move s m s2 m2 a))))
@@ -164,17 +168,44 @@
                 (st-w! s2 m2 (+ c 24) k2) (st-w! s2 m2 (+ c 32) kn) (st-w! s2 m2 (+ c 40) r2) (let ((v (st-w s m (+ t 48)))) (st-w! s2 m2 (+ c 48) v))
                 (st-w! s2 m2 c l)
                 (let ((r (let ((a (st-w s m (+ t 8)))) (st-move s m s2 m2 a)))) (st-kid! s2 m2 c 1 r))))))))))
-(publish (defn st-rid :doc "The files of generation g are removed: how many." :in ((g u64)) :out (n u64) :eff (div fs heap (err oom))
-  :body (region h (let ((p (new-arr h 64 (the u8 0))))
-    (loop ((i (the u64 1))) (let ((e (put-n p (put-b p (put-n p (put-s p 0 "/state/") g) 45) i))) (do (set-at p e 0) (if (= (os-rm p) 0) (recur (+ i 1)) (- i 1)))))))))
-(publish (defn st-tidy :doc "If more than two thirds of the files are old (and they have more than 4 MiB), what is alive moves to the next generation, and they are removed: was it so? s, which has the lock, is of no use then." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8)))) :out (y bool) :eff (div fs heap (err oom))
-  :body (let ((r (get s 0))) (let ((live (+ (get s 6) (* 80 (st-size s m r)))) (gen (get s 1)))
-    (if (or (< (get s 7) (+ 4194304 (* 3 live))) (> live 3221225472)) false
-      (region u1 (let ((s2 (new-arr u1 2600 (the u64 0))) (m2 (new-arr u1 (much) (the u8 0))))
-        (do (set-at s2 1 (+ gen 1)) (set-at s2 2 1) (set-at s2 5 (get s 5)) (set-at s2 6 (get s 6))
-            ; what a move that did not come to its end left
-            (let ((z (st-rid (+ gen 1)))) ())
-            (let ((x (st-move s m s2 m2 r)))
-              (do (set-at s2 0 x)
-                  (if (or (= (get s 8) 1) (not (st-keep s2 m2))) false
-                    (do (let ((z (st-rid gen))) ()) true))))))))))))
+(publish (defn st-next-gen :doc "What is under root in s and m becomes the next generation: was it so? s, which has the lock, is of no use then. again: as st-win has it. from: 0, or what st-was says of the one it is made from, which is left as it is: the older kios may come back (an update that is undone)." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (again bool) (from u64)) :out (y bool) :eff (div fs heap (err oom))
+  :body (let ((r (get s 0)) (gen (get s 1)))
+    (region u1 (let ((s2 (new-arr u1 2600 (the u64 0))))
+      (do (set-at s2 1 (+ gen 1)) (set-at s2 3 (+ 64 (get s 6))) (set-at s2 5 (get s 5)) (set-at s2 6 (get s 6)) (set-at s2 14 (get s 14)) (set-at s2 2 from)
+          (if (or (!= from 0) (= (get s 2) 0)) () (region u2 (let ((p (new-arr u2 16 (the u8 0)))) (let ((e (put-s p 0 "/state/head"))) (let ((z (os-rm p))) ())))))      ; no way back to the older one from here
+          ; what a move that did not come to its end left, and the older ones that someone still looked at
+          (loop ((i (the u64 0))) (if (>= i 8) () (do (if (or (= i 1) (or (>= i (+ gen 1)) (and (!= from 0) (!= i 0)))) () (let ((z (st-rid (get s 14) (- (+ gen 1) i)))) ())) (recur (+ i 1)))))
+          (let ((fd (st-path (get s 14) (+ gen 1) 1 66)))
+            (if (> fd 1000000) false
+              (do (os-close fd)
+                (let ((n (st-win s2 again)) (f2 (st-see s2)))
+                  (let ((m2 (map-file u1 f2 0 n)))
+                    (do (os-close f2) (set-at s2 3 64)
+                      ; no addresses for a second window (a thread has 128 GiB of them at most): oom, and who asked tries again with smaller ones
+                      (if (< (len m2) n) (let ((x (new-arr u1 4611686018427387904 (the u8 0)))) ()) ())
+                      (let ((x (st-move s m s2 m2 r)))
+                        (do (set-at s2 0 x)
+                            (if (not (st-keep s2 m2)) false (do (if (!= from 0) () (let ((z (st-rid (get s 14) gen))) ())) true))))))))))))))))
+(publish (defn st-tidy :doc "If more than two thirds of the files are old (and they have more than 4 MiB), what is alive moves to the next generation: was it so? s, which has the lock, is of no use then. again: as st-win has it." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (again bool)) :out (y bool) :eff (div fs heap (err oom))
+  :body (let ((r (get s 0))) (let ((live (+ (get s 6) (* 80 (st-size s m r))))) (if (< (get s 7) (+ 4194304 (* 3 live))) false (st-next-gen s m again 0))))))
+
+; ---- a store as kios 0.2 and 0.3 left it: an address was the file << 32 | the byte in it
+
+(publish (defn st-place :doc "Where what was at a is, file i having been read to at[i]." :rgn (g) :in ((at (& g (arr u64))) (a u64)) :out (b u64) :eff (div) :body (if (= a 0) 0 (+ (get at (min2 65535 (shr a 32))) (bit-and a 4294967295)))))
+(publish (defn st-fix :doc "The addresses in the nodes from t on are as they were: as they are now." :rgn (g h x) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (at (& x (arr u64))) (t u64)) :out (u unit) :eff (div fs heap (err oom))
+  :body (if (= t 0) () (do (let ((l (st-place at (st-w s m t))) (r (st-place at (st-w s m (+ t 8)))) (k (st-place at (st-w s m (+ t 24)))) (c (st-place at (st-w s m (+ t 40)))))
+    (do (st-w! s m t l) (st-w! s m (+ t 8) r) (st-w! s m (+ t 24) k) (st-w! s m (+ t 40) c) (st-fix s m at l) (st-fix s m at r)))))))
+(publish (defn st-old :doc "The store o is made anew from what an older kios left: was it so?" :in ((o u64)) :out (y bool) :eff (div fs heap (err oom))
+  :body (region z (let ((s (new-arr z 2600 (the u64 0))) (b (new-arr z 64 (the u8 0))) (p (new-arr z 32 (the u8 0))) (at (new-arr z 65536 (the u64 0))))
+    (do (set-at s 14 o)
+      (let ((c (st-open s true)))
+        (if (!= c 3) (do (st-shut s) (= c 0))
+          (let ((e (let ((x (st-dir p o))) (put-s p x "head")))) (let ((hf (os-open p 0 0))) (let ((n (os-read hf b 0 64))) (let ((gen (le64 b 16)) (last (le64 b 24)))
+            (do (os-close hf)
+            (let ((all (loop ((i (the u64 1)) (a (the u64 64))) (let ((f (if (or (> i last) (>= i 65535)) 9223372036854775808 (st-path o gen i 0)))) (if (> f 1000000) a (let ((n (os-size f))) (do (os-close f) (set-at at i a) (recur (+ i 1) (+ a (bit-and (+ n 7) 18446744073709551608))))))))))
+              (let ((m (new-arr z (+ all 64) (the u8 0))))
+              (do (loop ((i (the u64 1))) (if (= (get at i) 0) ()
+                    (let ((f (st-path o gen i 0))) (let ((n (os-size f)) (a (get at i))) (do (loop ((k (the u64 0))) (if (>= k n) () (let ((r (os-read f m (+ a k) (min2 1048576 (- n k))))) (if (or (= r 0) (> r 1048576)) () (recur (+ k r)))))) (os-close f) (recur (+ i 1)))))))
+                  (let ((root (st-place at (le64 b 8))))
+                    (do (st-fix s m at root) (set-at s 0 root) (set-at s 1 gen) (set-at s 5 (le64 b 40)) (set-at s 6 (le64 b 48))
+                        (let ((y (st-next-gen s m false (+ 1 (le64 b 40))))) (do (st-shut s) y)))))))))))))))))))

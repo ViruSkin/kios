@@ -37,6 +37,7 @@ What that does and does not promise is told in [build](docs/build.md) and in Ki'
 | **Kernel** | processes, threads, up to 8 processors, virtual memory, TCP and UDP, a disk; RISC-V (qemu) and x86-64 (real machines). → [kernel](docs/kernel.md) |
 | **Journals** | instead of files and a database: typed entries that refer to each other, only ever added to, chained by SHA-256, asked with JSON. → [journal](docs/journal.md) |
 | **Tables** | what is so now: rows that are changed and removed, several changes all or none, answered from memory. → [tables](docs/tables.md) |
+| **Objects** | things with lists, parts and links to one another, that never lead to nothing; types that the compiler checks, read where they lie in memory. → [objects](docs/objects.md) |
 | **A resident** | the agent that lives there. It waits for work, thinks with a model on the machine or over the network, keeps notes, writes its own skills. → [resident](docs/resident.md) |
 | **Doors** | HTTP and HTTPS, tokens with rights, a panel for the owner, keys only one service can read. → [doors](docs/doors.md), [panel](docs/panel.md) |
 | **Services** | started again when they fail; their code can be replaced while they serve, without losing a connection. → [services](docs/services.md) |

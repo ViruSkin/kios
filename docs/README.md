@@ -10,6 +10,7 @@
 
 - [The journal](journal.md): what is kept, and every request it answers.
 - [Tables](tables.md): what is so now, and changes.
+- [Objects](objects.md): things with parts and links to one another.
 - [The resident](resident.md): how the agent works, what it may do, how it teaches itself.
 - [The doors](doors.md): tokens, adapters, files, keys, the shell over the network.
 - [The panel](panel.md): the page of the owner, and sections of your own.

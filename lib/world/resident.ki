@@ -44,9 +44,11 @@
 {\"do\":\"put\",\"row\":\"stock:milk\",\"fields\":{\"left\":2}}
 {\"do\":\"find\",\"table\":\"stock\",\"where\":{\"left\":{\"to\":1}}}
 {\"do\":\"table\",\"name\":\"stock\",\"about\":\"What is in the kitchen now.\",\"fields\":{\"left\":\"int\"}}
+{\"do\":\"kind\",\"name\":\"person\",\"about\":\"Who we know.\",\"fields\":{\"name\":\"text*\",\"boss\":\"link person\",\"phones\":[\"text\"]}}
+{\"do\":\"make\",\"kind\":\"person\",\"fields\":{\"name\":\"Anna\",\"phones\":[\"12\"]}}
 {\"do\":\"journal\",\"name\":\"weight\",\"about\":\"The owner's weight.\",\"fields\":{\"day\":\"date\",\"kg\":\"decimal\"}}
 
-- A fact about the owner or how they want things: notes. A new kind of thing to keep: a journal of its own. What happened: a journal. Only how things are now, what was before being of no use: a table; its rows are put (null empties a field, plus:{\"left\":-1} counts) and removed by name.
+- A fact about the owner or how they want things: notes. A new kind of thing to keep: a journal of its own. What happened: a journal. Only how things are now, what was before being of no use: a table; its rows are put (null empties a field, plus:{\"left\":-1} counts) and removed by name. Things that hang together by links, with lists: objects of a kind; {\"do\":\"set\",\"object\":\"person:1\",\"fields\":{}} changes one, find with kind looks for them, links tells who refers to one.
 - What a day or a week has: agenda. It looks at all journals by their fields: start (time), born (date), due (date) with status open; every (day, week, month, year) makes them come again, and the next one is made by itself when one is marked done.
 - A ref is the name of an entry, as a result gives it: notes:3. Link in the next message, when you have the names.
 - find and search look for a part of a word: give its stem, without the ending.
@@ -92,6 +94,9 @@
 ; a text: a letter that gives orders can at most add an entry that bears the mark outside, or a draft that the owner sees.
 (publish (defn may-write :doc "May the resident do the request q[0..n) at the level lv? It writes to all journals but those that steer it or speak for it, and looks at all but who may come in. 0 yes, 1 this journal is not for it, 2 not in a work with something from outside." :rgn (a) :in ((q (& a (arr u8))) (n u64) (lv u64)) :out (y u64) :eff (div)
   :body (let ((d (js-has q 0 n "do")))
+    (let ((oa (if (< d n) (ob-asked q d n) 0)))
+    ; objects: it looks at all of them, and changes them if the work has nothing from outside
+    (if (!= oa 0) (if (or (= oa 1) (>= lv 1)) 0 2)
     (let ((wr (or (js-is q d n "add") (js-is q d n "change") (js-is q d n "journal") (js-is q d n "table") (js-is q d n "put") (js-is q d n "remove") (js-is q d n "all"))))
       (let ((v (if (or (js-is q d n "journal") (js-is q d n "table")) (js-has q 0 n "name") (if (of-table? q d n) (let ((r (js-has q 0 n "row"))) (if (< r n) r (js-has q 0 n "table"))) (if (js-is q d n "change") (js-has q 0 n "entry") (js-has q 0 n "journal"))))))
         (if (or (>= v n) (!= (get q v) 34)) (if wr 1 0)
@@ -101,7 +106,7 @@
             (if (starts-one q (+ v 1) e "triggers spaces") (if (= lv 1) 0 2)
             (if (>= lv 1) 0
             ; one entry a request, so that its cause is always told
-            (if (or (not (js-is q d n "add")) (or (< (js-key q 0 n "entries") n) (starts-one q (+ v 1) e "tasks notes pages"))) 2 0)))))))))))) 
+            (if (or (not (js-is q d n "add")) (or (< (js-key q 0 n "entries") n) (starts-one q (+ v 1) e "tasks notes pages"))) 2 0)))))))))))))) 
 ; ---- skills: what the resident teaches itself. A skill is a function of text to text, written by the resident in Ki:
 ;   (defn NAME :rgn (a o) :in ((in (& a (arr u8))) (n u64) (out (&! o (arr u8)))) :out (m u64) :eff (div heap (err oom)) :body ...)
 ; Its type is what holds it: no file, no journal, no network can be reached with these effects, and kic refuses the skill if anything it calls has

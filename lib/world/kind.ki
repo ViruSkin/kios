@@ -1,0 +1,175 @@
+; kind.ki: objects (object.ki) as values of a program, their types checked by the compiler. A kind is declared once, and has functions of its own:
+;   (defkind person "Who we know." (name text*) (born int) (boss (link person)) (phones (list text)))
+;   (person-kind)      the kind is there from now on, with these fields (those it has already stay); once, before the first use
+;   (change-objects s m (let ((p (person-new s m))) (do (person-born! s m p 1990) (person-boss! s m p (person-nth s m 0)) 1)))      all of it or nothing
+;   (see-objects s m (person-born s m (person-boss s m (person-nth s m 0))))      the objects as they are at this moment, whoever changes them meanwhile
+; A person is a value of the type person: the number of the object, nothing more. Where one of another kind is given the program does not compile. (person 0) is none: person? says whether it is one.
+; A field: int, time, date, bool, text, symbol (* : with an index), (link KIND), KIND declared before or this one, (link obj) to any; (list T) of one of them. The other types (money2, decimal, data, parts) are for the requests of object.ki alone.
+; For the kind K: K-new, (K-drop s m p), (K-many s m) how many there are, (K-nth s m i) the i-th of them, in the order they were made; (K-no p) its number as object.ki has it. For its field F:
+;   (K-F s m p) the value: a number, a bool, a KIND; 0, false or none if it is empty; a text is written into b: (K-F s m p b at), where it ends       (K-F? s m p) is it there?
+;   (K-F! s m p v), a text (K-F! s m p b from to)        (K-F-none! s m p) it is empty from now on        with an index: (K-by-F s m v i), (K-by-F s m b from to i): the i-th object with this value
+;   of a list: (K-F-many s m p), (K-F s m p i), a text (K-F s m p i b at); (K-F+ s m p v) one more; (K-F- s m p v) those equal to v go
+; What is read is read where it lies in the memory of the kernel: nothing is copied. An error of the type ob-bad: 1 the objects cannot be read, or were in use for 10 s; 2 there is no such object, or another refers to
+; one that was dropped, or a link leads to nothing; 3 the kind has no such field, or one of another type; 4 there is no room. Then nothing is changed. Another error the body catches itself, or the objects stay locked until the program ends.
+; s has more words here than in object.ki: 2598 the object looked at last, 2599 its record; 2600 how many places of fields are noted, from 2601 on they (ob-place): the hash of the names, the place; 10800 how many were dropped, then they.
+
+(publish (deftype ob-bad :doc "Why the objects cannot be had or changed (see above)." :body (struct (why u64))))
+(publish (deftype obj :doc "An object of any kind." :univ val :body (struct (at u64))))
+(publish (defmacro obj-no :doc "The number of the object p, an obj." :in ((p (syn expr))) :out (syn expr) :body (quasi (match (unq p) ((obj a) a)))))      ; (a macro: ki-check does not read a match on a struct)
+
+(publish (defn ob-begin :doc "The objects as they are now into s; lock: to change them. The file to look at them by." :rgn (g) :in ((s (&! g (arr u64))) (lock bool)) :out (fd u64) :eff (div fs heap (err oom) (err ob-bad))
+  :body (do (set-at s 14 1) (set-at s 2585 (unix-ns))
+    (loop ((i (the u64 0)))
+      (let ((c (st-open s lock)))
+        (if (!= c 0) (do (st-shut s) (raise (ob-bad 1)))
+          (let ((fd (st-see s)))      ; (the generation may have gone between the two)
+            (if (< fd 1000000) fd (if (> i 20) (do (st-shut s) (raise (ob-bad 1))) (do (st-shut s) (recur (+ i 1))))))))))))
+(publish (defn ob-room :doc "How large the window is to be (st-win), where there may be few addresses." :rgn (g) :in ((s (& g (arr u64)))) :out (n u64) :eff (div fs heap (err oom))
+  :body (let ((n (st-win s false))) (if (try (region z (let ((x (new-arr z (* 2 n) (the u8 0)))) true)) (catch (e oom) false)) n (st-win s true)))))
+(publish (defn ob-end :doc "What was changed is so from now on." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8)))) :out (u unit) :eff (div fs heap (err oom) (err ob-bad))
+  :body (let ((n (get s 10800)))
+    (do (region z (let ((al (new-arr z (+ 4 (* 3 n)) (the u64 0)))) (do (loop ((i (the u64 0))) (if (>= i n) () (do (set-at al (+ 3 (* 3 i)) (get s (+ 10801 i))) (recur (+ i 1))))) (set-at al 0 n) (ob-held s m al))))
+        (if (= (get s 8) 1) (raise (ob-bad 1)) (if (!= (get s 12) 0) (raise (ob-bad 2)) (if (= (get s 4) 0) () (if (st-keep s m)
+          (let ((y (try (st-tidy s m false) (catch (e oom) false)))) ()) (raise (ob-bad 4))))))
+        (st-shut s)))))
+(publish (defmacro see-objects :doc "(see-objects s m body): body, s and m being the objects as they are now." :in ((s (syn ident)) (m (syn ident)) (body (syn expr))) :out (syn expr)
+  :body (quasi (let ((res (region w (let (((unq s) (new-arr w 10801 (the u64 0)))) (let ((f (ob-begin (unq s) false))) (let (((unq m) (map-file w f 0 (ob-room (unq s))))) (do (os-close f) (if (= (len (unq m)) 0) (raise (ob-bad 4)) ()) (unq body)))))))) (do (st-away) res)))))
+(publish (defmacro change-objects :doc "(change-objects s m body): body, which may change the objects s and m: all it changes is so when it is done, or nothing." :in ((s (syn ident)) (m (syn ident)) (body (syn expr))) :out (syn expr)
+  :body (quasi (let ((res (region w (let (((unq s) (new-arr w 16777216 (the u64 0))))
+    (try (try (let ((f (ob-begin (unq s) true))) (let (((unq m) (map-file w f 0 (ob-room (unq s))))) (do (os-close f) (if (= (len (unq m)) 0) (raise (ob-bad 4)) ()) (let ((r (unq body))) (do (ob-end (unq s) (unq m)) r)))))
+      (catch (x oom) (do (st-shut (unq s)) (raise x)))) (catch (x ob-bad) (do (st-shut (unq s)) (raise x)))))))) (do (st-away) res)))))
+
+; ---- where things are
+
+(publish (defn ob-hash :rgn (a) :in ((h u64) (s (& a str))) :out (r u64) :eff (div) :body (loop ((i (the u64 0)) (h h)) (if (>= i (len s)) (*% (bit-xor h 46) 1099511628211) (recur (+ i 1) (*% (bit-xor h (cast u64 (get s i))) 1099511628211))))))
+(publish (defn ob-word-of :doc "What ob-kind-of and ob-field take: the bytes of s." :rgn (g a) :in ((b (&! g (arr u8))) (s (& a str))) :out (e u64) :eff (div) :body (if (> (len s) 60) 0 (put-s b 0 s))))
+(publish (defn ob-place
+  :doc "Of the kind named k: its number, if f is empty; else 1 + the place of its field f << 32 | the field's number, that is to be of the type t (jour.ki; 512 a list), a link to the kind named to (or to any, if to is empty)."
+  :rgn (g h a b c) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (k (& a str)) (f (& b str)) (t u64) (to (& c str))) :out (r u64) :eff (div fs heap (err oom) (err ob-bad))
+  :body (let ((h (bit-or 1 (ob-hash (ob-hash 14695981039346656037 k) f))))
+    (let ((i (loop ((i (bit-and (shr h 20) 4095)) (n (the u64 0))) (let ((x (get s (+ 2601 (* 2 i))))) (if (or (= x h) (or (= x 0) (> n 64))) i (recur (bit-and (+ i 1) 4095) (+ n 1)))))))
+      (if (= (get s (+ 2601 (* 2 i))) h) (get s (+ 2602 (* 2 i)))
+        (let ((r (region z (let ((b (new-arr z 64 (the u8 0))))
+            (let ((kn (let ((e (ob-word-of b k))) (ob-kind-of s m b 0 e))))
+              (if (or (= kn 0) (= (len f) 0)) kn
+                (let ((K (ob-kind s m kn)))
+                  (let ((x (let ((e (ob-word-of b f))) (ob-field s m K 0 b 0 e))))
+                    (if (= x 0) 0
+                      (let ((d (ob-d s m K (- x 1) 0)) (tk (ob-d s m K (- x 1) 3)) (pl (ob-d s m K (- x 1) 2)) (tn (if (= (len to) 0) 0 (let ((e (ob-word-of b to))) (ob-kind-of s m b 0 e)))))
+                        (if (or (!= (bit-and d 767) t) (!= tk tn)) 0 (bit-or (shl (+ pl 1) 32) (- x 1)))))))))))))
+          (do (if (= r 0) (raise (ob-bad 3)) ()) (set-at s (+ 2601 (* 2 i)) h) (set-at s (+ 2602 (* 2 i)) r) r)))))))
+(publish (defn ob-rec :doc "The record of the object o." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (o u64)) :out (r u64) :eff (div fs heap (err oom) (err ob-bad))
+  :body (if (and (= (get s 2598) o) (!= o 0)) (get s 2599) (let ((r (if (= o 0) 0 (ob-find s m o)))) (do (if (= r 0) (raise (ob-bad 2)) ()) (set-at s 2598 o) (set-at s 2599 r) r)))))
+(publish (defn ob-at :doc "Where the slot of the field is that ob-place says (pl), in the object o; 0: it is empty." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (o u64) (pl u64)) :out (a u64) :eff (div fs heap (err oom) (err ob-bad))
+  :body (let ((r (ob-rec s m o))) (ob-slot s m (+ r 48) (- (shr pl 32) 1)))))
+(publish (defn ob-many-of :doc "How many elements the list has that is in the slot at a." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (a u64)) :out (n u64) :eff (div fs heap (err oom)) :body (shr (st-w s m a) 32)))
+(publish (defn ob-elem :doc "The slot of element i of that list, in the object looked at last; there is none: an abort." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (a u64) (i u64)) :out (b u64) :eff (div fs heap (err oom))
+  :body (let ((n (ob-many-of s m a))) (do (assert (< i n)) (+ (+ (get s 2599) (st-w s m (+ a 8))) (* 16 i))))))
+(publish (defn ob-v :doc "The number in the slot at a, 0 if a is 0." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (a u64)) :out (v u64) :eff (div fs heap (err oom)) :body (if (= a 0) 0 (st-w s m (+ a 8)))))
+(publish (defn ob-t :doc "The text in the slot at a of the object looked at last into b from at: where it ends." :rgn (g h o) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (a u64) (b (&! o (arr u8))) (at u64)) :out (e u64) :eff (div fs heap (err oom))
+  :body (if (= a 0) at (let ((n (ob-many-of s m a)) (y (st-w s m (+ a 8)))) (ob-bytes s m (+ (get s 2599) y) n b at)))))
+(publish (defn st-nth :doc "The node with the i-th key (from 0), 0 if there are not so many." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (i u64)) :out (t u64) :eff (div fs heap (err oom))
+  :body (loop ((t (get s 0)) (i i)) (if (= t 0) 0 (let ((l (let ((a (st-w s m t))) (st-size s m a)))) (if (< i l) (recur (st-w s m t) i) (if (= i l) t (recur (st-w s m (+ t 8)) (- i (+ l 1))))))))))
+(publish (defn ob-key-at :doc "The object that the i-th key from k[0..e) on ends with, if that key begins with these bytes (and has 8 more), else 0." :rgn (g h y) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (k (& y (arr u8))) (e u64) (i u64)) :out (o u64) :eff (div fs heap (err oom))
+  :body (let ((t (let ((r (st-rank s m k 0 e))) (st-nth s m (+ r i))))) (if (= t 0) 0
+    (let ((at (st-w s m (+ t 24))) (n (st-w s m (+ t 32))))
+      (if (!= n (+ e 8)) 0 (loop ((j (the u64 0)) (w (the u64 0)) (o (the u64 0))) (if (>= j n) o
+        (let ((w (if (= (bit-and j 7) 0) (st-w s m (+ at j)) w))) (let ((c (bit-and (shr w (* 8 (bit-and j 7))) 255)))
+          (if (< j e) (if (= c (cast u64 (get k j))) (recur (+ j 1) w o) 0) (recur (+ j 1) w (bit-or (shl o 8) c)))))))))))))
+(publish (defn ob-rank-kind :doc "How many keys are before those of the objects of the kind kn." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (kn u64)) :out (n u64) :eff (div fs heap (err oom)) :body (region z (let ((k (new-arr z 16 (the u8 0)))) (let ((e (ob-key k 3 (shl kn 40) 8))) (st-rank s m k 0 e))))))
+(publish (defn ob-count :doc "How many objects there are of the kind." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (kn u64)) :out (n u64) :eff (div fs heap (err oom)) :body (let ((a (ob-rank-kind s m kn)) (b (ob-rank-kind s m (+ kn 1)))) (- b a))))
+(publish (defn ob-nth :doc "The i-th object of the kind, 0 if there are not so many." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (kn u64) (i u64)) :out (o u64) :eff (div fs heap (err oom))
+  :body (let ((t (let ((r (ob-rank-kind s m kn))) (st-nth s m (+ r i))))) (if (= t 0) 0 (let ((r (st-w s m (+ t 40))) (k (let ((a (st-w s m (+ t 24)))) (st-w s m a)))) (if (or (!= (bit-and k 255) 3) (= r 0)) 0 (let ((o (st-w s m (+ r 8)))) (if (= (shr o 40) kn) o 0))))))))
+(publish (defn ob-by-v :doc "The i-th object of the kind kn whose field pl (ob-place) has the value v, 0 if there are not so many." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (kn u64) (pl u64) (v u64) (i u64)) :out (o u64) :eff (div fs heap (err oom))
+  :body (region z (let ((k (new-arr z 32 (the u8 0)))) (let ((e (put-be k (put-b k (put-be k (ob-key k 4 kn 4) (bit-and pl 4294967295) 4) 1) (bit-xor v 9223372036854775808) 8))) (ob-key-at s m k e i))))))
+(publish (defn ob-by-t :doc "The same for a text b[p..e)." :rgn (g h a) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (kn u64) (pl u64) (b (& a (arr u8))) (p u64) (e u64) (i u64)) :out (o u64) :eff (div fs heap (err oom))
+  :body (region z (let ((k (new-arr z (+ 32 (* 2 (- e p))) (the u8 0))))
+    (let ((ke (loop ((j p) (q (put-b k (put-be k (ob-key k 4 kn 4) (bit-and pl 4294967295) 4) 1))) (if (>= j e) (put-b k (put-b k q 0) 0) (let ((c (cast u64 (get b j)))) (recur (+ j 1) (if (= c 0) (put-b k (put-b k q 0) 1) (put-b k q c))))))))
+      (ob-key-at s m k ke i))))))
+
+; ---- they are changed: each change is a request as object.ki takes them (its checks, its keys), and all are kept together at the end
+
+(publish (defn ob-say :doc "Do the change q[0..e): the object it made (as x), or 0." :rgn (g h a) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (q (& a (arr u8))) (e u64)) :out (o u64) :eff (div fs heap (err oom) (err ob-bad))
+  :body (do (set-at s 2598 0) (let ((o (region z (let ((al (new-arr z 16 (the u64 0))) (out (new-arr z 256 (the u8 0)))) (let ((x (ob-change s m al q 0 e out 0))) (get al 3)))))) (if (= (get s 12) 0) o (raise (ob-bad 2)))))))
+(publish (defn ob-new :doc "A new object of the kind named k, its fields empty." :rgn (g h a) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (k (& a str))) :out (o u64) :eff (div fs heap (err oom) (err ob-bad))
+  :body (region z (let ((q (new-arr z (+ 100 (len k)) (the u8 0)))) (let ((e (put-s q (put-s q (put-s q 0 "{\"do\":\"make\",\"as\":\"x\",\"kind\":\"") k) "\",\"fields\":{}}"))) (ob-say s m q e))))))
+(publish (defn ob-gone :doc "The object o goes. At the end nothing may refer to it." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (o u64)) :out (u unit) :eff (div fs heap (err oom) (err ob-bad))
+  :body (region z (let ((q (new-arr z 160 (the u8 0))) (r (ob-rec s m o)) (n (get s 10800))) (let ((e (put-s q (ob-name s m o q (put-s q 0 "{\"do\":\"drop\",\"object\":\"")) "\"}"))) (let ((x (ob-say s m q e))) (do (set-at s (+ 10801 n) o) (set-at s 10800 (+ n 1)))))))))
+(publish (defn ob-head :doc "A request that sets (how 0), adds to (1) or takes from (2) the field f of o, up to the value." :rgn (g h o b) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (q (&! o (arr u8))) (o u64) (f (& b str)) (how u64)) :out (e u64) :eff (div fs heap (err oom) (err ob-bad))
+  :body (let ((r (ob-rec s m o))) (put-s q (put-s q (put-s q (ob-name s m o q (put-s q 0 "{\"do\":\"set\",\"object\":\"")) (if (= how 0) "\",\"fields\":{\"" (if (= how 1) "\",\"plus\":{\"" "\",\"less\":{\""))) f) "\":"))))
+(publish (defn ob-set-v :doc "The field f of o, or (how, ob-head) an element of the list it is, is v, of the type t; t 0: it is empty." :rgn (g h b) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (o u64) (f (& b str)) (how u64) (t u64) (v u64)) :out (u unit) :eff (div fs heap (err oom) (err ob-bad))
+  :body (region z (let ((q (new-arr z 400 (the u8 0))))
+    (let ((e (ob-head s m q o f how)))
+      (let ((e (if (or (= t 0) (and (= t 12) (= v 0))) (put-s q e "null")
+                 (if (= t 1) (if (>= v 9223372036854775808) (put-n q (put-b q e 45) (-% 0 v)) (put-n q e v))
+                 (if (= t 8) (put-s q e (if (= v 0) "false" "true"))
+                   (let ((e (put-b q e 34))) (put-b q (if (= t 4) (put-time q e v) (if (= t 5) (put-day q e v) (do (let ((r (ob-rec s m v))) ()) (ob-name s m v q e)))) 34)))))))
+        (let ((x (let ((e (put-s q e "}}"))) (ob-say s m q e)))) ())))))))
+(publish (defn ob-set-t :doc "The same for a text x[p..e)." :rgn (g h b a) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (o u64) (f (& b str)) (how u64) (x (& a (arr u8))) (p u64) (e u64)) :out (u unit) :eff (div fs heap (err oom) (err ob-bad))
+  :body (region z (let ((q (new-arr z (+ 400 (* 6 (- e p))) (the u8 0))))
+    (let ((k (put-s q (put-json-arr q (put-b q (ob-head s m q o f how) 34) x p e) "\"}}"))) (let ((y (ob-say s m q k))) ()))))))
+(publish (defn ob-kind-say :doc "The request q[0..e) defines a kind." :rgn (a) :in ((q (& a (arr u8))) (e u64)) :out (u unit) :eff (div fs heap (err oom) (err ob-bad))
+  :body (region z (let ((out (new-arr z 65536 (the u8 0)))) (let ((k (ob-write q e out))) (if (word-is out 0 (min2 k 8) "{\"error\"") (raise (ob-bad 3)) ()))))))
+
+; ---- defkind: the functions of a kind, made from how it is written
+
+(publish (defn kd-star? :doc "Has a field of the type t an index?" :in ((t tree)) :out (r bool) :eff (div expand) :body (or (is-word t int*) (or (is-word t time*) (or (is-word t date*) (or (is-word t text*) (or (is-word t symbol*) (is-word t bool*))))))))
+(publish (defn kd-pair? :doc "Is t (w X)?" :in ((t tree) (w tree)) :out (r bool) :eff (div expand) :body (if (is-list t) (if (= (len t) 2) (same (at t 0) w) false) false)))
+(publish (defn kd-ty :doc "The number of the type t, as jour.ki and object.ki have it." :in ((t tree)) :out (n u64) :eff (div expand)
+  :body (if (kd-pair? t (quote link)) 12 (if (or (is-word t int) (is-word t int*)) 1 (if (or (is-word t time) (is-word t time*)) 4 (if (or (is-word t date) (is-word t date*)) 5 (if (or (is-word t text) (is-word t text*)) 6 (if (or (is-word t symbol) (is-word t symbol*)) 7 (if (or (is-word t bool) (is-word t bool*)) 8
+    (fail "defkind: a field is int, time, date, bool, text or symbol (* with an index), (link KIND), or (list of one of them)"))))))))))
+(publish (defn kd-out :doc "The type of a value of the type t." :in ((t tree)) :out (r tree) :eff (div expand) :body (if (kd-pair? t (quote link)) (at t 1) (if (= (kd-ty t) 8) (quote bool) (quote u64)))))
+(publish (defn kd-of :doc "The word x as a value of the type t." :in ((t tree) (x tree)) :out (r tree) :eff (div expand) :body (if (kd-pair? t (quote link)) (quasi ((unq (at t 1)) (unq x))) (if (= (kd-ty t) 8) (quasi (!= (unq x) 0)) x))))
+(publish (defn kd-word :doc "The value x of the type t as a word." :in ((t tree) (x tree)) :out (r tree) :eff (div expand) :body (if (kd-pair? t (quote link)) (quasi ((unq (join (at t 1) (quote -no))) (unq x))) (if (= (kd-ty t) 8) (quasi (if (unq x) (the u64 1) (the u64 0))) x))))
+(publish (defn kd-fn :doc "A function on the objects s and m." :in ((n tree) (more tree) (ins tree) (out tree) (body tree)) :out (r tree) :eff (div expand)
+  :body (quasi ((unq (quote publish)) (defn (unq n) :rgn (g h (unq* more)) :in (((unq (quote s)) (&! g (arr u64))) ((unq (quote m)) (&! h (arr u8))) (unq* ins)) :out ((unq (quote r)) (unq out)) :eff (div fs heap (err oom) (err ob-bad)) :body (unq body))))))
+(publish (defn kd-set :doc "The function n that sets the field named fl (how 0), adds to it (1) or takes from it (2)." :in ((n tree) (t tree) (txt bool) (me tree) (bytes tree) (pl tree) (ob tree) (fl tree) (how u64)) :out (r tree) :eff (div expand)
+  :body (let ((s (quote s)) (m (quote m)) (v (quote v)))
+    (if txt (kd-fn n (quasi (x)) (quasi ((unq me) (unq* bytes))) (quote unit) (quasi (let ((l (unq pl))) (ob-set-t (unq s) (unq m) (unq ob) (unq fl) (unq how) (unq (quote b)) (unq (quote at)) (unq (quote e))))))
+      (kd-fn n (quasi ()) (quasi ((unq me) ((unq v) (unq (kd-out t))))) (quote unit) (quasi (let ((l (unq pl))) (ob-set-v (unq s) (unq m) (unq ob) (unq fl) (unq how) (unq (kd-ty t)) (unq (kd-word t v))))))))))
+(publish (defn kd-field :doc "The functions of the field f, (name type), of the kind n." :in ((n tree) (f tree)) :out (r tree) :eff (div expand)
+  :body (let ((ls (kd-pair? (at f 1) (quote list))) (s (quote s)) (m (quote m)) (p (quote p)) (v (quote v)) (b (quote b)) (e (quote e)) (i (quote i)) (a (quote at)) (no (join n (quote -no))) (nm (join (join n (quote -)) (at f 0))) (fl (as-str (at f 0))) (ks (as-str n)))
+    (let ((t (if ls (at (at f 1) 1) (at f 1))))
+      (let ((ty (kd-ty t)) (me (quasi ((unq p) (unq n)))) (ob (quasi ((unq no) (unq p)))))
+        (let ((txt (or (= ty 6) (= ty 7))) (pl (quasi (ob-place (unq s) (unq m) (unq ks) (unq fl) (unq (+ ty (if ls 512 0))) (unq (if (kd-pair? t (quote link)) (if (is-word (at t 1) obj) (quasi "") (as-str (at t 1))) (quasi "")))))))
+          (let ((sl (quasi (let ((l (unq pl))) (ob-at (unq s) (unq m) (unq ob) l)))) (none (quasi ())) (bytes (quasi (((unq b) (& x (arr u8))) ((unq a) u64) ((unq e) u64)))) (el (quasi (let ((c (ob-at (unq s) (unq m) (unq ob) l))) (ob-elem (unq s) (unq m) c (unq i))))))
+            (let ((el (if ls (quasi (let ((l (unq pl))) (unq el))) sl)) (ix (if ls (quasi (((unq i) u64))) none)))
+              (quasi (
+                (unq (if txt (kd-fn nm (quasi (x)) (quasi ((unq me) (unq* ix) ((unq b) (&! x (arr u8))) ((unq a) u64))) (quote u64) (quasi (let ((k (unq el))) (ob-t (unq s) (unq m) k (unq b) (unq a)))))
+                       (kd-fn nm none (quasi ((unq me) (unq* ix))) (kd-out t) (quasi (let ((k (unq el))) (let ((w (ob-v (unq s) (unq m) k))) (unq (kd-of t (quasi w)))))))))
+                (unq (kd-fn (join nm (quote ?)) none (quasi ((unq me))) (quote bool) (quasi (let ((k (unq sl))) (!= k 0)))))
+                (unq (kd-fn (join nm (quote -none!)) none (quasi ((unq me))) (quote unit) (quasi (let ((l (unq pl))) (ob-set-v (unq s) (unq m) (unq ob) (unq fl) 0 0 0)))))
+                (unq* (if ls (quasi ((unq (kd-fn (join nm (quote -many)) none (quasi ((unq me))) (quote u64) (quasi (let ((k (unq sl))) (if (= k 0) 0 (ob-many-of (unq s) (unq m) k)))))))) none))
+                (unq (kd-set (join nm (if ls (quote +) (quote !))) t txt me bytes pl ob fl (if ls 1 0)))
+                (unq* (if ls (quasi ((unq (kd-set (join nm (quote -)) t txt me bytes pl ob fl 2)))) none))
+                (unq* (if (not (kd-star? t)) none
+                  (let ((by (join (join n (quote -by-)) (at f 0))) (kn (quasi (ob-place (unq s) (unq m) (unq ks) "" 0 ""))))
+                    (quasi ((unq (if txt (kd-fn by (quasi (x)) (quasi ((unq* bytes) ((unq i) u64))) n (quasi (let ((l (unq pl)) (k (unq kn))) (let ((w (ob-by-t (unq s) (unq m) k l (unq b) (unq a) (unq e) (unq i)))) ((unq n) w)))))
+                                  (kd-fn by none (quasi (((unq v) (unq (kd-out t))) ((unq i) u64))) n (quasi (let ((l (unq pl)) (k (unq kn))) (let ((w (ob-by-v (unq s) (unq m) k l (unq (kd-word t v)) (unq i)))) ((unq n) w)))))))))))
+              )))))))))))
+(publish (defn kd-fields :doc "The functions of the fields from the i-th part of fl on." :in ((n tree) (fl tree)) :out (r tree) :eff (div expand) :body (loop ((i (the u64 0)) (r (quasi ()))) (if (>= i (len fl)) r (recur (+ i 1) (quasi ((unq* r) (unq* (kd-field n (at fl i))))))))) )
+(publish (defn kd-told :doc "Writes into q the field f as a request has it: (kd-told q e f) is where it ends." :in ((q tree) (e tree) (f tree) (first bool)) :out (r tree) :eff (div expand)
+  :body (let ((ls (kd-pair? (at f 1) (quote list)))) (let ((t (if ls (at (at f 1) 1) (at f 1))))
+    (let ((h (quasi (put-s (unq q) (put-s (unq q) (put-s (unq q) (unq e) (unq (if first (quasi "\"") (quasi ",\"")))) (unq (as-str (at f 0)))) (unq (if ls (quasi "\":[\"") (quasi "\":\""))))))
+          (z (if ls (quasi "\"]") (quasi "\""))))
+      (if (kd-pair? t (quote link)) (quasi (put-s (unq q) (put-s (unq q) (put-s (unq q) (unq h) "link ") (unq (if (is-word (at t 1) obj) (quasi "any") (as-str (at t 1))))) (unq z)))
+        (quasi (put-s (unq q) (put-s (unq q) (unq h) (unq (as-str t))) (unq z)))))))))
+(publish (defn kd-all :doc "Writes them all." :in ((q tree) (e tree) (fl tree)) :out (r tree) :eff (div expand) :body (loop ((i (the u64 0)) (r e)) (if (>= i (len fl)) r (recur (+ i 1) (kd-told q r (at fl i) (= i 0)))))))
+(publish (defmacro defkind
+  :doc "(defkind K \"what it is for\" (field type) ...): the kind K of objects as a type of the program, with its functions (see above)."
+  :in ((n (syn ident)) (about (syn expr)) (fl (syn list expr))) :out (syn expr)
+  :body (let ((pub (quote publish)) (s (quote s)) (m (quote m)) (p (quote p)) (i (quote i)) (no (join n (quote -no))) (none (quasi ())) (ks (as-str n)) (q (quote q)))
+    (let ((kn (quasi (ob-place (unq s) (unq m) (unq ks) "" 0 ""))))
+    (quasi (do
+      ((unq pub) (deftype (unq n) :univ val :body (struct (at u64))))
+      ((unq pub) (defn (unq no) :in (((unq p) (unq n))) :out (o u64) :eff () :body (match (unq p) (((unq n) a) a))))
+      ((unq pub) (defn (unq (join n (quote ?))) :in (((unq p) (unq n))) :out (y bool) :eff () :body (match (unq p) (((unq n) a) (!= a 0)))))
+      ((unq pub) (defn (unq (join n (quote -kind))) :in () :out (u unit) :eff (div fs heap (err oom) (err ob-bad))
+        :body (region w (let (((unq q) (new-arr w 65536 (the u8 0))))
+          (let ((e (put-s (unq q) (put-json (unq q) (put-s (unq q) (put-s (unq q) (put-s (unq q) 0 "{\"do\":\"kind\",\"name\":\"") (unq ks)) "\",\"about\":\"") (unq about)) "\",\"fields\":{")))
+            (let ((e (put-s (unq q) (unq (kd-all q (quasi e) fl)) "}}"))) (ob-kind-say (unq q) e)))))))
+      (unq (kd-fn (join n (quote -new)) none none n (quasi (let ((o (ob-new (unq s) (unq m) (unq ks)))) ((unq n) o)))))
+      (unq (kd-fn (join n (quote -drop)) none (quasi (((unq p) (unq n)))) (quote unit) (quasi (ob-gone (unq s) (unq m) ((unq no) (unq p))))))
+      (unq (kd-fn (join n (quote -many)) none none (quote u64) (quasi (let ((k (unq kn))) (ob-count (unq s) (unq m) k)))))
+      (unq (kd-fn (join n (quote -nth)) none (quasi (((unq i) u64))) n (quasi (let ((k (unq kn))) (let ((o (ob-nth (unq s) (unq m) k (unq i)))) ((unq n) o))))))
+      (unq* (kd-fields n fl))))))))

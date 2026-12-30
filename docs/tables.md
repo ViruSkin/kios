@@ -50,12 +50,14 @@ A row may name an entry of a journal (the type `ref`: `people:3`), and the entry
 
 ## How it is kept
 
-All tables are one ordered map in the files `/state/…` (`lib/world/store.ki`, `table.ki`). Nothing in it is written over: a change puts new nodes behind the others, and then 64 bytes say where the root is now.
+All tables are one ordered map in the files `/state/…` (`lib/world/store.ki`, `table.ki`). Nothing in it is written over: a change puts new nodes behind the others, and then 64 bytes say where the root is now. A program that reads
+sees these files where they lie in memory, through one window on all of them ([kernel](kernel.md#a-window-on-a-family-of-files)): nothing is copied.
 
 - **All or nothing.** The root is written last, at once. No one sees half a change, nor does the disk.
 - **Who reads waits for no one**, and sees one state from the first row to the last. Those who write go one after another.
 - **Nobody waits for the disk.** It gets what is new, a second later. When the power goes, the last second is lost, and the tables are as they were at one moment before it.
 - **Old versions go by themselves**: when two thirds of the files are old, and they have more than 4 MiB, what is alive moves to new ones. The change that sets this off waits for it.
+- **What kios 0.2 and 0.3 kept** is made anew at the first request, and left as it was until the first such move: if the update is undone, the older one finds its tables as they were at the update.
 - **An index** (`*`) is used for a value, for `from` and `to`, and for `order`; not for `decimal` and `data`, which are looked through.
 
 In qemu (x86-64, four processors): a change takes 3 ms, 20 000 rows in lots of 2000 take 6 s, a row by its name or by an index among 20 000 comes in 4 to 8 ms with HTTP, a search in a text without an index takes 0.17 s.

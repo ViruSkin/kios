@@ -130,6 +130,12 @@ defn quad
 A definition takes about 0.6 s, an expression 0.3 to 0.4 s, however long the session is. The source of each definition
 is kept beside its code (`:s`).
 
+### A window on a family of files
+
+Files named `NAME-1`, `NAME-2`, … of 64 MiB at most can be seen as one row of bytes: open the first with `O_DIRECTORY` (`os-open` with 65536) and map it (`map-file`), up to 1 TiB. File N lies at (N − 1) · 64 MiB. A
+program sees the pages of the files where they are in the memory of the kernel, to read only; one it writes to becomes its own, and nobody else sees that. Where there is no file all is 0. What is added to the
+files later is seen in pages that were not looked at before. While a program has such a window none of its files can be removed or cut (`EBUSY`). The tables and the objects are read this way.
+
 ### The snapshot on the disk
 
 The world is kept on a disk (virtio-blk, `disk.img`, made by `run.sh`): there is no file system on it, only the

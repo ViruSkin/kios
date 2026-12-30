@@ -3,6 +3,15 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.4.0 (2026-12-30)
+
+- **Objects**: things with a number for good, lists, parts and links to one another. A link never leads to nothing, who refers to an object can be asked, several changes are made all or none, a kind gets more fields while it is in use. Beside journals and tables, and apart from both. See [docs/objects.md](docs/objects.md).
+- **`defkind`**: a kind of objects as a type of Ki, with functions of its own; a link to the wrong kind does not compile.
+- **Tables and objects are read where they lie in memory**: a program has a window on all files of a store, up to 1 TiB, and nothing is copied. The limit of 3 GB for a move of the tables is gone.
+- The shell finds names that `defkind` and `deflive` make, also in an expression.
+
+**Going over**: tables of 0.2 and 0.3 are made anew at the first request, which takes longer the more they hold; what the older version had stays beside it until the store is tidied, so an update that is undone finds its tables as they were at the update. After that an older version reads them no more.
+
 ## 0.3.0 (2026-12-30)
 
 - **Memory first.** What is written is kept in memory and answered at once; the disk is written a second behind, and nobody waits for it: journals, tables, files, definitions. An entry takes 2 ms (13 before), a change of a row 3 (9 before).

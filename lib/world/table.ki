@@ -89,7 +89,7 @@
                       (region h (let ((x (new-arr h 4 (the u64 0))) (y (new-arr h 4 (the u64 0))) (d (new-arr h 96 (the u8 0))))
                         (do (if (= f 0) () (d-get v f k x)) (d-get v g k y)
                             (if (not (d-add x y)) 9223372036854775808 (let ((dn (d-put x d 0))) (fval w d 0 dn t k b (+ at 16))))))))))
-                (if (> l 9223372036854775807) (+ c 9223372036854775808) (recur (c-next w c) (fld-end b at i t l)))))))))))) 
+                (if (> l 9223372036854775807) (+ c 9223372036854775808) (recur (c-next w c) (fld-end b at i t l))))))))))))
 (publish (defn tb-put
   :doc "The object at i of q[0..ie) puts a row: {row, fields, plus, if}. Its answer into out from at."
   :rgn (r a g h x o) :in ((w (& r (arr u64))) (s (&! g (arr u64))) (m (&! h (arr u8))) (v (&! x (arr u64))) (q (& a (arr u8))) (n u64) (i u64) (ie u64) (out (&! o (arr u8))) (at u64)) :out (e u64) :eff (div fs heap (err oom))
@@ -135,7 +135,7 @@
                 (if (and (< fi ie) (!= (js-num q fi ie) now)) (do (set-at s 12 1) (put-s out (put-n out (put-s out (tb-name w j k ke out (put-s out 0 "{\"error\":\"it was changed meanwhile\",\"row\":\"")) "\",\"version\":") now) "}\n"))
                   (do (if (= nd 0) ()
                         (do (tb-index w s m v j (j-head w j 2) k ke 4096 0) (let ((y (st-drop s m k 0 ke))) ()) (set-at s 5 (+ (get s 5) 1)) (set-at s 6 (- (get s 6) (min2 (get s 6) on)))))
-                      (put-s out (tb-name w j k ke out (put-s out at "{\"row\":\"")) (if (= nd 0) "\",\"removed\":false}\n" "\",\"removed\":true}\n")))))))))))))) 
+                      (put-s out (tb-name w j k ke out (put-s out at "{\"row\":\"")) (if (= nd 0) "\",\"removed\":false}\n" "\",\"removed\":true}\n"))))))))))))))
 (publish (defn tb-change :doc "The object at i of q[0..ie), a put or a remove." :rgn (r a g h x o) :in ((w (& r (arr u64))) (s (&! g (arr u64))) (m (&! h (arr u8))) (v (&! x (arr u64))) (q (& a (arr u8))) (n u64) (i u64) (ie u64) (out (&! o (arr u8))) (at u64)) :out (e u64) :eff (div fs heap (err oom))
   :body (let ((d (js-has q i ie "do"))) (if (and (< d ie) (js-is q d ie "put")) (tb-put w s m v q n i ie out at) (if (and (< d ie) (js-is q d ie "remove")) (tb-remove w s m v q i ie out at) (tb-no s out "all is of: [{do: put or remove, ...}, ...]"))))))
 (publish (defn tb-write
@@ -143,10 +143,15 @@
   :rgn (r a o) :in ((w (& r (arr u64))) (q (& a (arr u8))) (n u64) (out (&! o (arr u8)))) :out (e u64) :eff (div fs heap (err oom))
   :body (let ((d (js-has q 0 n "do")) (of (js-has q 0 n "of")))
     (loop ((again (the u64 0)))
-      (let ((e (region z (let ((s (new-arr z 2600 (the u64 0))) (m (new-arr z (much) (the u8 0))))
+      (let ((e (region z (let ((s (new-arr z 2600 (the u64 0))))
         (let ((c (st-open s true)))
-          (if (!= c 0) (say-no-s out (if (= c 1) "the tables cannot be read (/state/head)" "the tables were in use for 10 s"))
-            (let ((e (try (if (and (< again 2) (st-tidy s m)) 9223372036854775807
+          (if (!= c 0) (do (st-shut s) (if (and (= c 3) (st-old 0)) 9223372036854775807 (say-no-s out (if (= c 2) "the tables were in use for 10 s" "the tables cannot be read (/state/root)"))))
+            (let ((e (try (let ((wf (st-see s)))
+              (let ((m (map-file z wf 0 (if (> wf 1000000) 0 (st-win s (> again 0)))))) (do (os-close wf)
+              (if (= (len m) 0) 9223372036854775807
+                      ; (what this has just moved out of can go now: its own window on it is closed)
+                      (do (if (or (= again 0) (or (!= (get s 2) 0) (< (get s 1) 2))) () (let ((z (st-rid 0 (- (get s 1) 1)))) ()))
+                      (if (and (< again 2) (st-tidy s m (> again 0))) 9223372036854775807
                        (let ((v (new-arr z 67125248 (the u64 0))))
                          (do (tb-view v) (set-at s 13 (js-has q 0 n "by"))      ; who asks: once for all of it
                            (let ((e (if (js-is q d n "all")
@@ -156,9 +161,9 @@
                                       (tb-change w s m v q n (js-ws q 0 n) n out 0))))
                              (if (= (get s 8) 1) (say-no-s out "the tables cannot be read")
                                (if (or (!= (get s 12) 0) (= (get s 4) 0)) e
-                                 (if (st-keep s m) e (say-no-s out "the disk failed or is full: nothing was changed")))))))) (catch (x oom) 9223372036854775806))))
+                                 (if (st-keep s m) e (say-no-s out "no room: nothing was changed"))))))))))))) (catch (x oom) 9223372036854775806))))
               (do (st-shut s) e)))))))) 
-        (if (= e 9223372036854775807) (recur (+ again 1)) (if (= e 9223372036854775806) (say-no-s out "out of memory: ask for less") e)))))))
+        (do (st-away) (if (or (= e 9223372036854775807) (and (= e 9223372036854775806) (= again 0))) (recur (+ again 1)) (if (= e 9223372036854775806) (say-no-s out "out of memory: ask for less") e))))))))
 
 ; ---- rows are looked for
 
@@ -176,7 +181,7 @@
 (publish (defn tb-pick :doc "The condition of cd (its place there) whose index is to be walked: one that says what a field is, else one that says from or to; 0 if none has an index." :rgn (r g) :in ((w (& r (arr u64))) (cd (& g (arr u64)))) :out (p u64) :eff (div fs)
   :body (loop ((i (the u64 0)) (best (the u64 0))) (if (>= i (get cd 0)) best
     (let ((p (+ 1 (* 5 i)))) (let ((op (get cd (+ p 1))) (cw (jv w (get cd p) 0)))
-      (if (not (tb-ix? cw)) (recur (+ i 1) best) (if (or (= op 0) (= op 5)) p (recur (+ i 1) (if (and (= best 0) (or (= op 1) (= op 2))) p best)))))))))) 
+      (if (not (tb-ix? cw)) (recur (+ i 1) best) (if (or (= op 0) (= op 5)) p (recur (+ i 1) (if (and (= best 0) (or (= op 1) (= op 2))) p best))))))))))
 (publish (defn tb-row :doc "The record of the row that node t of the store is of, one of its kind (0: the row itself, else a key of an index or a version)." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (t u64) (j u64) (kind u64)) :out (a u64) :eff (div fs heap (err oom))
   :body (if (= kind 0) (st-w s m (+ t 40))
     (let ((k (st-w s m (+ t 24))) (n (st-w s m (+ t 32))))
@@ -185,7 +190,7 @@
           (region z (let ((x (new-arr z (+ b 8) (the u8 0))))
             (let ((e (tb-pre x j 0)) (from (- (- n 4) b)))
               (do (loop ((i (the u64 0))) (if (>= i b) () (do (let ((y (st-w s m (+ k (bit-and (+ from i) 18446744073709551608))))) (set-at x (+ e i) (cast% u8 (shr y (* 8 (bit-and (+ from i) 7)))))) (recur (+ i 1)))))
-                  (let ((r (st-find s m x 0 (+ e b)))) (if (= r 0) 0 (st-w s m (+ r 40)))))))))))))) 
+                  (let ((r (st-find s m x 0 (+ e b)))) (if (= r 0) 0 (st-w s m (+ r 40))))))))))))))
 (publish (defn tb-find
   :doc "The rows that are as asked: {table, where, order, limit, prefix, after}. In the order of their keys, or of a field (\"-due\": the largest first; those without it last). Then a line {shown, more}."
   :rgn (r a g h x o) :in ((w (& r (arr u64))) (s (&! g (arr u64))) (m (&! h (arr u8))) (v (&! x (arr u64))) (q (& a (arr u8))) (n u64) (out (&! o (arr u8)))) :out (e u64) :eff (div fs heap (err oom))
@@ -269,12 +274,14 @@
   :rgn (r a o) :in ((w (& r (arr u64))) (q (& a (arr u8))) (n u64) (out (&! o (arr u8)))) :out (e u64) :eff (div fs heap (err oom))
   :body (let ((d (js-has q 0 n "do")))
     (loop ((again (the u64 0)))
-      (let ((e (region z (let ((s (new-arr z 2600 (the u64 0))) (m (new-arr z (much) (the u8 0))) (v (new-arr z 67125248 (the u64 0))))
-          (if (!= (st-open s false) 0) (say-no-s out "the tables cannot be read (/state/head)")
-            (let ((e (do (tb-view v) (try (if (js-is q d n "get") (tb-get w s m v q n out) (if (js-is q d n "find") (tb-find w s m v q n out) (if (js-is q d n "since") (tb-since w s m v q n out) (do-tables w s m q n out)))) (catch (x oom) 9223372036854775806)))))
-              ; the generation went away while it was read: again
-              (do (st-shut s) (if (= (get s 8) 1) 9223372036854775807 e))))))))
-        (if (= e 9223372036854775807) (if (> again 20) (say-no-s out "the tables cannot be read") (recur (+ again 1))) (if (= e 9223372036854775806) (say-no-s out "out of memory: ask for less") e)))))))
+      (let ((e (region z (let ((s (new-arr z 2600 (the u64 0))) (v (new-arr z 67125248 (the u64 0))))
+          (let ((c (st-open s false))) (if (!= c 0) (if (and (= c 3) (st-old 0)) 9223372036854775807 (say-no-s out "the tables cannot be read (/state/root)"))
+            (let ((e (do (tb-view v) (try (let ((wf (st-see s)))
+              (let ((m (map-file z wf 0 (if (> wf 1000000) 0 (st-win s (> again 0)))))) (do (os-close wf)
+              (if (= (len m) 0) 9223372036854775807
+              (if (js-is q d n "get") (tb-get w s m v q n out) (if (js-is q d n "find") (tb-find w s m v q n out) (if (js-is q d n "since") (tb-since w s m v q n out) (do-tables w s m q n out)))))))) (catch (x oom) 9223372036854775806)))))
+              e)))))))
+        (do (st-away) (if (or (= e 9223372036854775807) (and (= e 9223372036854775806) (= again 0))) (if (> again 20) (say-no-s out "the tables cannot be read") (recur (+ again 1))) (if (= e 9223372036854775806) (say-no-s out "out of memory: ask for less") e))))))))
 (publish (defn state-open :doc "The file to wait at for changes of the tables (jour-wait), ms milliseconds at most; above 2^63: none." :in ((ms u64)) :out (fd u64) :eff (div fs heap (err oom)) :body (region h (let ((p (new-arr h 16 (the u8 0)))) (let ((e (put-s p 0 "/dev/state"))) (os-open p 0 (+ ms 1)))))))
 (publish (defn do-since :doc "tb-since; with seconds (25 at most) it waits so long for a row, if there is none." :rgn (r a o) :in ((w (& r (arr u64))) (q (& a (arr u8))) (n u64) (out (&! o (arr u8)))) :out (e u64) :eff (div fs heap (err oom))
   :body (let ((ms (* 1000 (js-n q n "seconds" 0 25))))

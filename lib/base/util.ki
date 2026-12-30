@@ -120,9 +120,9 @@
           (let ((c (get b (+ i (len s))))) (or (= c 32) (= c 10) (= c 41) (= c 40))))))))
 
 (publish (defn def-at
-  :doc "Where the name of a definition begins if one begins at i of b ((defn , (extern , (deftype , (defmacro , (deflive ), else 0."
+  :doc "Where the name of a definition begins if one begins at i of b ((defn , (extern , (deftype , (defmacro , (deflive , (defkind ), else 0."
   :rgn (a) :in ((b (& a (arr u8))) (i u64)) :out (p u64) :eff (div)
-  :body (if (at-word b i "(defn ") (+ i 6) (if (at-word b i "(extern ") (+ i 8) (if (at-word b i "(deftype ") (+ i 9) (if (at-word b i "(defmacro ") (+ i 10) (if (at-word b i "(deflive ") (+ i 9) 0)))))))
+  :body (if (at-word b i "(defn ") (+ i 6) (if (at-word b i "(extern ") (+ i 8) (if (at-word b i "(deftype ") (+ i 9) (if (at-word b i "(defmacro ") (+ i 10) (if (or (at-word b i "(deflive ") (at-word b i "(defkind ")) (+ i 9) 0)))))))
 
 (publish (defn name-end :doc "Where the name at i of b ends." :rgn (a) :in ((b (& a (arr u8))) (i u64)) :out (e u64) :eff (div)
   :body (loop ((j i)) (if (>= j (len b)) j (let ((c (get b j))) (if (or (= c 32) (= c 10) (= c 40) (= c 41)) j (recur (+ j 1))))))))
