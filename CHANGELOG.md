@@ -3,6 +3,20 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.6.4 (2026-12-30)
+
+- **Realtek RTL8168H works on a real machine**, 1 Gbit/s. It takes all speeds also where the system before had left it at 10 Mbit/s, and goes on after its cable was out (it received nothing any more until a restart).
+- In an image for drivers, 5 s without a cable give the network to Wi-Fi, with another address; where there is no network, a cable that is put in is taken at once.
+- The screen moves up by half when it is full. Before, it went on at the top, over what was there.
+
+**Going over:** an update as always.
+
+## 0.6.3 (2026-12-30)
+
+- **The keyboard of a laptop** (or one at PS/2) types into the shell on the screen, so `(poweroff)` can be typed at the machine itself. See [docs/hardware.md](docs/hardware.md).
+
+**Going over:** an update as always.
+
 ## 0.6.2 (2026-12-30)
 
 - Built with Ki 0.65.0, and it is the language inside. A program can have some 65 000 threads at the same time (3000 before), as far as addresses go. `defind`: definitions by rules, for proofs.

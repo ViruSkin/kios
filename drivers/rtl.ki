@@ -27,6 +27,14 @@
   :body (if new (do (pw32 (+% b 184) (bit-or 2147483648 (bit-or (shl (+% 41984 (*% 2 i)) 15) v))) (let ((z (rtl-until32 (+% b 184) 0))) ()))
           (do (pw32 (+% b 96) (bit-or 2147483648 (bit-or (shl i 16) v))) (let ((z (rtl-until32 (+% b 96) 0))) ())))))
 
+(publish (defn rtl-phy-rd :doc "The register i of the PHY of a newer one." :in ((b u64) (i u64)) :out (v u64) :eff (dev div)
+  :body (do (pw32 (+% b 184) (shl (+% 41984 (*% 2 i)) 15)) (let ((z (rtl-until32 (+% b 184) 1))) ()) (bit-and (pr32 (+% b 184)) 65535))))
+(publish (defn rtl-phy-all :doc "The PHY offers all speeds, and agrees anew with the other side. One of the newer that slept (a system before this one left it at 10 Mbit/s, to be woken) takes nothing for a while: written until it is there, 1 s at most." :in ((b u64) (new bool)) :out (u unit) :eff (dev div)
+  :body (let ((t (hw-time)))
+    (do (if new () (rtl-phy b new 31 0))
+        (loop () (do (rtl-phy b new 4 3553) (rtl-phy b new 9 768)
+          (if (and new (and (or (!= (rtl-phy-rd b 4) 3553) (= (bit-and (rtl-phy-rd b 9) 512) 0)) (< (-% (hw-time) t) 10000000))) (recur) ())))
+        (rtl-phy b new 0 4608)))))
 (publish (defn rtl-off :doc "The card stops: no interrupts, and it writes to memory no more." :in ((b u64) (kind u64)) :out (u unit) :eff (dev div)
   :body (do (if (= kind 3) (do (pw32 (+% b 56) 0) (pw32 (+% b 60) 4294967295)) (do (pw16 (+% b 60) 0) (pw16 (+% b 62) 65535)))
             (pw32 (+% b 68) (bit-and (pr32 (+% b 68)) 4294967232))
@@ -39,7 +47,9 @@
     (rtl-ext b 200 4294967295 524290) (rtl-ext b 232 4294967295 1048582)                        ; how it shares its own memory
     (rtl-ext b 204 255 56) (rtl-ext b 208 255 72)
     (rtl-ext b 220 1 0) (rtl-ext b 220 1 1)                                                     ; the filter of frames begins anew
-    (if (or (= x 1345) (= x 1728)) (do (rtl-ext b 220 28 28) (rtl-ext b 1520 65535 20359)) (rtl-ext b 764 7 1))      ; the 8168H; the others
+    (if (or (= x 1345) (= x 1728)) (do (rtl-ext b 220 28 28) (rtl-ext b 1520 65535 20359)
+      (rtl-in b 57430 240 112) (rtl-in b 57426 24576 32776) (rtl-in b 57558 511 383) (rtl-in b 54304 4095 1151)
+      (rtl-in b 58942 65535 1) (rtl-in b 58942 65535 0) (rtl-in b 49300 65535 0) (rtl-in b 49310 65535 0)) (rtl-ext b 764 7 1))      ; the 8168H; the others
     (rtl-ext b 192 65535 0) (rtl-ext b 184 65535 0) (rtl-ext b 432 4096 0)
     (pw8 (+% b 208) (bit-and (pr8 (+% b 208)) 63)) (pw8 (+% b 242) (bit-and (pr8 (+% b 242)) 191))      ; the PHY does not sleep
     (rtl-ext b 424 4227858432 4227858432))))
@@ -58,8 +68,10 @@
     (rtl-in b 60244 1 1) (let ((t (hw-time))) (loop () (if (< (-% (hw-time) t) 20) (recur) ()))) (rtl-in b 60244 1 0)
     (pw16 (+% b 6272) (bit-and (pr16 (+% b 6272)) 65487)) (rtl-in b 57496 65535 49922))))
 
-(publish (defn rtl-init :doc "Set the card r (rtl-find) going with the memory at ram. Did it?" :rgn (g) :in ((nic (&! g (arr u64))) (r u64) (ram u64)) :out (ok bool) :eff (dev div)
-  :body (let ((kind (rtl-kind r)) (b (loop ((i (the u64 0))) (if (>= i 6) 0 (let ((v (pr32 (+% r (+% 16 (*% 4 i)))))) (if (or (= v 0) (= (bit-and v 1) 1)) (recur (+ i 1)) (pci-bar r i)))))))
+(publish (defn rtl-bar :doc "Where the registers of the card r (rtl-find) are, 0 if they are not to be seen." :in ((r u64)) :out (b u64) :eff (dev div)
+  :body (loop ((i (the u64 0))) (if (>= i 6) 0 (let ((v (pr32 (+% r (+% 16 (*% 4 i)))))) (if (or (= v 0) (= (bit-and v 1) 1)) (recur (+ i 1)) (pci-bar r i)))))))
+(publish (defn rtl-start :doc "Set the card r (rtl-find) going with the memory at ram; phy: its PHY too, else the link stays as it is. Did it?" :rgn (g) :in ((nic (&! g (arr u64))) (r u64) (ram u64) (phy bool)) :out (ok bool) :eff (dev div)
+  :body (let ((kind (rtl-kind r)) (b (rtl-bar r)))
     (if (= b 0) false
       (do (pci-wake r) (pci-on r)
         (let ((x (bit-and (shr (pr32 (+% b 64)) 20) 1999)))                                     ; which of them it is
@@ -71,7 +83,7 @@
               (if g8 (rtl-8168g b x) (if (= kind 3) (rtl-8125 b x) ()))
               (if cfg (do (pw32 (+% b 240) (bit-and (pr32 (+% b 240)) 4294443007)) (pw8 (+% b 111) (bit-or (pr8 (+% b 111)) 192))) ())      ; what comes in is let through; the PHY has its clock
               ; the PHY: all speeds are offered, and agreed on anew with the other side
-              (if cfg (let ((new (or g8 (= kind 3)))) (do (if new () (rtl-phy b new 31 0)) (rtl-phy b new 4 3553) (rtl-phy b new 9 768) (rtl-phy b new 0 4608))) ())
+              (if (and cfg phy) (rtl-phy-all b (or g8 (= kind 3))) ())
               (pw16 (+% b 224) (if (= kind 2) 27 (bit-and (pr16 (+% b 224)) 8195)))
               (if (= kind 1) (do (pw16 (+% b 226) 0) (pw8 (+% b 236) (if (or (>= x 1152) (= (bit-and x 1992) 712)) 39 63))) ())
               (pw16 (+% b 218) 1526)
@@ -90,13 +102,17 @@
               (set-at nic 4 (loop ((i (the u64 0)) (m (the u64 0))) (if (>= i 6) m (recur (+ i 1) (bit-or (shl m 8) (pr8 (+% b i)))))))
               (= (bit-and (pr8 (+% b 55)) 12) 12)))))))))
 
+(publish (defn rtl-init :rgn (g) :in ((nic (&! g (arr u64))) (r u64) (ram u64)) :out (ok bool) :eff (dev div) :body (rtl-start nic r ram true)))
+
 (publish (defn rtl-link :doc "The speed of the link in Mbit/s, 0 if there is none." :in ((b u64) (kind u64)) :out (v u64) :eff (dev)
   :body (if (= kind 2) (let ((s (pr8 (+% b 88)))) (if (!= (bit-and s 4) 0) 0 (if (= (bit-and s 8) 0) 100 10)))
     (let ((s (pr16 (+% b 108)))) (if (= (bit-and s 2) 0) 0 (if (and (= kind 3) (!= (bit-and s 1024) 0)) 2500 (if (!= (bit-and s 16) 0) 1000 (if (!= (bit-and s 8) 0) 100 10))))))))
 (publish (defn rtl-ring :doc "The card is to look at what waits to be sent." :in ((b u64) (kind u64)) :out (u unit) :eff (dev) :total true
   :body (if (= kind 3) (pw16 (+% b 144) 1) (pw8 (+% b (if (= kind 2) 217 56)) 64))))
 (publish (defn rtl-irq :doc "An interrupt for each frame that comes (on), or: what it told is seen, and it can tell again." :in ((b u64) (kind u64) (on bool)) :out (u unit) :eff (dev) :total true
-  :body (if (= kind 3) (do (pw32 (+% b 60) 4294967295) (if on (pw32 (+% b 56) 17) ())) (do (pw16 (+% b 62) 65535) (if on (pw16 (+% b 60) 81) ())))))
+  :body (if (= kind 3) (do (pw32 (+% b 60) 4294967263) (if on (pw32 (+% b 56) 17) ())) (do (pw16 (+% b 62) 65503) (if on (pw16 (+% b 60) 81) ())))))
+(publish (defn rtl-moved? :doc "Did the link go or come since this was asked last (rtl-irq leaves that bit)? The part that receives may be stuck then, full of what was no frame (seen with an RTL8168H): rtl-start." :in ((b u64) (kind u64)) :out (y bool) :eff (dev)
+  :body (if (= kind 3) (if (= (bit-and (pr32 (+% b 60)) 32) 0) false (do (pw32 (+% b 60) 32) true)) (if (= (bit-and (pr16 (+% b 62)) 32) 0) false (do (pw16 (+% b 62) 32) true)))))
 (publish (defn rtl-got :doc "The bytes of the frame at a place of the ring with the flags w (without its checksum), 0 if it is broken." :in ((w u64)) :out (n u64) :eff () :total true
   :body (let ((n (bit-and w 16383))) (if (or (!= (bit-and w 807403520) 805306368) (< n 18)) 0 (-% n 4)))))
 (publish (defn rtl-send :doc "Send the frame a[0..n) (at most 2048 bytes); it is lost if 256 wait already." :rgn (g a) :in ((nic (&! g (arr u64))) (a (& a (arr u8))) (n u64)) :out (u unit) :eff (dev div)

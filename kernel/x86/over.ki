@@ -4,7 +4,7 @@
 ; The kernel's "physical" addresses are those of the machine virt of qemu; here they are a window: a is at 2^40 + a of the kernel's
 ; memory, and from 0xC0000000 on (mach-init) it shows a piece of real memory whose address is a + (kd).
 
-(publish (defn kword :doc "Word i (20 on) the kernel keeps of the machine: 20 kd, 21 the registers of the network card, 22 the time of day at hw-time 0, 23 1 if this machine has COM2, 24 to 27 the errors of the disk (ahci-cmd), 28 where the image of this system is as it was, 29 its bytes (keep), 30 the kind of the network card (nic.ki), 31 the memory for the devices of programs (hw-page), 0 if they have none, 12 how many bytes a model may have, 13 and 14 where the frames of programs begin and end, 11 (info 19) where the window is for the system started next, 0 before." :in ((i u64)) :out (v u64) :eff (dev) :total true :body (device d (u u64 (+% 1107300416 (*% 8 i))) (mmio-load u))))
+(publish (defn kword :doc "Word i (20 on) the kernel keeps of the machine: 20 kd, 21 the registers of the network card, 22 the time of day at hw-time 0, 23 1 if this machine has COM2, 15 and 16 the keyboard (kbd-on), 17 to 19 the cable (net-lan), 24 to 27 the errors of the disk (ahci-cmd), 28 where the image of this system is as it was, 29 its bytes (keep), 30 the kind of the network card (nic.ki), 31 the memory for the devices of programs (hw-page), 0 if they have none, 12 how many bytes a model may have, 13 and 14 where the frames of programs begin and end, 11 (info 19) where the window is for the system started next, 0 before." :in ((i u64)) :out (v u64) :eff (dev) :total true :body (device d (u u64 (+% 1107300416 (*% 8 i))) (mmio-load u))))
 (publish (defn kword! :in ((i u64) (v u64)) :out (u unit) :eff (dev) :total true :body (device d (u u64 (+% 1107300416 (*% 8 i))) (mmio-store u v))))
 (publish (defn kd :doc "What the real address of memory is more than the kernel's." :in () :out (v u64) :eff (dev) :total true :body (kword 20)))
 
@@ -37,6 +37,43 @@
           (let ((s (map-word (+ w 1))) (z (shl (map-word (+ w 3)) 12)))
             (let ((ok (and (and (= (bit-and (map-word w) 4294967295) 7) (and (>= z 71303168) (> z most))) (and (<= (+% s z) 4294967296) (not (and (<= s r) (< r (+% s z))))))))
               (recur (+ at ds) (if ok (let ((q (* 134217728 (/ (-% (+% s z) 69206016) 134217728)))) (if (>= q s) q (* 2097152 (/ (-% (+% s z) 69206016) 2097152)))) best) (if ok z most))))))))))
+; ---- the keyboard of a laptop, or one at PS/2 (the controller 8042: ports 0x60, 0x64). It is looked at with the serial ports, every ms at most, and what is typed is as if it came from them
+
+(publish (defn kbd-map :doc "The byte of the key i (its number in the set 1), the same with Shift at i + 128; 0: none. The keys are those of a US keyboard, the block of digits gives digits." :in () :out (t (& static (arr u8))) :eff () :total true :body (arr-of u8 0 0 49 50 51 52 53 54 55 56 57 48 45 61 8 9 113 119 101 114 116 121 117 105 111 112 91 93 10 0 97 115 100 102 103 104 106 107 108 59 39 96 0 92 122 120 99 118 98 110 109 44 46 47 0 42 0 32 0 0 0 0 0 0 0 0 0 0 0 0 0 55 56 57 45 52 53 54 43 49 50 51 48 46 0 0 92 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 33 64 35 36 37 94 38 42 40 41 95 43 8 9 81 87 69 82 84 89 85 73 79 80 123 125 10 0 65 83 68 70 71 72 74 75 76 58 34 126 0 124 90 88 67 86 66 78 77 60 62 63 0 42 0 32 0 0 0 0 0 0 0 0 0 0 0 0 0 55 56 57 45 52 53 54 43 49 50 51 48 46 0 0 124 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)))
+(publish (defn kbd-key :in ((i u64)) :out (c u64) :eff () :total true :body (let ((t (kbd-map))) (if (< i (len t)) (cast u64 (get t i)) 0))))
+(publish (defn kbd-wait :doc "Until the controller takes a byte (out), or has one: 50 ms at most. Does it?" :in ((out bool)) :out (ok bool) :eff (dev div)
+  :body (let ((t (hw-time)))
+    (loop () (let ((s (hw-call 0 100 0)))
+      (if (if out (= (bit-and s 2) 0) (= (bit-and s 1) 1)) true (if (< (-% (hw-time) t) 500000) (recur) false)))))))
+(publish (defn kbd-put :doc "The byte v to the port p of the controller." :in ((p u64) (v u64)) :out (u unit) :eff (dev div) :body (if (kbd-wait true) (let ((z (hw-call 1 p v))) ()) ())))
+(publish (defn kbd-drop :doc "What the controller still has is thrown away: 64 bytes at most." :in () :out (u unit) :eff (dev) :total true
+  :body (loop ((n (the u64 64))) :dec (n) (if (or (= n 0) (= (bit-and (hw-call 0 100 0) 1) 0)) () (let ((z (hw-call 0 96 0))) (recur (- n 1)))))))
+(publish (defn kbd-on :doc "Set the keyboard going, if there is a controller: it asks for no interrupt, the mouse is off, the keys come as set 1 (kword 15: 32 there is one, 1 and 2 Shift, 4 Ctrl, 8 Caps Lock, 16 the first byte of two came; kword 16: when it was looked at)." :in () :out (u unit) :eff (dev div)
+  :body (do (kword! 15 0) (kword! 16 0)
+    (if (= (bit-and (hw-call 0 100 0) 255) 255) ()
+      (do (kbd-put 100 173) (kbd-put 100 167) (kbd-drop) (kbd-put 100 32)
+          (if (not (kbd-wait false)) (kbd-put 100 174)
+            (let ((c (bit-and (hw-call 0 96 0) 255)))
+              (do (kbd-put 100 96) (kbd-put 96 (bit-or (bit-and c 204) 96)) (kbd-put 100 174) (kbd-put 96 244) (kword! 15 32)))))))))
+(publish (defn kbd-poll :doc "The next byte typed at the keyboard, 256 if there is none: Enter is 13, Ctrl with a letter 1 to 26." :in () :out (c u64) :eff (dev) :total true
+  :body (let ((t (hw-time)))
+    (if (or (= (kword 15) 0) (< (-% t (kword 16)) 10000)) 256
+      (loop ((n (the u64 32))) :dec (n)
+        (let ((s (if (= n 0) 0 (hw-call 0 100 0))))
+          (if (or (= n 0) (= (bit-and s 1) 0)) (do (kword! 16 t) 256)
+            (let ((b (bit-and (hw-call 0 96 0) 255)) (m (kword 15)))
+              (let ((i (bit-and b 127)) (up (>= b 128)) (two (!= (bit-and m 16) 0)) (m0 (bit-and m 47)))
+                (let ((f (the u64 (if (= i 29) 4 (if two 0 (if (= i 42) 1 (if (= i 54) 2 0)))))))
+                  (if (!= (bit-and s 32) 0) (recur (- n 1))          ; the mouse
+                  (if (= b 224) (do (kword! 15 (bit-or m0 16)) (recur (- n 1)))
+                  (if (!= f 0) (do (kword! 15 (if up (bit-and m0 (- 63 f)) (bit-or m0 f))) (recur (- n 1)))
+                  (if (or up (and two (and (!= i 28) (!= i 53)))) (do (kword! 15 m0) (recur (- n 1)))
+                  (if (= i 58) (do (kword! 15 (bit-xor m0 8)) (recur (- n 1)))
+                    (let ((x (kbd-key i)))
+                      (let ((abc (and (>= x 97) (<= x 122))) (sh (!= (bit-and m0 3) 0)))
+                        (let ((y (if (and (not two) (if (and abc (!= (bit-and m0 8) 0)) (not sh) sh)) (kbd-key (+ i 128)) x)))
+                          (do (kword! 15 m0)
+                              (if (= y 0) (recur (- n 1)) (if (= y 10) 13 (if (and abc (!= (bit-and m0 4) 0)) (bit-and x 31) y))))))))))))))))))))))
 (publish (defn uart-init
   :doc "The window over the largest free piece of memory, on 1 GiB, all zero up to what the frames end at; into it what the loader brought (pack: \"kipack01\", how many, then of each where it goes, where it is in the pack, its bytes); the time."
   :in () :out (r unit) :eff (dev fs div heap (err oom))
@@ -74,15 +111,15 @@
                 (let ((left (if (> end (+ r 1207959552)) (- end (+ r 1207959552)) 0)) (ms (if (= (pk64 3288330240) 3561332887383796075) (pk64 3288330248) 0)))
                   (if (< left (+% ms 536870912)) (do (kword! 12 left) (kword! 13 3288334336) (kword! 14 4026531840))
                     (do (kword! 13 4294967296) (kword! 14 (* 4096 (/ (-% (- end 134217728) (kd)) 4096))))))
-                (kword! 24 0) (kword! 28 0) (kword! 23 (if (= (hw-call 0 765 0) 255) 0 1))))))))))))
+                (kbd-on) (kword! 17 0) (kword! 18 0) (kword! 19 0) (kword! 24 0) (kword! 28 0) (kword! 23 (if (= (hw-call 0 765 0) 255) 0 1))))))))))))
 (publish (defn plic-done :in () :out (r unit) :eff (dev) :total true :body ()))
 (publish (defn uart-poll
-  :doc "The next byte from the serial ports (COM1, COM2), or 256 if none has come."
+  :doc "The next byte from the serial ports (COM1, COM2) or the keyboard, or 256 if none has come."
   :in () :out (c u64) :eff (dev) :total true
   :body (let ((a (hw-call 0 1021 0)))
     (if (and (!= a 255) (= (bit-and a 1) 1)) (bit-and (hw-call 0 1016 0) 255)
-      (if (= (kword 23) 0) 256
-        (let ((b (hw-call 0 765 0))) (if (= (bit-and b 1) 1) (bit-and (hw-call 0 760 0) 255) 256)))))))
+      (if (= (kword 23) 0) (kbd-poll)
+        (let ((b (hw-call 0 765 0))) (if (= (bit-and b 1) 1) (bit-and (hw-call 0 760 0) 255) (kbd-poll))))))))
 (publish (defn idle
   :doc "Sleep until another hart stops, a frame comes (the card's interrupt) or the time al (of hw-time), 1 ms at most: the serial ports are looked at then (they keep 16 bytes, 1.4 ms of them)."
   :in ((al u64)) :out (r unit) :eff (dev) :total true
@@ -175,7 +212,7 @@
     (let ((o (new-arr h2 6 (the u64 0))) (a (new-arr h2 1024 (the u8 0))) (usb (= (get nic 8) 4)))
       (do (say "link: ") (say-num (nic-link nic)) (say (if usb " Mbit/s, on USB\n" " Mbit/s\n"))
         (let ((got (dhcp nic o 3)))
-          (if (and usb (not got)) (do (say "no address from the network\n") false)
+          (if (and (or usb (= (kword 17) 1)) (not got)) (do (say "no address from the network\n") false)
             (do
               (if got () (do (say "no address from the network: 192.168.1.40\n") (set-at o 0 3232235816) (set-at o 1 4294967040) (set-at o 2 3232235777) (set-at o 3 3232235777)))
               ; the request to keep the address, sent by net-poll when half of its time is over: at 0xC0220000 of the window
@@ -203,7 +240,7 @@
   :rgn (r) :in ((k (&! r kst))) :out (ok bool) :eff (dev fs div heap (err oom))
   :body (region h
     (let ((c (nic-find)) (nic (new-arr h 9 (the u64 0))))
-      (if (if (= c 0) false (nic-init nic c (+% 3222274048 (kd))))
+      (if (if (= c 0) false (do (if (= (rtl-kind c) 0) () (if (= (bit-and (pr32 c) 65535) 4332) (kword! 19 c) ())) (nic-init nic c (+% 3222274048 (kd)))))
         (do
           (let ((t (hw-time))) (loop () (if (and (= (nic-link nic) 0) (< (-% (hw-time) t) 50000000)) (recur) ())))
           (if (!= (nic-link nic) 0) (net-up k nic c)
@@ -258,16 +295,36 @@
                     (set-at (. k nt) 701 nx)
                     (set-at (. k nt) 11 (+% (get (. k nt) 11) 1))
                     (recur (+ c 1))))))))))))))
+(publish (defn net-lan
+  :doc "Once a second, the Realtek card (kword 19): begun anew when its link went or came. 5 s without a cable, in an image for drivers: it is let go, for Wi-Fi to carry the network. With a cable and no other network it is the kernel's again (kword 18: since when there is no link, or when it was tried last; 17: 1 after the start)."
+  :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev fs div heap (err oom))
+  :body (let ((c (kword 19)) (b (get (. k nt) 0)) (t (hw-time)))
+    (if (= c 0) ()
+      (let ((a (rtl-bar c)) (kind (rtl-kind c)))
+        (let ((up (!= (rtl-link a kind) 0)))
+          (if (and (!= b 0) (and (> (kword 30) 0) (< (kword 30) 4)))
+            (do (if (not (rtl-moved? b kind)) (rtl-ring b kind)
+                  (region h (let ((nic (new-arr h 9 (the u64 0))))
+                    (do (let ((z (rtl-start nic c (+% 3222274048 (kd)) false))) ()) (set-at (. k nt) 701 0) (set-at (. k nt) 702 0)
+                        (if (= (get (. k nt) 17) 0) () (set-at (. k nt) 16 (hw-time))) (rtl-irq b kind true)))))
+                (if up (kword! 18 0)
+                  (if (= (kword 18) 0) (kword! 18 t)
+                    (if (or (= (kword 31) 0) (< (-% t (kword 18)) 50000000)) ()
+                      (do (say "net: the cable is gone\n") (rtl-off b kind) (pw16 (+% c 4) (bit-and (pr16 (+% c 4)) 65531)) (kword! 21 0) (kword! 18 0) (set-at (. k nt) 0 0))))))
+            (if (or (!= b 0) (or (not up) (and (!= (kword 18) 0) (< (-% t (kword 18)) 600000000)))) ()
+              (region h (let ((nic (new-arr h 9 (the u64 0))))
+                (do (kword! 17 1) (kword! 18 (bit-or t 1))
+                    (if (if (rtl-start nic c (+% 3222274048 (kd)) false) (net-up k nic c) false) (do (kword! 18 0) (net-tell k)) (rtl-off a kind)))))))))))))
 (publish (defn net-again
   :doc "Once a second: a card on USB that is gone is let go; where there is no network, one that was put in since becomes the kernel's."
   :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev fs div heap (err oom))
-  :body (let ((u (usb-mem)) (b (get (. k nt) 0)))
-    (if (or (< (hw-time) (nw u 17)) (and (!= b 0) (< (kword 30) 4))) ()
+  :body (let ((u (usb-mem)))
+    (if (< (hw-time) (nw u 17)) () (let ((b (do (nw! u 17 (+% (hw-time) 10000000)) (net-lan k) (get (. k nt) 0))))
+      (if (and (!= b 0) (< (kword 30) 4)) ()
       (do (if (and (!= b 0) (= (kword 30) 5)) (if (= (cw b 0) 0) (do (say "net: the driver of the card is gone\n") (set-at (. k nt) 0 0)) (cw! b 0 0)) ())
           (if (and (!= b 0) (and (= (kword 30) 4) (net-lost? u))) (do (say "net: the card on USB is gone\n") (set-at (. k nt) 0 0) (usb-drop u) (nw! u 11 1)) ())
           (if (!= (get (. k nt) 0) 0) ()
-            (if (net-usb k 0) (net-tell k) ()))
-          (nw! u 17 (+% (hw-time) 10000000)))))))
+            (if (net-usb k 0) (net-tell k) ())))))))))
 
 ; ---- random numbers: the processor's
 

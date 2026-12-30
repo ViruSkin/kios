@@ -7,12 +7,15 @@ What it needs: x86-64 with UEFI, a network card with a cable (or a telephone, be
 
 | | works on a real machine | tried in qemu | written, not tried |
 |---|---|---|---|
-| network | Intel I210 | Intel 82576 (`igb`), Realtek RTL8139C+ | Intel I211, I350; Realtek RTL8111/8168 and RTL8125 (their rings are those of the 8139C+, the rest is not in qemu) |
+| network | Intel I210; Realtek RTL8168H | Intel 82576 (`igb`), Realtek RTL8139C+ | Intel I211, I350; Realtek RTL8111/8168 and RTL8125 (their rings are those of the 8139C+, the rest is not in qemu) |
 | network on USB | a telephone that shares its network (Android) | what speaks RNDIS, ECM or NCM: many adapters | |
 | Wi-Fi | Qualcomm QCA6174 | | |
 | disk | SATA; a stick on USB (xHCI) | USB 3 | |
 
-For Wi-Fi there is one card, Qualcomm QCA6174 ([below](#wi-fi)). There is no driver for NVMe or a USB keyboard: a system is entered over the network.
+For Wi-Fi there is one card, Qualcomm QCA6174 ([below](#wi-fi)). There is no driver for NVMe.
+
+**The keyboard** of a laptop, or one at PS/2, types into the shell on the screen: `ki> ` takes forms there as at a serial port, `(poweroff)` too. The keys are those of a US keyboard, with Shift, Ctrl (Ctrl-C ends a form) and Caps Lock; there is no other
+alphabet, and no going back into the line but with Backspace. Who sits at it is the owner, as at a serial port. A keyboard on USB has no driver: such a machine is entered over the network.
 
 All its processors run programs, but the first, which is the kernel's (up to 4093: those that the tables of the firmware name).
 

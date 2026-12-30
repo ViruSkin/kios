@@ -274,4 +274,127 @@ put("""        inc rax
 """)
 # ---- clock_nanosleep too (lib/linux.ki of Ki sleeps by it)
 put(" 0x650023,", " 0x650023, 0x7300e6,")
+# ---- the screen moves up by half when it is full (a shadow of its bytes is kept in memory; only the cells that change are drawn), so that who types at it sees the end
+i, j = t.index("# the screen, if there is one: cells of 8 x 16;"), t.index("cell:   mov r8, i_fbl[rip]")
+if t.count("shadow") or not 0 < j - i < 4000: sys.exit("x86/boot.py: the screen of boot.s has changed")
+t = t[:i] + """# the screen, if there is one: cells of 8 x 16, 512 a line and 135 lines at most
+putscr: cmp qword ptr scr[rip], 0
+        je 9f
+        push rax
+        push rcx
+        push rdx
+        push rsi
+        push rdi
+        push r8
+        push r9
+        push r10
+        push r11
+        movzx r8d, al
+        cmp r8d, 10
+        je 5f
+        cmp r8d, 8
+        je 7f
+        cmp r8d, 32
+        jb 8f
+        cmp r8d, 127
+        jae 8f
+        mov eax, scry[rip]
+        shl eax, 9
+        add eax, scrx[rip]
+        lea rdi, shadow[rip]
+        mov [rdi+rax], r8b
+        call glyph
+        mov eax, scrx[rip]
+        inc eax
+        mov scrx[rip], eax
+        cmp eax, 512
+        jae 5f
+        shl eax, 3
+        add eax, 8
+        cmp rax, i_fbw[rip]
+        jbe 8f
+5:      mov dword ptr scrx[rip], 0
+        mov eax, scry[rip]
+        inc eax
+        cmp eax, 135
+        jae 1f
+        mov ecx, eax
+        inc ecx
+        shl ecx, 4
+        cmp rcx, i_fbh[rip]
+        ja 1f
+        mov scry[rip], eax
+        jmp 8f
+1:      mov r10d, eax           # full: r10 lines, all go up by half of them, r11
+        mov r11d, eax
+        shr r11d, 1
+        mov dword ptr scry[rip], 0
+2:      mov dword ptr scrx[rip], 0
+3:      mov eax, scry[rip]
+        mov ecx, eax
+        shl eax, 9
+        add eax, scrx[rip]
+        add ecx, r11d
+        cmp ecx, r10d
+        mov r8d, 0
+        jae 4f
+        shl ecx, 9
+        add ecx, scrx[rip]
+        lea rdi, shadow[rip]
+        mov r8b, [rdi+rcx]
+4:      lea rdi, shadow[rip]
+        cmp r8b, [rdi+rax]
+        je 6f
+        mov [rdi+rax], r8b
+        call glyph
+6:      inc dword ptr scrx[rip]
+        cmp dword ptr scrx[rip], 512
+        jb 3b
+        inc dword ptr scry[rip]
+        cmp scry[rip], r10d
+        jb 2b
+        mov dword ptr scrx[rip], 0
+        sub r10d, r11d
+        mov scry[rip], r10d
+        jmp 8f
+7:      cmp dword ptr scrx[rip], 0
+        je 8f
+        dec dword ptr scrx[rip]
+8:      pop r11
+        pop r10
+        pop r9
+        pop r8
+        pop rdi
+        pop rsi
+        pop rdx
+        pop rcx
+        pop rax
+9:      ret
+glyph:  cmp r8d, 32             # the byte r8 (0: none) in the cell at hand; rax, rcx, rdx, rsi, rdi, r8 and r9 are used
+        jae 1f
+        mov r8d, 32
+1:      sub r8d, 32
+        imul r8d, r8d, 11
+        lea rsi, font[rip]
+        add rsi, r8
+        call cell
+        mov ecx, 11
+2:      mov dl, [rsi]
+        mov r9d, 8
+        push rdi
+3:      shr dl, 1
+        sbb eax, eax
+        and eax, 0xc8c8c8
+        mov [rdi], eax
+        add rdi, 4
+        dec r9d
+        jnz 3b
+        pop rdi
+        add rdi, r8
+        inc rsi
+        dec ecx
+        jnz 2b
+        ret
+""" + t[j:]
+put("scry:   .long 0\n", "scry:   .long 0\nshadow: .zero 69120\n")
 open(os.path.join(out, "boot.s"), "w").write(t)
