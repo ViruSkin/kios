@@ -3,6 +3,17 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.6.0 (2026-12-30)
+
+- **`(poweroff)`: a pause.** All that the memory holds goes to the disk as it is, then the power goes off (ACPI). At the next start all of it is put back to where it was and goes on: each program at the instruction it stood at, with its memory
+  and its open files; tables, journals, the shell, the services. Only the clock tells. See [docs/power.md](docs/power.md).
+- **`(restart)`** without a new system is the same with a start at once, if the disk has room; before, programs began anew.
+- The journal `power` says from when to when the machine was off.
+- `x86/live.sh` makes a third partition on a stick of 24 GiB or more, `kios-pause`, of 16 GiB (`PAUSE=`), for the memory. A disk without one has the copy in what its journals leave free.
+- A driver sees in `(info 401)` how often the machine was off: its device is to be started anew then. The Wi-Fi driver does.
+
+A disk or stick of 0.5.0 is taken as it is. After an update (`tools/update.py`) programs begin anew, as before.
+
 ## 0.5.0 (2026-12-30)
 
 - **Ki 0.64.0** (before: 0.59.2). The language knows no operating system any more; the calls of kios are functions of its library (`lib/base/sys.ki`), with the names they had.

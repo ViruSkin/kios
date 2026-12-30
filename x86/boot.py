@@ -4,6 +4,7 @@
 - A system started in the place of another (restart in over.ki) is on trial for 190 s, until (keep) says that it is good. If it faults or ends
   before, or the time is over, the one before it is started again from memory. When the kernel hangs, another processor sees that the
   time is over and stops it with an NMI.
+- hw-call 11: from now on hw-time counts from rsi (a world that was paused has its own time); no program may run yet. 12: the word rdx to the port rsi.
 - hw-call 10: rsi 0 when the trial ends (0: there is none), 2 it is good, 1 back to the one before.
 Words of info from 40 on: 40 where the image is as it was, 41 its bytes, 42 where it runs, 43 to 45 the same of the system before,
 46: 1 on trial, 2 the one started in the place of this one failed. (20 to 39 are the kernel's: kword.)
@@ -85,6 +86,7 @@ put("""        lea rax, pack[rip]
 put("""dver:   .quad 0
 """, """dver:   .quad 0
 trial:  .quad 0                 # when the trial ends (now), 0: none
+toff:   .quad 0                 # what is added to the time of the counter: a world that was paused goes on with its own time (hw-call 11)
 nmis:   .long 0, 0
 """)
 
@@ -194,7 +196,20 @@ put("""        jz 19f
 """, """        jz 19f
         dec ecx
         jz 20f
+        dec ecx
+        jz 21f
+        dec ecx
+        jz 22f
         mov rax, -38
+        jmp 9f
+22:     mov eax, edx            # the word rdx to the port rsi
+        mov edx, esi
+        out dx, ax
+        jmp 9f
+21:     call now                # it is the time rsi now
+        sub rsi, rax
+        add toff[rip], rsi
+        mov qword ptr pcs[rip+0x2000+ARMED], 0
         jmp 9f
 20:     mov rax, trial[rip]
         test rax, rax
@@ -234,6 +249,29 @@ put("""        mov rax, rdx
 """, "")
 # programs have the addresses up to 127 TiB: entries 2 to 253 of the root are theirs, not 2 to 33
 put("        mov ecx, 32\n        cld\n", "        mov ecx, 252\n        cld\n")
+# ---- the time that hw-call 11 gave
+put("""        mul qword ptr tmul[rip]
+        mov rax, rdx
+        pop rdx
+        ret
+""", """        mul qword ptr tmul[rip]
+        mov rax, rdx
+        add rax, toff[rip]
+        pop rdx
+        ret
+""")
+put("""        inc rax
+        jz 1f
+        dec rax
+        mul qword ptr i_hz[rip]
+""", """        inc rax
+        jz 1f
+        dec rax
+        sub rax, toff[rip]
+        jae 3f
+        xor eax, eax
+3:      mul qword ptr i_hz[rip]
+""")
 # ---- clock_nanosleep too (lib/linux.ki of Ki sleeps by it)
 put(" 0x650023,", " 0x650023, 0x7300e6,")
 open(os.path.join(out, "boot.s"), "w").write(t)

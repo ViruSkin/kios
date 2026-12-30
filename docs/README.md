@@ -12,6 +12,7 @@
 - [Tables](tables.md): what is so now, and changes.
 - [Objects](objects.md): things with parts and links to one another.
 - [The resident](resident.md): how the agent works, what it may do, how it teaches itself.
+- [Off and on](power.md): a pause of the whole world.
 - [The doors](doors.md): tokens, adapters, files, keys, the shell over the network.
 - [The panel](panel.md): the page of the owner, and sections of your own.
 - [Services](services.md): programs that keep running, HTTP, code replaced while it serves, the utilities of the shell.

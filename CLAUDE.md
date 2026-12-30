@@ -1,3 +1,5 @@
+**THE CONSTANT: the world of kios, its processes, files, tables, journals and all else, lives ONLY IN RAM.** The disk or stick is a crutch of today's computers, which lose their RAM without power: a copy of the RAM to bring it back from, never the place where something lives. To the agent inside, power off and on is a pause: all goes on from where it was, and only the clock tells. Judge every design by this first.
+
 # kios: for the agent that works on it
 
 What kios is: [README.md](README.md); how each part works: `docs/` (the map: [docs/architecture.md](docs/architecture.md)). Here: how to work on it, and what not to break.
@@ -42,6 +44,7 @@ The build stops at anything the checker does not confirm. Only functions with th
 - The store of the tables and objects is seen through a window (`fam-at` in `kernel.ki`): its files are only added to, and none that someone looks at can be removed or cut (`file-seen?`, EBUSY). A region that had a window is followed by `(st-away)`.
 - What the journal holds in memory may leave it at any `unit-pa` (`kernel.ki`): keep no address from one over another.
 - kios writes only to a disk marked `kidisk0`; do not weaken this.
+- The pause (`pause-do`, `pause-back`; docs/power.md): what the kernel knows must lie in `kst` or in the memory `pz-world` copies, else it is lost at `(poweroff)`; an `nt` that belongs to the machine and not to the world goes into `nt-own?`.
 - `keep` writes over a boot file only if it looks like kios.
 - `out/update.pem`, `out/owner.token` and what else is in `out/` is not in git, and not to be deleted, printed or committed: without the first a running machine takes no more updates.
 - Telegram is only read: no method that writes goes into `lib/telegram/telegram.tl`.

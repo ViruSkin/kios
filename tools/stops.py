@@ -6,7 +6,8 @@ may = set("""blk-init blk-io lib-mark disk-put-file disk-get-file snapshot resto
 put-str put-arr feed head-word skip-blank sym-stop word-at form-end def-name same-bytes sess-find put-sub job-file lib-is
 say-mods say-world uses-word say-users ends-amp forget-start forget-name digits-end digits-of serv-file serv-name serv-start
 serv-list serv-do command
-jour-read jour-batch jour-more? jour-init""".split())
+jour-read jour-batch jour-more? jour-init
+pz-io pz-put pz-get pz-part pz-world pause-mid pause-room pause-ask pause-do pause-back pause-head""".split())
 text = open(sys.argv[1], "rb").read()
 left, fn = {}, None
 for line in open(sys.argv[2]):

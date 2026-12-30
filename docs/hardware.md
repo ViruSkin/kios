@@ -46,7 +46,8 @@ curl -H "Authorization: Bearer $(cat out/live.token)" http://ADDRESS/world -d '{
 ```
 
 `HOST=` names the machine it has its updates from (below); `(keep)` puts them on the stick. The stick has to be in a port of the machine itself, not of a hub, and to have sectors of 512 bytes.
-Pulled out, it is not taken back until the next start: the system goes on in memory, and says that nothing is kept.
+`(poweroff)` switches the machine off with its whole memory kept, and the next start goes on where it was ([power](power.md)): on a stick of 24 GiB or more there is a partition of 16 GiB for it (`PAUSE=`, as many GiB as the machine has).
+Pulled out, the stick is not taken back until the next start: the system goes on in memory, and says that nothing is kept.
 
 ## No cable: a telephone
 

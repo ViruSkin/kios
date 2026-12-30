@@ -37,6 +37,7 @@ What that does and does not promise is told in [build](docs/build.md) and in Ki'
 | **Kernel** | processes, threads, up to 8 processors, virtual memory, TCP and UDP, a disk; RISC-V (qemu) and x86-64 (real machines). → [kernel](docs/kernel.md) |
 | **Journals** | instead of files and a database: typed entries that refer to each other, only ever added to, chained by SHA-256, asked with JSON. → [journal](docs/journal.md) |
 | **Tables** | what is so now: rows that are changed and removed, several changes all or none, answered from memory. → [tables](docs/tables.md) |
+| **Off and on** | a pause: `(poweroff)` keeps the whole memory, and every program goes on at the instruction it stood at. → [power](docs/power.md) |
 | **Objects** | things with lists, parts and links to one another, that never lead to nothing; types that the compiler checks, read where they lie in memory. → [objects](docs/objects.md) |
 | **A resident** | the agent that lives there. It waits for work, thinks with a model on the machine or over the network, keeps notes, writes its own skills. → [resident](docs/resident.md) |
 | **Doors** | HTTP and HTTPS, tokens with rights, a panel for the owner, keys only one service can read. → [doors](docs/doors.md), [panel](docs/panel.md) |
@@ -102,7 +103,7 @@ update brings the definitions and the journals along.
 Know before you trust it with something:
 
 - nobody outside has audited it, its cryptography included;
-- memory is where everything lives, and the disk is written a second behind: when the power goes, the last second goes with it;
+- memory is where everything lives, and the disk is written a second behind: when the power goes without `(poweroff)`, the last second goes with it, and programs begin anew ([off and on](docs/power.md));
 - all lies on the disk as it is (raw, by decision: it is read as fast as can be), the keys too;
 - it has drivers for a few network cards, SATA and USB disks, and for nothing else ([the list](docs/hardware.md));
 - an image made for writing drivers (`HW=1`) lets its programs reach all memory through a device: for a machine to experiment on.

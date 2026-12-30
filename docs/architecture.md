@@ -23,6 +23,7 @@
 
 **The world is in memory.** Definitions, files, journals, tables, objects: all of it is there, and what is there is kept: nothing waits for a disk. The disk is a side effect of the machines of today, whose memory forgets
 when the power goes: it is written behind, a second later, and brings the world back at a start. A machine without one does all the same things, until it is switched off.
+`(poweroff)` takes the whole memory there and the next start puts it back, one to one: a pause, of which only the clock tells ([power](power.md)).
 
 **The compiler is part of the system.** A form typed at the shell, sent to the door or written by the resident takes one way: `kic` checks it against the world, compiles it, and the kernel runs it as a process. A
 definition that passes becomes part of the world. There is no interpreter and nothing that skips the check.
