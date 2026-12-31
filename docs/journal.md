@@ -41,7 +41,7 @@ ki> (world "{'do':'find','journal':'todos','where':{'due':{'to':'2026-12-31'}},'
   an event; `born`, a date: a birthday; `due`, a date or a time, with `status`: a todo that is still open, the late ones first. With `every`
   (day, week, month, year) it comes again; a todo with `every` that is done makes the next one by itself.
 - A `file`: `POST /file` with the bytes as the body, of any length, answers `{"file":"…"}`, the value for the field; `GET /file/photos:3/image` gives it back. In the shell
-  `(file-in "/a.jpg")` and `(file-out "photos:3" "image" "/a.jpg")`; for programs `disk-from`, `disk-to`, `disk-of`.
+  `(file-in "/a.jpg")` and `(file-out "photos:3" "image" "/a.jpg")`; for programs `disk-from`, `disk-to`, `disk-of`. `"where":{"image":"SHA256"}` finds the entry by the hash alone. A field of a [table](tables.md#files) does the same.
 
 100 000 entries of a bank, 25 MB: a sum by category takes 0.35 s, a search in the text 0.13 s, an entry is added in 2 ms (qemu, x86-64).
 

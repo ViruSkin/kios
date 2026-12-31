@@ -3,6 +3,12 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.13.0 (2026-12-31)
+
+- A table may have a field of the type `file`, as a journal: the file lies on the disk as it is, the row says where, how long it is and its SHA-256. `GET /file/stock:milk/image` and `(file-out "stock:milk" "image" "/a.jpg")` give it back; `%XX` in the name of a row is understood.
+- A file is found by its hash alone: `"where":{"image":"SHA256"}`, in tables and journals.
+- The disk knows where files lie before it knows a row that names one, so nothing is written over them after a loss of power. An entry or a row that names a place where no file lies is refused.
+
 ## 0.12.0 (2026-12-31)
 
 - Built with Ki 0.85.0, and it is the language inside: `slice2` gives two parts of one array at the same time, without a copy; `(oom)` is a value; `par-raise` (module `par`) raises an error out of a branch of `par`.

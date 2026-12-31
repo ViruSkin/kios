@@ -12,7 +12,7 @@
 ;   (world "{'do':'after','journal':'mail','after':17}")       what came after number 17
 ;   (journals)   (journal-check): every hash counted again
 ; Types: int, money2 (an amount with 2 digits after the point; money8 for bitcoin), decimal, time ("2026-12-23 14:05", or now), date ("2026-12-23", today,
-; tomorrow, yesterday), text, symbol (a word), bool, ref (an entry: "people:3"), data (JSON as it is), file (a photo, a recording, whatever is large: it lies on the disk as it is, the entry says where, how long it is and its SHA-256: file-in, file-out). * after a type: the field has an index, a search for a value of it is at once.
+; tomorrow, yesterday), text, symbol (a word), bool, ref (an entry: "people:3"), data (JSON as it is), file (a photo, a recording, whatever is large: it lies on the disk as it is, the entry, or the row of a table, says where, how long it is and its SHA-256: file-in, file-out). * after a type: the field has an index, a search for a value of it is at once.
 ; A journal named PARENT-WHAT belongs to the journal PARENT: PARENT-changes holds its changes (made when the first is, unless the journal said "changes": false), events-people who was at an event.
 
 (publish (defn tz-offset :doc "Seconds that local time is ahead of UTC (tools/lib.py puts here what app.json says: utc, in minutes)." :in () :out (s u64) :eff () :body 0))
@@ -330,11 +330,11 @@
                                           (let ((te (js-text q (+ v 1) n x z)))
                                             (let ((sp (loop ((i z)) (if (or (>= i te) (= (get x i) 32)) i (recur (+ i 1))))))
                                               (let ((t (type-at x z sp)))
-                                                (if (or (or (= t 0) (and tb (= (bit-and t 255) 11))) (> (- te z) 60000) (and (!= has 0) (!= (bit-and (bit-xor (jv w has 0) t) 16711935) 0))) (+ i 9223372036854775808)
+                                                (if (or (= t 0) (> (- te z) 60000) (and (!= has 0) (!= (bit-and (bit-xor (jv w has 0) t) 16711935) 0))) (+ i 9223372036854775808)
                                                   (if (!= has 0) (recur nx p num)
                                                     (let ((xe (loop ((i (+ sp 1)) (p z)) (if (>= i te) p (do (let ((c (get x i))) (set-at x p c)) (recur (+ i 1) (+ p 1)))))))
                                                       (recur nx (col-put b p num t x z xe) (+ num 1)))))))))))))))) 
-                      (if (> pe 9223372036854775807) (let ((i (- pe 9223372036854775808))) (say-no out "a field is its name and \\\"type what it means\\\", the type (as it was) one of int, money2, decimal, time, date, text, symbol, bool, ref, data, with * for an index; not" q (+ i 1) (js-end q i n)))
+                      (if (> pe 9223372036854775807) (let ((i (- pe 9223372036854775808))) (say-no out "a field is its name and \\\"type what it means\\\", the type (as it was) one of int, money2, decimal, time, date, text, symbol, bool, ref, data, file, with * for an index; not" q (+ i 1) (js-end q i n)))
                         (let ((f2 (fld-end b f1 2 10 (- pe (+ f1 16)))) (tm (js-has q 0 n "time")) (ch (js-has q 0 n "changes")))
                           (let ((m0 (put-s b (+ f2 16) "{")))
                             (let ((m1 (if (>= tm n) (if tb (put-s b m0 "\"table\":true") m0) (put-arr b (put-s b m0 "\"time\":") q tm (js-skip q tm n)))))
@@ -346,6 +346,18 @@
 
 ; ---- entries are added and changed
 
+(publish (defn disk-open :doc "The file /dev/file: write, to keep one of n bytes (its place is what 8 bytes read say); else to read what lies at n. Above 2^63: there is no room." :in ((write bool) (n u64)) :out (fd u64) :eff (div fs heap (err oom))
+  :body (region r (let ((p (new-arr r 16 (the u8 0)))) (let ((e (put-s p 0 "/dev/file"))) (os-open p (if write 1 0) n))))))
+(publish (defn disk-there? :doc "Does a file lie on the disk where the 48 bytes at p of b say (file-parse)?" :rgn (g) :in ((b (& g (arr u8))) (p u64)) :out (y bool) :eff (div fs heap (err oom))
+  :body (let ((a (le64 b p)) (n (le64 b (+ p 8))))
+    (if (or (= n 0) (!= (bit-and a 65535) 0)) false
+      (region r (let ((x (new-arr r 8 (the u8 0))) (f0 (disk-open false a)))
+        (if (> f0 1000000) false
+          (do (os-close f0)
+            (let ((fd (disk-open false (+ a (- n 1))))) (if (> fd 1000000) false (let ((k (os-read fd x 0 1))) (do (os-close fd) (= k 1)))))))))))))
+(publish (defn hash-parse :doc "The SHA-256 written in x[p..p+64) into b from at: 32 bytes, or 2^63 if it is none." :rgn (a g) :in ((x (& a (arr u8))) (p u64) (b (&! g (arr u8))) (at u64)) :out (n u64) :eff (div heap (err oom))
+  :body (region r (let ((y (new-arr r 72 (the u8 0))) (h (new-arr r 48 (the u8 0))))
+    (if (!= (file-parse y (put-arr y (put-s y 0 "0-0-") x p (+ p 64)) h 0) 48) 9223372036854775808 (do (let ((z (put-arr b at h 16 48))) ()) 32))))))
 (publish (defn put-fields
   :doc "The object at o of q[0..n) as fields of the schema at s into b from at (none for null: its name goes into cl then): where they end; 2^63 + the place of what is not right."
   :rgn (r a g) :in ((w (& r (arr u64))) (s u64) (q (& a (arr u8))) (o u64) (n u64) (b (&! g (arr u8))) (at u64) (cl (&! g (arr u8)))) :out (e u64) :eff (div fs heap (err oom))
@@ -358,7 +370,7 @@
               (let ((v (js-val q i n)) (cw (jv w c 0)))
                 (if (= (get q v) 110) (recur (c-next w c) p (put-b cl (put-cname w c cl k) 32))
                   (let ((m (fval w q v n (bit-and cw 255) (bit-and (shr cw 16) 255) b (+ p 16))))
-                    (if (> m 9223372036854775807) (+ i 9223372036854775808)
+                    (if (or (> m 9223372036854775807) (and (= (bit-and cw 255) 11) (not (disk-there? b (+ p 16))))) (+ i 9223372036854775808)
                       (recur (c-next w c) (fld-end b p (c-num w c) (bit-and cw 255) m) k))))))))))))) 
 (publish (defn no-field :doc "The answer when the field at i of q is not right for the schema at s: which it has." :rgn (r a o) :in ((w (& r (arr u64))) (s u64) (q (& a (arr u8))) (i u64) (n u64) (out (&! o (arr u8)))) :out (m u64) :eff (div fs)
   :body (let ((e0 (put-json-arr out (put-s out 0 "{\"error\":\"not right: ") q i (js-skip q (js-val q i n) n))))
@@ -558,15 +570,17 @@
   :body (do (set-at b 2 (- 1 (get b 2))) (if (not (d-add a b)) (if (= (get a 2) 1) 0 2) (if (and (= (get a 0) 0) (= (get a 1) 0)) 1 (if (= (get a 2) 1) 0 2))))))
 (publish (defn f-cmp :doc "The value at f against that in b[at..at+n), of the same type (k digits, if money): 0 less, 1 the same, 2 more." :rgn (r a) :in ((w (& r (arr u64))) (f u64) (k u64) (b (& a (arr u8))) (at u64) (n u64)) :out (c u64) :eff (div fs heap (err oom))
   :body (let ((t (t-of w f)) (e (+ at n)))
+    (if (and (= t 11) (= n 32))      ; a file, by its hash alone (where-of)
+      (loop ((i (the u64 0))) (if (>= i 32) 1 (let ((x (jb w f (+ i 16))) (y (cast u64 (get b (+ at i))))) (if (= x y) (recur (+ i 1)) (if (< x y) 0 2)))))
     (if (or (= t 6) (= t 7) (>= t 10))
       (loop ((i (the u64 0))) (if (>= i (f-len w f)) (if (>= i n) 1 0) (if (>= i n) 2 (let ((x (jb w f i)) (y (cast u64 (get b (+ at i))))) (if (= x y) (recur (+ i 1)) (if (< x y) 0 2))))))
       (region h (let ((p (new-arr h 4 (the u64 0))) (q (new-arr h 4 (the u64 0))))
-        (do (d-of p t k (jv w f 2) (if (< t 4) (jv w f 3) 0) (if (= t 3) (jv w f 4) 0)) (d-of q t k (w8 b at e) (w8 b (+ at 8) e) (w8 b (+ at 16) e)) (d-cmp p q))))))))
+        (do (d-of p t k (jv w f 2) (if (< t 4) (jv w f 3) 0) (if (= t 3) (jv w f 4) 0)) (d-of q t k (w8 b at e) (w8 b (+ at 8) e) (w8 b (+ at 16) e)) (d-cmp p q)))))))))
 (publish (defn ff-cmp :doc "f-cmp of two values of the log." :rgn (r) :in ((w (& r (arr u64))) (f u64) (g u64) (k u64)) :out (c u64) :eff (div fs heap (err oom))
   :body (region h (let ((b (new-arr h (f-len w g) (the u8 0)))) (let ((n (put-words w (+ g 16) (f-len w g) b 0))) (f-cmp w f k b 0 n))))))
 
 (publish (defn where-of
-  :doc "What the object at o of q[0..n) asks of the fields of the schema at s: {name: value}, {name: null} (empty), {name: {from, to, has, not}}. Into cd from 1 on 5 words each: the field, 0 the same, 1 at least, 2 at most, 3 holds, 4 not the same, 5 empty, 6 not empty, where its value is in vb, its length, 0; how many into cd[0]. 0, or 2^63 + the place of what is not right."
+  :doc "What the object at o of q[0..n) asks of the fields of the schema at s: {name: value}, {name: null} (empty), {name: {from, to, has, not}}; of a file its SHA-256 alone will do. Into cd from 1 on 5 words each: the field, 0 the same, 1 at least, 2 at most, 3 holds, 4 not the same, 5 empty, 6 not empty, where its value is in vb, its length, 0; how many into cd[0]. 0, or 2^63 + the place of what is not right."
   :rgn (r a g h) :in ((w (& r (arr u64))) (s u64) (q (& a (arr u8))) (o u64) (n u64) (cd (&! g (arr u64))) (vb (&! h (arr u8)))) :out (e u64) :eff (div fs heap (err oom))
   :body (loop ((i (js-in q o n)) (sub n) (at (the u64 0)))      ; sub: the member in the object of the field at i, n if it has none
     (if (>= i n) 0
@@ -577,7 +591,7 @@
               (if (and in (>= m n)) (+ i 9223372036854775808)
                 (let ((x (if in (js-val q m n) v)) (cw (jv w c 0)))
                   (let ((nul (= (get q x) 110)) (op (if in (if (js-is q m n "from") 1 (if (js-is q m n "to") 2 (if (js-is q m n "has") 3 (if (js-is q m n "not") (the u64 4) 9)))) 0)))
-                    (let ((k (if nul 0 (if (= op 3) (- (if (= (get q x) 34) (js-text q (+ x 1) n vb at) at) at) (fval w q x n (bit-and cw 255) (bit-and (shr cw 16) 255) vb at)))) (p (+ 1 (* 5 nc))))
+                    (let ((k (if nul 0 (if (= op 3) (- (if (= (get q x) 34) (js-text q (+ x 1) n vb at) at) at) (if (and (= (bit-and cw 255) 11) (and (= (get q x) 34) (= (- (js-end q x n) x) 65))) (hash-parse q (+ x 1) vb at) (fval w q x n (bit-and cw 255) (bit-and (shr cw 16) 255) vb at))))) (p (+ 1 (* 5 nc))))
                       (if (or (= op 9) (> k 9223372036854775807) (and nul (!= op 0) (!= op 4))) (+ i 9223372036854775808)
                         (do (set-at cd p c) (set-at cd (+ p 1) (if nul (if (= op 4) 6 5) op)) (set-at cd (+ p 2) at) (set-at cd (+ p 3) k) (set-at cd 0 (+ nc 1))
                             (if (= op 3) (region z (let ((t (new-arr z k (the u8 0)))) (let ((e (put-arr t 0 vb at (+ at k)))) (do (fold-case t k) (let ((e2 (put-arr vb at t 0 k))) ()))))) ())
@@ -598,7 +612,7 @@
 (publish (defn c-ix? :doc "Has the field i of the schema at s an index?" :rgn (r) :in ((w (& r (arr u64))) (s u64) (i u64)) :out (y bool) :eff (div fs) :body (let ((c (c-with w s i))) (if (= c 0) false (= (bit-and (shr (jv w c 0) 8) 1) 1)))))
 (publish (defn walk-by :doc "Which of what cd asks an index serves for (where it is in cd), 0 if none does: that a field with an index has a value; if entries change (ch), the journal of the changes must have that index too." :rgn (r g) :in ((w (& r (arr u64))) (s u64) (cd (& g (arr u64))) (ch u64)) :out (p u64) :eff (div fs)
   :body (loop ((k (the u64 0))) (if (>= k (get cd 0)) 0
-    (let ((p (+ 1 (* 5 k)))) (if (and (= (get cd (+ p 1)) 0) (let ((i (c-num w (get cd p)))) (and (c-ix? w s i) (or (= ch 0) (c-ix? w (j-head w ch 2) i))))) p (recur (+ k 1))))))))
+    (let ((p (+ 1 (* 5 k)))) (if (and (and (= (get cd (+ p 1)) 0) (or (!= (bit-and (jv w (get cd p) 0) 255) 11) (!= (get cd (+ p 3)) 32))) (let ((i (c-num w (get cd p)))) (and (c-ix? w s i) (or (= ch 0) (c-ix? w (j-head w ch 2) i))))) p (recur (+ k 1))))))))
 (publish (defn walk-from :doc "The first entry to look at for cd in journal j, by the index of what is at p of cd (walk-by): the last that was written with that value; with p 0 the last of all." :rgn (r g h) :in ((w (& r (arr u64))) (j u64) (cd (& g (arr u64))) (vb (& h (arr u8))) (p u64)) :out (o u64) :eff (div fs)
   :body (if (= p 0) (j-last w j) (j-find w j (c-num w (get cd p)) vb (get cd (+ p 2)) (+ (get cd (+ p 2)) (get cd (+ p 3)))))))
 (publish (defn walk-next :doc "The one after o of walk-from." :rgn (r g) :in ((w (& r (arr u64))) (o u64) (cd (& g (arr u64))) (p u64)) :out (q u64) :eff (div fs) :body (if (= p 0) (jv w o 5) (j-next w o (c-num w (get cd p))))))

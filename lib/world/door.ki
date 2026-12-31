@@ -169,7 +169,14 @@
     (if (= (bit-and v 16777215) 16767231) "image/jpeg" (if (= v 1196314761) "image/png" (if (= v 944130375) "image/gif"
     (if (= v 1179011410) (if (= t 1346520407) "image/webp" "audio/wav") (if (= u 1887007846) "video/mp4" (if (= v 1399285583) "audio/ogg"
     (if (= v 1178882085) "application/pdf" (if (or (= (bit-and v 16777215) 3359817) (= (bit-and v 57599) 57599)) "audio/mpeg" "application/octet-stream")))))))))))
-(publish (defn door-file :doc "POST /file: the body (b[h..n) of it is here), of any length, goes to the disk as it comes; the answer {file} is the value for a field of the type file. GET /file/ENTRY/FIELD (photos:3/image): what that field keeps, for who may read the journal." :rgn (g) :in ((c u64) (b (& g (arr u8))) (n u64) (h u64)) :out (st u64) :eff (div fs heap (err oom))
+(publish (defn url-text :doc "The part b[a..e) of a URL without its %XX, into o: how many bytes." :rgn (g h) :in ((b (& g (arr u8))) (a u64) (e u64) (o (&! h (arr u8)))) :out (n u64) :eff (div)
+  :body (loop ((i a) (n (the u64 0)))
+    (if (>= i e) n
+      (let ((c (cast u64 (get b i))) (hx (loop ((k (the u64 1)) (v (the u64 0))) (if (> k 2) v (if (>= (+ i k) e) 999 (let ((d (cast u64 (get b (+ i k)))))
+                  (let ((x (if (and (>= d 48) (<= d 57)) (- d 48) (if (and (>= d 97) (<= d 102)) (- d 87) (if (and (>= d 65) (<= d 70)) (- d 55) 99))))) (if (= x 99) 999 (recur (+ k 1) (+ (* 16 v) x))))))))))
+        (if (and (= c 37) (< hx 256)) (do (set-at o n (cast% u8 hx)) (recur (+ i 3) (+ n 1)))
+          (do (set-at o n (cast% u8 c)) (recur (+ i 1) (+ n 1)))))))))
+(publish (defn door-file :doc "POST /file: the body (b[h..n) of it is here), of any length, goes to the disk as it comes; the answer {file} is the value for a field of the type file. GET /file/ENTRY/FIELD (photos:3/image; or of a row, stock:milk/image): what that field keeps, for who may read the journal or the table." :rgn (g) :in ((c u64) (b (& g (arr u8))) (n u64) (h u64)) :out (st u64) :eff (div fs heap (err oom))
   :body (region r (let ((o (new-arr r 4096 (the u8 0))) (t (door-token b h)))
     (let ((m (if (= t 0) 0 (door-who b (bit-and t 4294967295) (- (shr t 32) (bit-and t 4294967295)) o))))
       (if (= m 0) (http-text c 401 "application/json" "{\"error\":\"who are you? Authorization: Bearer TOKEN\"}\n")
@@ -180,15 +187,17 @@
                 (if (= l 0) (http-text c 507 "application/json" "{\"error\":\"it was not kept: no room on the disk, or it did not come whole\"}\n")
                   (http-send c 200 "application/json" a (put-s a (put-arr a (put-s a 0 "{\"file\":\"") o 0 l) "\"}\n"))))))
           (let ((e (loop ((i (the u64 10))) (if (or (>= i h) (<= (get b i) 32) (= (get b i) 63)) i (recur (+ i 1))))) (d (new-arr r 6 (the u64 0))))
-            (let ((s (loop ((i (the u64 10))) (if (or (>= i e) (= (get b i) 47)) i (recur (+ i 1))))) (k (loop ((i (the u64 10))) (if (or (>= i e) (= (get b i) 58)) i (recur (+ i 1))))))
+            ; the name of a row may have any letters: the last / is the one before the field
+            (let ((u (new-arr r (+ e 1) (the u8 0))) (s0 (loop ((i e)) (if (<= i 10) e (if (= (get b (- i 1)) 47) (- i 1) (recur (- i 1)))))))
+            (let ((s (url-text b 10 s0 u))) (let ((k (loop ((i (the u64 0))) (if (or (>= i s) (= (get u i) 58)) i (recur (+ i 1))))))
               (let ((all (= (door-star o m) 2)))
-                (if (or (>= s e) (>= k s)) (http-text c 404 "application/json" "{\"error\":\"which? /file/ENTRY/FIELD\"}\n")
-                (if (not (or all (and (in-list o m "read" b 10 k) (not (names-one? b 10 k "adapters adapters-changes"))))) (http-text c 403 "application/json" "{\"error\":\"this is not for you: see read of your entry in adapters\"}\n")
+                (if (or (>= s0 e) (>= k s)) (http-text c 404 "application/json" "{\"error\":\"which? /file/ENTRY/FIELD\"}\n")
+                (if (not (or all (and (in-list o m "read" u 0 k) (not (names-one? u 0 k "adapters adapters-changes"))))) (http-text c 403 "application/json" "{\"error\":\"this is not for you: see read of your entry in adapters\"}\n")
                   ; who is not the owner could have written a place that is not theirs: the hash says that they knew what is there
-                  (if (not (and (disk-of b 10 s (+ s 1) e d) (or all (disk-whole? d)))) (http-text c 404 "application/json" "{\"error\":\"there is no such file\"}\n")
+                  (if (not (and (let ((q (new-arr r (+ e 1) (the u8 0)))) (let ((z (put-arr q (put-arr q 0 u 0 s) b (+ s0 1) e))) (disk-of q 0 s s z d))) (or all (disk-whole? d)))) (http-text c 404 "application/json" "{\"error\":\"there is no such file\"}\n")
                     (let ((x (new-arr r 16 (the u8 0))) (fd (disk-open false (get d 0))))
                       (let ((z (if (> fd 1000000) 0 (let ((z (os-read fd x 0 16))) (do (os-close fd) z)))))
-                        (if (and (http-head c 200 (door-type x) (get d 1)) (disk-to (get d 0) (get d 1) c)) 200 0))))))))))))))))
+                        (if (and (http-head c 200 (door-type x) (get d 1)) (disk-to (get d 0) (get d 1) c)) 200 0))))))))))))))))))
 (publish (defn door-next :doc "POST /next: the body (b[h..n) of it is here) is an update for this kios, as update.ki says; signed with its key and whole, it is the next system, for (restart)." :rgn (g) :in ((c u64) (b (& g (arr u8))) (n u64) (h u64)) :out (st u64) :eff (div fs heap (err oom))
   :body (region r (let ((o (new-arr r 4096 (the u8 0))) (t (door-token b h)) (bl (http-body-len b h)))
     (if (!= (if (= t 0) 0 (door-star o (door-who b (bit-and t 4294967295) (- (shr t 32) (bit-and t 4294967295)) o))) 2) (http-text c 403 "text/plain" "this is for the owner only\n")

@@ -55,6 +55,7 @@ The build stops at anything the checker does not confirm. Only functions with th
 - While `lock` (boot.s) changes the page tables the other processors run: what they run must never lose its right to run, not for an instant (`x86/boot.py`).
 - `keep` writes over a boot file only if it looks like kios.
 - `out/update.pem`, `out/owner.token` and what else is in `out/` is not in git, and not to be deleted, printed or committed: without the first a running machine takes no more updates.
+- Where the files of the journal's area begin (`jx` 8) must be on the disk before a row or an entry that names one: the world goes there by `files-first`, never by `snapshot` alone.
 - Telegram is only read: no method that writes goes into `lib/telegram/telegram.tl`.
 
 What Ki lacks, or gets wrong, goes to its own repository, with the shortest example.

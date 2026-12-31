@@ -31,7 +31,7 @@ The same requests come in at the door, `POST /world` ([doors](doors.md)). An ada
 
 | Request | What it does |
 |---|---|
-| `table`: `name`, `about`, `fields` | defines a table, or gives it more fields. The definition is an entry of the journals, so it stays; the types are those of a journal, but for `file` |
+| `table`: `name`, `about`, `fields` | defines a table, or gives it more fields. The definition is an entry of the journals, so it stays; the types are those of a journal |
 | `put`: `row`, `fields` | makes the row, or changes these fields of it; `null` empties one. With `table` in place of `row`, and no `key`, the row gets a number for a name |
 | `put`: `row`, `plus` | adds to numbers (`int`, `money2`, `decimal`). Those who count at the same time lose nothing |
 | `if`: a version, in `put` and `remove` | only if the row still has that version; `0`: only if there is no such row |
@@ -47,6 +47,21 @@ A version is one number for all tables, larger with each change.
 ## Links
 
 A row may name an entry of a journal (the type `ref`: `people:3`), and the entry has to be there. To name another row write its name as a text, `stock:milk`; nobody checks that it is there.
+
+## Files
+
+A field of the type `file` is that of a journal: the bytes lie on the disk as they are, the row says where, how long they are and their SHA-256.
+
+```
+ki> (table "stock" "What is in the kitchen now." "{'image':'file its photo'}")
+$ curl -H "Authorization: Bearer TOKEN" --data-binary @milk.jpg http://ADDRESS/file
+{"file":"PLACE-BYTES-SHA256"}
+ki> (world "{'do':'put','row':'stock:milk','fields':{'image':'PLACE-BYTES-SHA256'}}")
+$ curl -H "Authorization: Bearer TOKEN" http://ADDRESS/file/stock:milk/image > milk.jpg
+ki> (world "{'do':'find','table':'stock','where':{'image':'SHA256'}}")
+```
+
+In the shell `(file-in "/a.jpg")` and `(file-out "stock:milk" "image" "/a.jpg")`. A place where no file lies is refused. A file is never changed or taken away: a row that is removed, or names another file, leaves the old one where it was.
 
 ## How it is kept
 

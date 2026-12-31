@@ -19,7 +19,7 @@ The door itself is HTTP: with `(service https (https-serve 443 80 "ADDRESS NAME"
 token. The certificate is the machine's own; compare its SHA-256 with that in `(service-log https)` once.
 
 **Files.** `POST /file` with the same head and the bytes as the body, of any length, puts them on the disk as they come and answers `{"file":"PLACE-BYTES-SHA256"}`: the value for a field of the
-type `file` of an entry. `GET /file/photos:3/image` gives back what the field `image` of the entry `photos:3` keeps, to one who may read the journal `photos`.
+type `file` of an entry. `GET /file/photos:3/image` gives back what the field `image` of the entry `photos:3` keeps, to one who may read the journal `photos`; `GET /file/stock:milk/image` that of a row of a table.
 
 **Keys.** The owner gives a key to keep with `POST /key` and `{"host":"api.example.com","key":"…"}`. It becomes the file `/key/HOST`, and
 the kernel lets only the program of the service named `resident` read it: not the shell, not another service, not a skill, not an

@@ -2367,7 +2367,11 @@
               (jk! k 31 (jour-sum h))
               (if (and ok (and (blk-sync k) (and (blk-io k true (+% (jn k 5) (*% 256 (bit-and gen 1))) h 131072) (blk-sync k))))
                 (do (jx! k 11 gen) (jx! k 12 (jn k 2)) true)
-                (do (disk-bad k) false))))))))))
+                (do (jk! k 9 0) (disk-bad k) false))))))))))      ; (jk 9: files-first)
+(publish (defn files-first
+  :doc "The world to the disk (snapshot), but first where the files of the area begin (jour-mark), if there are new ones: a row of a table may name one, and no start finds that in the log. So what the disk has of the world never names a place that is free there."
+  :rgn (r) :in ((k (&! r kst))) :out (c u64) :eff (dev div)
+  :body (if (or (!= (jn k 6) 1) (or (= (jk k 16) 0) (= (jk k 9) (jx k 8)))) (snapshot k) (if (jour-keep k) (snapshot k) 18446744073709551615))))
 (publish (defn area-new
   :doc "Room for a table of nb bytes (a multiple of 64 KiB): a place in the area, below all others, its units 0. Where it is, 0 if there is no room."
   :rgn (r) :in ((k (&! r kst)) (nb u64)) :out (a u64) :eff (dev div)
@@ -2625,12 +2629,12 @@
               (jx! k 7 s1) (jx! k 0 p1) (jx! k 1 n) (jx! k 17 f) (jx! k 2 0) (jx! k 16 units) (jx! k 15 (*% 65536 units))
               true))))))))
 (publish (defn jour-grow
-  :doc "The area of the journal is as large as its disk lets it be from now on, and the log may grow so far: the tables go to its end. Not if files are kept in it (/dev/file): a record says where each lies. Nothing is done if there is little to be won."
+  :doc "The area of the journal is as large as its disk lets it be from now on, and the log may grow so far: the tables go to its end. Not if files are kept in it (/dev/file; jk 16): an entry or a row says where each lies. Nothing is done if there is little to be won."
   :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
   :body (let ((d (get (. k nt) 602)) (s (jn k 5)) (t (*% 16 (jn k 4))) (h (*% 32 (jx k 25))) (top (jx k 8)))
     (if (or (!= (jn k 6) 1) (or (= (get (. k nt) 600) 0) (or (= t 0) (<= d s)))) ()
       (let ((units (max2 (jx k 16) (shr (-% d s) 7))) (low (if (= h 0) (jx k 9) (min2 (jx k 9) (jx k 24)))) (end (max2 (+% (jx k 9) t) (if (= h 0) 0 (+% (jx k 24) h)))))
-        (if (or (<= (*% 65536 units) (+% end (*% 4 (+% t h)))) (or (!= top low) (jour-filed? k))) ()
+        (if (or (<= (*% 65536 units) (+% end (*% 4 (+% t h)))) (or (!= top low) (or (!= (jk k 16) 0) (jour-filed? k)))) ()
           (if (not (jour-keep k)) ()
             (if (if (> units (jx k 16)) (not (jour-wide k units)) false) ()
               (do
@@ -2708,7 +2712,7 @@
     (let ((f (fget k (*% 3 fd))) (m (fget k (+% (*% 3 fd) 2)))) (if (= m 0) 0 (if (= f 4005) 1 (if (= f 4006) 2 (if (and (= f (get (. k nt) 638)) (> m 1)) 3 0)))))))))
 (publish (defn file-area :doc "Room for a file of n bytes, below the others: where it is in the area; 0 if there is none." :rgn (r) :in ((k (&! r kst)) (n u64)) :out (a u64) :eff (dev) :total true
   :body (let ((top (jx k 8)) (m (bit-and (+% n 65535) 18446744073709486080)))
-    (if (or (and (!= (jn k 6) 1) (!= (jn k 6) 3)) (= n 0) (> n (jx k 15)) (< top (+% m (+% 262144 (+% (jn k 2) 2162688))))) 0 (do (jx! k 8 (-% top m)) (-% top m))))))
+    (if (or (and (!= (jn k 6) 1) (!= (jn k 6) 3)) (= n 0) (> n (jx k 15)) (< top (+% m (+% 262144 (+% (jn k 2) 2162688))))) 0 (do (jk! k 16 1) (jx! k 8 (-% top m)) (-% top m))))))      ; jk 16: from now on the area has files (jour-grow)
 (publish (defn area-io :doc "The n bytes (whole sectors, 1 MiB at most) at sector sec of the area from m, or into it: on the disk; on a machine that has none, in memory." :rgn (r) :in ((k (&! r kst)) (write bool) (sec u64) (m u64) (n u64)) :out (ok bool) :eff (dev div)
   :body (if (!= (jn k 6) 3) (blk-io k write (+% (jn k 5) sec) m n)
     (loop ((i (the u64 0)))
@@ -2860,11 +2864,11 @@
                 (fset k (+% (*% 3 fd) 2) (let ((ms (get (. k ctx) 13))) (if (and (!= ms 0) (and (< ms 4294967296) (or (name-is-dev tmp "/dev/journal") (name-is-dev tmp "/dev/state")))) (bit-or (+% (hw-time) (*% ms 10000)) 1) 1))) fd))
         (if (name-is-dev tmp "/dev/hw") (if (= (get (. k ctx) 13) 2) (hw-list k flags (get (. k ctx) 14) (get (. k ctx) 15)) (hw-open k flags (get (. k ctx) 13)))
         (if (name-is-dev tmp "/dev/file")
-          ; /dev/file: a file on the disk, as it is: to write one, the mode is how many bytes it has (/dev/file is then where it is, 8 bytes: file-read), -28 there is no room; to read, the mode is where it is
+          ; /dev/file: a file on the disk, as it is: to write one, the mode is how many bytes it has (/dev/file is then where it is, 8 bytes: file-read), -28 there is no room; to read, the mode is where it is, -2 no file lies there
           (if (= fd 4294967295) (-% 0 23)
             (let ((v (get (. k ctx) 13)) (wr (!= (bit-and flags 3) 0)))
               (let ((a (if wr (file-area k v) v)))
-                (if (and wr (= a 0)) (-% 0 28)
+                (if (if wr (= a 0) (< a (jx k 8))) (-% 0 (the u64 (if wr 28 2)))
                   (do (fset k (*% 3 fd) (the u64 (if wr 4005 4006))) (fset k (+% (*% 3 fd) 1) a) (fset k (+% (*% 3 fd) 2) (if wr (+% a v) 1)) fd)))))
         (if (name-is-dev tmp "/dev/after")
           ; /dev/after, the mode the number it gave last, the flags how many ms it may wait (0: as long as it takes): no file, but how often files were written and closed, made or removed, once that is another number
@@ -3822,12 +3826,12 @@
 (publish (defn save-quiet
   :doc "All is on the disk before this returns: the log, a snapshot of the world. Said only if it failed."
   :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
-  :body (if (let ((ok (jour-flush k)) (c (snapshot k))) (or (not ok) (= c 18446744073709551615))) (do (say "disk: the snapshot failed (the world is kept in memory only)") (os-put 10)) ())))
+  :body (if (let ((ok (jour-flush k)) (c (files-first k))) (or (not ok) (= c 18446744073709551615))) (do (say "disk: the snapshot failed (the world is kept in memory only)") (os-put 10)) ())))
 (publish (defn behind :doc "What the disk does not have yet goes there, once its second is over (soon): the log first, then the world. If the disk fails that is said once, and it is tried again each 10 s; all goes on in memory." :rgn (r) :in ((k (&! r kst)) (tn u64)) :out (u unit) :eff (dev div fs)
   :body (if (or (= (get (. k nt) 706) 0) (< tn (get (. k nt) 706))) ()
     (let ((w (get (. k nt) 707)))
       (do (set-at (. k nt) 706 0) (set-at (. k nt) 707 0)
-        (let ((ok (if (jour-flush k) (or (= w 0) (!= (snapshot k) 18446744073709551615)) false)))
+        (let ((ok (if (jour-flush k) (or (= w 0) (!= (files-first k) 18446744073709551615)) false)))
           (if ok (do (if (= (get (. k nt) 708) 0) () (do (say "disk: it has all again") (os-put 10))) (set-at (. k nt) 708 0))
             (do (if (= (get (. k nt) 708) 0) (do (say "disk: it failed or is full; all goes on in memory, it is tried again") (os-put 10)) ())
                 (set-at (. k nt) 708 1) (set-at (. k nt) 707 w) (set-at (. k nt) 706 (+% (hw-time) 100000000))))))))))
@@ -4423,7 +4427,7 @@
   :body (do
     (if (and (> n 1) (= (get line 0) 58) (= (get line 1) 113)) (do (save-quiet k) false)      ; :q
     (if (and (> n 2) (= (get line 0) 58) (= (get line 1) 115) (= (get line 2) 97))                    ; :save
-      (let ((ok (jour-flush k)) (c (snapshot k)))
+      (let ((ok (jour-flush k)) (c (files-first k)))
         (do (if (= c 18446744073709551614) (say "no disk")
               (if (or (not ok) (= c 18446744073709551615)) (say "the snapshot failed")
                 (do (say "saved: snapshot ") (say-num (get (. k nt) 603)) (say ", ") (say-num c) (say " files"))))
