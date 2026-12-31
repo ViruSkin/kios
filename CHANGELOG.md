@@ -3,6 +3,10 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.17.0 (2027-01-01)
+
+- A new kernel makes the old form of what lies in memory into its own (`world-turn`), at `(kernel ...)` and at an update: until now a kernel with another form was refused, and an update to one took the world from the disk, with all programs begun anew. The form itself is the same as before.
+
 ## 0.16.1 (2027-01-01)
 
 - `(kernel DEF ...)` switched the machine off, as `(poweroff)` does, instead of putting the new kernel in place: do not use it in 0.16.0. The trial begins before the first byte is changed, so what fails in between leads back too.

@@ -52,7 +52,7 @@ The build stops at anything the checker does not confirm. Only functions with th
 - kios writes only to a disk marked `kidisk0`; do not weaken this.
 - On a PC with memory enough the frames are two pieces (`frames-plan`, nt 713 to 716): a loop over nt 620 to 621 alone misses the first. A model claims its part from the frames (`model-claim`) and gives it back (`model-let`).
 - The pause (`pause-do`, `pause-back`; docs/power.md): what the kernel knows must lie in `kst` or in the memory `pz-world` copies, else it is lost at `(poweroff)`; an `nt` that belongs to the machine and not to the world goes into `nt-own?`.
-- An update hands the world over in memory (`hand-do`, `hand-take`): if `kst`, the numbers in `nt` and `hs`, the kernel's tables or the record of a slot change their meaning, give `world-form` (`kernel.ki`) the next number, or the new system reads the old one's memory wrongly.
+- An update hands the world over in memory (`hand-do`, `hand-take`): if `kst`, the numbers in `nt` and `hs`, the kernel's tables or the record of a slot change their meaning, that is another form: the next number in `world-now`, its line first in `world-form`, and the step from the old form in `world-turn` (`kernel.ki`), or the new system reads the old one's memory wrongly.
 - While `lock` (boot.s) changes the page tables the other processors run: what they run must never lose its right to run, not for an instant (`x86/boot.py`).
 - `keep` writes over a boot file only if it looks like kios.
 - `out/update.pem`, `out/owner.token` and what else is in `out/` is not in git, and not to be deleted, printed or committed: without the first a running machine takes no more updates.

@@ -4144,7 +4144,7 @@
     (do (set-at (. k nt) 764 0) (set-at (. k nt) 765 0)
       (if (or (= m 0) (or (!= m (kern-mark)) (!= (get (. k nt) 709) 0))) ()
         (do (set-at (. k nt) 710 5) (set-at (. k nt) 709 (hw-time))))))))
-(publish (defn sum-now :doc "code-sum of the system, also while a changed kernel runs: a machine that starts begins with the kernel of the system." :rgn (r) :in ((k (& r kst))) :out (s u64) :eff (dev div) :body (if (= (get (. k nt) 765) 0) (code-sum) (get (. k nt) 765))))
+(publish (defn sum-now :doc "code-sum of the system, also while a changed kernel runs: a machine that starts begins with the kernel of the system; and the form of the world, which that one has to know." :rgn (r) :in ((k (& r kst))) :out (s u64) :eff (dev div) :body (+% (world-now) (if (= (get (. k nt) 765) 0) (code-sum) (get (. k nt) 765)))))
 (publish (defn job-next
   :doc "Process p of job j ended: the next step of the job. A check that passed makes /jN.ki the session; a program compiled is run; the value of a program run is said."
   :rgn (r g) :in ((k (&! r kst)) (j u64) (p u64) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
@@ -4881,9 +4881,16 @@
       (region h (let ((b (new-arr h 96 (the u8 0))) (f (file-make k 1)))
         (let ((e (put-str b (put-num b (put-str b (put-num b (put-str b 0 "(was-off ") t0) " ") t1) ")")))
           (do (jj! k j 17 f) (if (file-set k f b e) () ()) (set-at (. k g) 21 1)))))))))
+; Another form (what a table, a record or a number of the kernel means): world-now gets the next number, its line stands before those there were in world-form, and world-turn makes the form before it into it. So
+; a system finds its own line in every later one, and that one takes the world over as it lies, on the fly ((kernel ...)) or at an update
+(publish (defn world-now :doc "The number of the form in which this kernel has the world." :in () :out (n u64) :eff () :total true :body 1))
+(publish (defn world-form :doc "The forms this kernel can take over, the newest (its own, world-now) first, each as its line says it, none left out. A system looks for these very bytes in the next one: they are there if that one knows this form too." :in () :out (s (& static str)) :eff () :total true :body "kios: the world lies in form 1;"))
+(publish (defn world-turn :doc "The world just taken over lies in the form from: it is made into that of this kernel, one form after another (the numbers are in k already, those of the machine as they are; the records and tables lie where they lay; no other processor runs; frame gives room). false: that form is not known here. There is one form so far." :rgn (r) :in ((k (&! r kst)) (from u64)) :out (ok bool) :eff (dev div)
+  ; when there is a second one: (loop ((f from)) (if (= f (world-now)) true (if (= f 1) (do (what makes form 1 into form 2) (recur 2)) false)))
+  :body (= from (world-now))))
 (publish (defn world-nums
-  :doc "The numbers of the kernel are those of w (1144 of them, as pz-world writes them), but for what belongs to the machine (nt-own?); the card: is there one of the kernel's own? No hart runs a slot."
-  :rgn (r h) :in ((k (&! r kst)) (w (& h (arr u64)))) :out (u unit) :eff (dev div) :pre (= (len w) 1144)
+  :doc "The numbers of the kernel are those of w (1144 of them, as pz-world writes them), but for what belongs to the machine (nt-own?); the card: is there one of the kernel's own? No hart runs a slot. They are of the form from: false if this kernel does not know it (world-turn)."
+  :rgn (r h) :in ((k (&! r kst)) (w (& h (arr u64))) (from u64)) :out (ok bool) :eff (dev div) :pre (= (len w) 1144)
   :body (do
     (loop ((i (the u64 0))) (if (>= i 16) () (do (set-at (. k m) i (get w i)) (recur (+ i 1)))))
     (loop ((i (the u64 0))) (if (>= i 68) () (do (set-at (. k ctx) i (get w (+ 16 i))) (recur (+ i 1)))))
@@ -4891,11 +4898,11 @@
     (let ((card (!= (get (. k nt) 0) 0)))
       (loop ((i (the u64 0))) (if (>= i 1024) () (do (let ((ow (nt-own? i))) (if (or (= ow 1) (and (= ow 2) card)) () (set-at (. k nt) i (if (or (= i 16) (= i 17)) 0 (get w (+ 116 i)))))) (recur (+ i 1))))))
     (set! (. k cur) (get w 1140)) (set! (. k fg) (get w 1141)) (set! (. k nfree) (get w 1142)) (set! (. k last) (get w 1143)) (set! (. k nzero) 0) (set! (. k out) 4294967295)
-    (set! (. k fp) (grp-of k (get w 1140)))
-    (loop ((s (get (. k nt) 687))) (if (= s 0) () (do (pw! s 84 0) (recur (pw s 89))))))))
+    (if (not (world-turn k from)) false (do
+    (set! (. k fp) (grp-of k (deref (. k cur))))
+    (loop ((s (get (. k nt) 687))) (if (= s 0) () (do (pw! s 84 0) (recur (pw s 89))))) true)))))
 ; ---- the world goes from one system to the next in memory, and the disk has no part in it (restart; docs/power.md): the system that runs stops it (hand-do), the one that was started in
 ; its place finds it where it lies (hand-take). Both must know the world the same way: world-form. This machine starts no other system in place of its own
-(publish (defn world-form :doc "How the world lies in memory, for the system that takes it over from this one: the number is another as soon as a table, a record or a number of the kernel (kst) changes its meaning. A system looks for these very bytes in the image of the next one." :in () :out (s (& static str)) :eff () :total true :body "kios: the world lies in form 1;"))
 (publish (defn hand-do :doc "The world, with all processors stopped, is given to the system that waits (nt 711 where its image runs, 712 its bytes), which is started: it does not come back." :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom)) :body ()))
 (publish (defn hand-take :doc "At the start: is there the world of the system before this one in memory? Then it is this one's now." :rgn (r) :in ((k (&! r kst))) :out (ok bool) :eff (dev div fs heap (err oom)) :body false))
 (publish (defn hand-end :doc "The last of it, once the disk and the files of the system are there: the clock goes on, the card of a program is the kernel's again." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs heap (err oom)) :body ()))
@@ -4927,7 +4934,7 @@
                       (let ((z (pause-head k none))) ()) (devs-quiet k) (mach-off true) 0)
                   (do
                     (if (pause-head k none) () (do (say "pause: the disk does not take a write") (os-put 10)))
-                    (world-nums k w)
+                    (let ((z (world-nums k w (world-now)))) ())
                     (mach-back k o)
                     (clock-on tk)
                     (let ((off (/ (-% (rtc-ns) ns) 1000000000)))

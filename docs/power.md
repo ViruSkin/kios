@@ -21,8 +21,9 @@ ok: 251 MiB of memory go to the disk, then the power goes off; at the next start
 The new system is put into memory beside the one that runs. That one waits for what is being compiled (10 s at most), stops all processors and the devices that write to memory, and leaves its numbers with a sum over them; then it jumps. The new one finds them, leaves the memory
 of the world as it lies, takes the numbers and enters the scheduler. A second or so goes by. Programs, threads, connections and models go on; a card that a program drives goes on too, and `(info 401)` stays the same number. The session is compiled again for the new library.
 
-The number in `kios: the world lies in form 1;` (`world-form` in `kernel/kernel.ki`) says what the kernel's numbers and tables mean. If the new system has another one, or is older than this, the world comes from the disk, as after a loss of power: programs begin anew. The same if the new
-system fails on trial and the one before it is started again.
+The line `kios: the world lies in form 1;` (`world-form` in `kernel/kernel.ki`) says what the kernel's numbers and tables mean. If a version changes that, its number is the next one (`world-now`), it has the lines of all forms before it too, and `world-turn` makes the old form into the new one
+at the moment the world is taken over: programs and connections go on. The system that hands the world over looks for its own line in the new one. If it is not there, or the new system is older than this way, the world comes from the disk, as after a loss of power: programs begin anew. The same if the
+new system fails on trial and the one before it is started again.
 
 ## Where the copy lies
 

@@ -75,7 +75,7 @@
                           (do (kword! 15 m0)
                               (if (= y 0) (recur (- n 1)) (if (= y 10) 13 (if (and abc (!= (bit-and m0 4) 0)) (bit-and x 31) y))))))))))))))))))))))
 ; ---- the world of the system before this one, given in memory (restart; hand-do below). Word 47 of what the loader tells is where it says so, a real address: "kihand01", 1 the sum of
-; the rest (hand-sum), 2 kd, 3 to 5 kword 12 to 14, 6 the memory for devices, 7 the time of the kernel, 8 the time of day, 9 the card of a program; from word 64 on the 1144 numbers of the kernel (world-nums)
+; the rest (hand-sum), 2 kd, 3 to 5 kword 12 to 14, 6 the memory for devices, 7 the time of the kernel, 8 the time of day, 9 the card of a program, 10 the second one, 11 the form of the world (world-now; 0: 1); from word 64 on the 1144 numbers of the kernel (world-nums)
 (publish (defn hand-sum :in ((h u64)) :out (s u64) :eff (dev) :total true
   :body (loop ((i (the u64 2)) (s (the u64 1))) :dec ((- 1208 i)) (if (>= i 1208) s (recur (+ i 1) (let ((x (*% (bit-xor s (pr64 (+% h (*% 8 i)))) 11400714819323198485))) (bit-xor x (shr x 29))))))))
 (publish (defn hand-ok? :doc "Is a world given to a system whose window is at the real address r?" :in ((r u64)) :out (y bool) :eff (dev) :total true
@@ -931,6 +931,9 @@
     (loop ((i (the u64 0))) (if (>= i 32) () (do (pw64 (+% w (* 8 (+ 84 i))) (get (. k g) i)) (recur (+ i 1)))))
     (loop ((i (the u64 0))) (if (>= i 1024) () (do (pw64 (+% w (* 8 (+ 116 i))) (get (. k nt) i)) (recur (+ i 1)))))
     (pw64 (+% w 9120) (deref (. k cur))) (pw64 (+% w 9128) (deref (. k fg))) (pw64 (+% w 9136) (deref (. k nfree))) (pw64 (+% w 9144) (deref (. k last))))))
+(publish (defn form-of :doc "The form of the world given at h." :in ((h u64)) :out (f u64) :eff (dev) :body (max2 1 (pr64 (+% h 88)))))
+(publish (defn form-bad :doc "The world given is in a form this kernel does not know: the system before it is started again, if this one is on trial." :in () :out (u unit) :eff (dev div fs)
+  :body (do (say "the world lies in a form this kernel does not know: back to the system before this one") (os-put 10) (let ((z (hw-call 10 1 0))) ()) (halt "there is none: start the machine again"))))
 (publish (defn hand-do
   :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((p (get (. k nt) 711)) (n (get (. k nt) 712)))
@@ -943,7 +946,7 @@
         (loop ((i (the u64 0))) (if (>= i 64) () (do (pw64 (+% h (* 8 i)) 0) (recur (+ i 1)))))
         (pw64 (+% h 16) (kd)) (pw64 (+% h 24) (kword 12)) (pw64 (+% h 32) (kword 13)) (pw64 (+% h 40) (kword 14)) (pw64 (+% h 48) (kword 31))
         (pw64 (+% h 72) (if (= (kword 30) 5) (get (. k nt) 0) 0)) (pw64 (+% h 80) (if (= (get (. k nt) 737) 5) (get (. k nt) 720) 0))
-        (nums-put k (+% h 512))
+        (nums-put k (+% h 512)) (pw64 (+% h 88) (world-now))
         (pw64 (+% h 56) (hw-time)) (pw64 (+% h 64) (rtc-ns))
         (pw64 (+% h 8) (hand-sum h)) (pw64 h 3544443331983993195)
         (next-go p n h))))))
@@ -953,7 +956,7 @@
     (if (= h 0) false
       (region x (let ((w (new-arr x 1144 (the u64 0))))
         (do (loop ((i (the u64 0))) (if (>= i 1144) () (do (set-at w i (pr64 (+% h (+ 512 (* 8 i))))) (recur (+ i 1)))))
-            (world-nums k w) true)))))))
+            (if (world-nums k w (form-of h)) () (form-bad)) true)))))))
 (publish (defn hand-end
   :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((h (info 47)))
@@ -1006,7 +1009,7 @@
                 (harts-stop k kic tmp)
                 (set-at (. k nt) 764 (if try? 1 2)) (set-at (. k nt) 710 0)
                 (loop ((i (the u64 0))) (if (>= i 64) () (do (pw64 (+% h (* 8 i)) 0) (recur (+ i 1)))))
-                (nums-put k (+% h 512))
+                (nums-put k (+% h 512)) (pw64 (+% h 88) (world-now))
                 (pw64 (+% h 16) nh) (pw64 (+% h 56) (hw-time))
                 (pw64 (+% h 8) (hand-sum h)) (pw64 h 3544456470658771307)
                 (if try? (do (info! 43 (info 40)) (info! 44 (info 41)) (info! 45 p)) ())
@@ -1019,9 +1022,9 @@
       (if (or (!= (pr64 h) 3544456470658771307) (!= (pr64 (+% h 8)) (hand-sum h))) false
         (region x (let ((w (new-arr x 1144 (the u64 0))))
           (do (loop ((i (the u64 0))) (if (>= i 1144) () (do (set-at w i (pr64 (+% h (+ 512 (* 8 i))))) (recur (+ i 1)))))
-              (world-nums k w)
+              (if (world-nums k w (form-of h)) () (form-bad))
               ; what belongs to the machine too: it is the same machine, and all of it runs
-              (loop ((i (the u64 0))) (if (>= i 1024) () (do (set-at (. k nt) i (get w (+ 116 i))) (recur (+ i 1)))))
+              (loop ((i (the u64 0))) (if (>= i 1024) () (do (if (= (nt-own? i) 0) () (set-at (. k nt) i (get w (+ 116 i)))) (recur (+ i 1)))))
               (set! (. k nhart) (pr64 (+% h 16)))
               ; a processor that was given up (hart-gone) still runs what it ran: it is not free
               (loop ((i (the u64 1))) (if (or (>= i 4096) (>= i (deref (. k nhart)))) () (do (if (= (hw-hart i) 18446744073709551615) (set-at (. k hs) i 1152921504606846976) ()) (recur (+ i 1)))))
