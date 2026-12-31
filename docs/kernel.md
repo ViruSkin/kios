@@ -103,12 +103,17 @@ the definition — and if `kic` accepts it, that library is the world: `/world.k
 program may write. A definition of a name the session has takes the place of the old one, and the whole session is
 compiled again onto `/lib.kil`, so what uses it is checked and compiled anew; if anything is said against it, the
 world stays as it was. `:forget NAME` makes it again without that definition, which is refused while something uses
-it; the kernel then says what does (`sq is used by: quad`). A name of the library cannot be defined again while the library has a macro
-(`E-MACRO-NAME`: Ki 0.80.0; without macros the session's would hide the library's).
+it; the kernel then says what does (`sq is used by: quad`). A definition of a name of the library is the session's alone: what the library itself calls by that name stays.
 
 `(tx DEF DEF ...)` takes a group of definitions together or not at all: those of a name the session has take the places of the old ones, the others are new, and the session is compiled
 once, with all of them in it. So a function may change its parameters or its effects together with everything that calls it. If anything is said against it, nothing has changed. In a group
 there are definitions only, each name once.
+
+`(lib DEF DEF ...)` changes the library itself, while everything runs: the definitions take the places of those of the same names in its text (`/lib.ki`), new ones are added, and `kic` compiles
+the library again beside the one there is, then the session on it. Only when both are accepted is it the library, and what in it calls a changed function calls the new one. Until then, and if
+anything is said against it, nothing has changed. The services go over to it by themselves ([services](services.md#new-code-and-nothing-stops)). `(lib)` alone gives back the library that came with the
+system. What was changed is in `/lib.own`, and is there again after a loss of power; a system with another library (an update) begins with its own, and `(machine)` says that the changes are not in it:
+they belong into its sources by then.
 
 ```
 ki> (defn sq :in ((x u64)) :out (r u64) :eff () :body (* x x))
@@ -191,7 +196,7 @@ another may take its place (`(model "NAME")`).
 | 0x80000000 | the code of the kernel: frozen, read and run only |
 | 0x80200000 | the kernel's arrays, values, boxes (as `kic` lays out a program with no OS) |
 | 0xC2000000 | `kic`, put there by qemu: frozen, read only (to 0xC3000000) |
-| 0xC2400000 | the library of the sessions (`out/lib.kil`), put there by qemu: frozen |
+| 0xC2400000 | the library of the sessions and its text (`out/lib.bin`: `/lib.kil`, `/lib.ki`), put there by qemu: frozen |
 | 0xC2380000 | the roots of trust (`out/roots.bin`), put there by qemu: frozen |
 | 0xC23C0000 | the files of Ki that `kic` reads beside a program (`/lib/linux-start.ki` and others; the second half of `out/roots.bin`): frozen |
 | 0xC3000000 | the rings and buffers of virtio-net |

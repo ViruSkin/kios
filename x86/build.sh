@@ -31,5 +31,6 @@ python3 x86/overlay.py out/kernel.ki kernel/x86/over.ki kernel/x86/pc.ki drivers
   fi
 ) & c=$!
 wait $a; wait $b; wait $c
+python3 tools/libbin.py out/x86/lib.kil out/lib.ki out/x86/lib.bin
 KIC=$kic sh x86/pack.sh
 ls -l out/x86/kios.efi | cut -d' ' -f5-

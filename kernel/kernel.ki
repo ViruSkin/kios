@@ -473,7 +473,7 @@
 ; that, 13 when it was started, 14 how many times again; 15 1 if its output did not fit into the memory, 16 the file of its output, 17 that of its form, 18 when it began, 19 1 if its
 ; form names no definition of the session, 20 when it is to be ended (0: never; 1: it was asked for), 21 1 if it is a definition that waits for another; from 32 on the name of a service, 0-ended.
 ; New code of a service (serv-over): 22 of the job it is compiled in, the job of the service + 1 (its state is 9 when it is compiled and waits for the program that runs); 23 that new code is wanted: 1 when the program
-; that runs lets it (a definition or the system changed), 2 at once (it was asked for); 24 1 if the last one did not compile.
+; that runs lets it (a definition or the system changed), 2 at once (it was asked for); 24 1 if the last one did not compile. 25, of a change of the library: 1 it is compiled, 2 the session is, on it (lib-next).
 ; nt 672: how many places for jobs were given out; none is 2^32 - 1.
 
 (publish (defn tab-at :doc "Where word i of the table told by the words at d lies; 0 if it has none there yet." :in ((d u64) (i u64)) :out (a u64) :eff (dev) :total true
@@ -1800,14 +1800,39 @@
 
 (publish (defn blk-sync :doc "What was written is on the disk for good (this disk has no cache of its own that qemu tells of)." :rgn (r) :in ((k (&! r kst))) :out (ok bool) :eff (dev div) :body true))
 
-(publish (defn lib-mark
-  :doc "The mark of /lib.kil (FNV-1a of its bytes at 0xC2400000), 0 if there is none."
+; The library may be changed while the machine runs: (lib DEF ...), lib-start. What came with the system lies at 0xC2400000 (/lib.kil, then its text, /lib.ki); of one that was changed
+; the files are /lib.own.kil and /lib.own.ki, nt 760 and 761 (0: it is not changed), and programs that open /lib.kil and /lib.ki are given these (lib-seen). nt 763: the file /lib.kil of the system. nt 762: the /lib.own.kil before,
+; which a compiler may still read. /lib.own: a line with the mark of the library of the system it was made of (lib-mark0), then what was changed, as it was given.
+(publish (defn lib-mark0
+  :doc "The mark of the library that came with the system (FNV-1a of its bytes at 0xC2400000), 0 if there is none."
   :rgn (r) :in ((k (& r kst))) :out (h u64) :eff (dev div)
   :body (let ((lib (the u64 3258974208)))
     (if (or (!= (get (. k g) 14) 1) (!= (pk64 lib) 54298745268587)) 0
       (let ((n (pk64 (+ lib 8))))
         (loop ((i (the u64 0)) (h (the u64 14695981039346656037))) :dec ((- n i))
           (if (>= i n) h (recur (+ i 1) (*% (bit-xor h (pk8 (+ lib i))) 1099511628211)))))))))
+
+(publish (defn lib-mark :doc "The mark of the library there is now: that of the system, or the changed one's." :rgn (r) :in ((k (& r kst))) :out (h u64) :eff (dev div)
+  :body (let ((f (get (. k nt) 760)))
+    (if (= f 0) (lib-mark0 k)
+      (let ((n (file-len k f)))
+        (loop ((i (the u64 0)) (h (the u64 14695981039346656037))) :dec ((- n i))
+          (if (>= i n) h (recur (+% i 1) (*% (bit-xor h (file-byte k f i)) 1099511628211)))))))))
+(publish (defn lib-of :doc "The mark in the first line of /lib.own: of which library the changes are; 0 if there is no such file." :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (h u64) :eff (dev div)
+  :body (let ((e (loop ((i (the u64 0))) (if (>= i 8) i (do (s8 tmp i (cast u64 (get "/lib.own" i))) (recur (+% i 1)))))))
+    (do (s8 tmp e 0)
+      (let ((f (file-find k tmp 0)))
+        (if (= f 0) 0
+          (loop ((i (the u64 1)) (v (the u64 0))) (let ((c (file-byte k f i))) (if (or (< c 48) (> c 57)) v (recur (+% i 1) (+% (*% v 10) (-% c 48))))))))))))
+(publish (defn lib-back
+  :doc "At the start: the library that was changed is the one there is, if this system has the library the changes were made of. With another one they are left aside: /lib.own says what they were."
+  :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div)
+  :body (let ((m (lib-of k tmp)))
+    (do (set-at (. k nt) 760 0) (set-at (. k nt) 761 0)
+      (if (or (= m 0) (!= m (lib-mark0 k))) ()
+        (let ((a (file-named k "/lib.own.kil" tmp false)) (b (file-named k "/lib.own.ki" tmp false)))
+          (if (or (= (file-len k a) 0) (= (file-len k b) 0)) ()
+            (do (fw! k a 35 3) (fw! k b 35 3) (set-at (. k nt) 760 a) (set-at (. k nt) 761 b)))))))))
 
 (publish (defn disk-put-file
   :doc "Write the bytes of file f from byte at0 on (a multiple of 512) to the disk, where the file begins at sector s0, each piece through 0xC3100000: the sector after them, 2^64 - 1 if the disk failed."
@@ -2804,6 +2829,9 @@
 (publish (defn one-free? :doc "Does a slot wait for a connection to the socket l that listens (word 101)?" :rgn (r) :in ((k (& r kst)) (l u64)) :out (y bool) :eff (dev) :total true
   :body (loop ((s (get (. k nt) 687)) (left (the u64 4294967295))) :dec (left)
     (if (or (= s 0) (= left 0)) false (if (and (= (pw s 0) 1) (= (pw s 101) (+% l 4294967297))) true (recur (pw s 89) (- left 1)))))))
+(publish (defn lib-seen :doc "File f, or, if it is the library of the system or its text and that was changed, the changed one (its name is in tmp)." :rgn (r g) :in ((k (& r kst)) (f u64) (tmp (& g (arr u8)))) :out (g u64) :eff (dev) :total true
+  :body (if (or (= (get (. k nt) 760) 0) (!= (fw k f 35) 2)) f
+    (if (name-is-dev tmp "/lib.kil") (get (. k nt) 760) (if (name-is-dev tmp "/lib.ki") (get (. k nt) 761) f)))))
 (publish (defn sys-open
   :doc "openat(dirfd, path, flags, mode): a file of fs by the name at path (/proc/self/exe: the file of the program) (created with O_CREAT, emptied with O_TRUNC), or a connection of TCP (/net/tcp/A.B.C.D/PORT), a port to listen at (/net/listen/PORT; -98, EADDRINUSE, if a program does) or the next connection that came there (/net/accept/PORT; -22 if nothing listens), or one that has waited 5 s (/net/waited/PORT); /dev/low: 0, no file: the program gives way to others from now on (next-slot), /dev/usual: no more; /dev/until/T: 0, no file, when the time T has come (2^63 + 2 before: the process sleeps until then): its number from 3, or -2 (ENOENT), -24 (EMFILE); 2^63 if the process must wait."
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (fd u64) :eff (dev) :total true
@@ -2904,7 +2932,7 @@
                 (do (fset k (*% 3 fd) (fd-is 1 sk)) (fset k (+% (*% 3 fd) 1) 0) (fset k (+% (*% 3 fd) 2) 1) fd))))
         (if (and (key-path? tmp) (not (key-ok? k tmp flags))) (-% 0 13)
       ; /proc/self/exe is the file the program was loaded from (kic reads its own header there)
-      (let ((f0 (if (self-exe tmp) (get (. k m) 2) (file-find k tmp 0))))
+      (let ((f0 (if (self-exe tmp) (get (. k m) 2) (lib-seen k (file-find k tmp 0) tmp))))
         (let ((f (if (and (= f0 0) (!= (bit-and flags 64) 0)) (file-new k tmp 0) f0)))
           (if (= f 0) (-% 0 (the u64 (if (= (bit-and flags 64) 0) 2 28)))
           (if (and (frozen? k f) (!= (bit-and flags 515) 0)) (-% 0 30) (if (and (!= (bit-and flags 512) 0) (file-seen? k f)) (-% 0 16)
@@ -3760,8 +3788,8 @@
                  (if (= more 0) e
                    (let ((e2 (put-str a (put-num a (put-str a e " /j") j) ".ki")))
                      (let ((e3 (if (= more 1) e2 (put-str a (put-num a (put-str a e2 " /j") j) (if (= more 3) ".kil lib" ".out")))))
-                       (if (= (get (. k g) 14) 1)
-                         (put-str a e3 (if (and (and (= (get (. k g) 15) 1) (not (and (= more 2) (= (bit-and (jj k j 7) 4) 4)))) (not (and (= more 3) (= (bit-and (jj k j 7) 1) 1)))) " with /world.kil" " with /lib.kil"))
+                       (if (and (= (get (. k g) 14) 1) (!= (jj k j 25) 1))
+                         (put-str a e3 (if (= (jj k j 25) 2) " with /lib.next.kil" (if (and (and (= (get (. k g) 15) 1) (not (and (= more 2) (= (bit-and (jj k j 7) 4) 4)))) (not (and (= more 3) (= (bit-and (jj k j 7) 1) 1)))) " with /world.kil" " with /lib.kil")))
                          e3)))))))
         (let ((n2 (min2 n 256))) (let ((p (spawn k f a n2)))
           (if (= p 0) false
@@ -3788,25 +3816,25 @@
           (do (if (= (deref (. k fg)) 4294967295) (do (os-put 13) (os-put 10)) ()) (say "[") (say-num (jj k j 3)) (say "] ")))))
 
 (publish (defn lib-is
-  :doc "Are the bytes at the physical address a those of the string s?"
-  :rgn (c) :in ((a u64) (s (& c str))) :out (y bool) :eff (dev div)
-  :body (loop ((j (the u64 0))) :dec ((- (len s) j)) (if (>= j (len s)) true (if (= (pk8 (+ a j)) (cast u64 (get s j))) (recur (+ j 1)) false)))))
+  :doc "Are the bytes of file f from a on those of the string s?"
+  :rgn (r c) :in ((k (& r kst)) (f u64) (a u64) (s (& c str))) :out (y bool) :eff (dev div)
+  :body (loop ((j (the u64 0))) :dec ((- (len s) j)) (if (>= j (len s)) true (if (= (file-byte k f (+ a j)) (cast u64 (get s j))) (recur (+ j 1)) false)))))
 
 (publish (defn say-mods
-  :doc "The modules of /lib.kil as its heads (at 0xC2400000) mark them, each beginning with (publish (defn module-NAME: library: then NAME and how many definitions, for each."
+  :doc "The modules of /lib.kil as its heads mark them, each beginning with (publish (defn module-NAME: library: then NAME and how many definitions, for each."
   :rgn (r) :in ((k (& r kst))) :out (u unit) :eff (dev div fs)
-  :body (let ((lib (the u64 3258974208)))
-    (if (or (!= (get (. k g) 14) 1) (!= (pk64 lib) 54298745268587)) ()
-      (let ((ho (+ lib (pk64 (+ lib 24)))))
-        (let ((he (+ ho (pk64 (+ lib 32)))))
+  :body (let ((f (if (= (get (. k nt) 760) 0) (get (. k nt) 763) (get (. k nt) 760))))
+    (if (or (!= (get (. k g) 14) 1) (= f 0)) ()
+      (let ((ho (rd64 k f 24)))
+        (let ((he (+ ho (rd64 k f 32))))
           (do (say "library:")
               (let ((cnt (loop ((i ho) (cnt (the u64 0)) (any false)) :dec ((- he i))
                            (if (>= i he) cnt
-                             (if (and (or (= i ho) (= (pk8 (- i 1)) 10)) (= (pk8 i) 40))
-                               (if (lib-is i "(publish (defn module-")
+                             (if (and (or (= i ho) (= (file-byte k f (- i 1)) 10)) (= (file-byte k f i) 40))
+                               (if (lib-is k f i "(publish (defn module-")
                                  (do (if any (do (os-put 32) (say-num cnt) (os-put 44)) ())
                                      (os-put 32)
-                                     (loop ((j (+ i 22))) (let ((c (pk8 j))) (if (or (= c 32) (>= j he)) () (do (os-put c) (recur (+ j 1))))))
+                                     (loop ((j (+ i 22))) (let ((c (file-byte k f j))) (if (or (= c 32) (>= j he)) () (do (os-put c) (recur (+ j 1))))))
                                      (recur (+ i 1) 0 true))
                                  (recur (+ i 1) (+ cnt 1) any))
                                (recur (+ i 1) cnt any))))))
@@ -4018,12 +4046,47 @@
   :body (let ((j (job-new k 1 true)) (n (get (. k g) 9)))
     (if (= j 4294967295) () (do (set! (. k fg) j)
       (region h (let ((old (new-arr h (+ n 1) (the u8 0))) (src (new-arr h (+ (* n 2) 64) (the u8 0)))) (do (file-arr k (get (. k nt) 674) old n) (let ((m (if (< mode 8) n (eff-wide old n src)))) (if (< mode 8) (world-job k kic j old n (+ mode 16) tmp) (world-job k kic j src m mode tmp)))))))))))
+(publish (defn lib-name :doc "File /jN and the ending of job j is named s now, the kernel's; what had that name is no more." :rgn (r a g) :in ((k (&! r kst)) (f u64) (s (& a str)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div)
+  :body (let ((old (file-call k f s tmp))) (do (if (or (= old 0) (= old f)) () (file-gone k old)) (fw! k f 35 3) (fw! k f 40 0) (fw! k f 42 0)))))
+(publish (defn lib-no :doc "The library stays as it was: what was made of a change is gone, and job j is done." :rgn (r g) :in ((k (&! r kst)) (j u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs)
+  :body (do (file-gone k (file-named k "/lib.next.kil" tmp false)) (file-gone k (file-named k "/lib.next.ki" tmp false)) (file-gone k (file-named k "/lib.next" tmp false))
+            (job-say k j) (ksay k "the library stays as it was") (kput k 10) (job-end k j))))
+(publish (defn lib-done
+  :doc "The new library (/lib.next.kil) and the session on it are compiled: it is the library now. The services go over to it by themselves (g 18: 4). /lib.next, what was given, goes to the end of /lib.own; with nothing given the library is that of the system again."
+  :rgn (r g) :in ((k (&! r kst)) (j u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (let ((a (file-named k "/lib.next.kil" tmp false)) (b (file-named k "/lib.next.ki" tmp false)) (c (file-named k "/lib.next" tmp false)) (mine (file-named k "/lib.own" tmp false)))
+    (do (file-gone k (get (. k nt) 762)) (set-at (. k nt) 762 0)
+      (if (= (file-len k c) 0)
+        (do (set-at (. k nt) 762 (get (. k nt) 760)) (file-gone k (get (. k nt) 761)) (file-gone k a) (file-gone k b) (file-gone k c) (file-gone k mine)
+            (set-at (. k nt) 760 0) (set-at (. k nt) 761 0))
+        (do (let ((was (file-call k a "/lib.own.kil" tmp))) (set-at (. k nt) 762 was)) (fw! k a 40 0)
+            (lib-name k b "/lib.own.ki" tmp)
+            (region h (let ((line (new-arr h 32 (the u8 0))))
+              (if (= (get (. k nt) 760) 0) (let ((ok (file-set k mine line (put-str line (put-num line (put-str line 0 ";") (lib-mark0 k)) "\n")))) ()) ())))
+            (let ((ok (file-app k mine (file-len k mine) c))) ())
+            (fw! k mine 35 3) (fw! k mine 40 0) (fw! k mine 42 0) (file-gone k c)
+            (set-at (. k nt) 760 a) (set-at (. k nt) 761 b)))
+      (set-at (. k nt) 604 (lib-mark k)) (set-at (. k g) 18 4)
+      (files-changed k) (soon k true)
+      (job-say k j) (ksay k "ok, the library is changed: the services go over to it") (kput k 10) (job-end k j)))))
+(publish (defn lib-next
+  :doc "A step of a change of the library (lib-start) in job j ended with code: the library is compiled, then the session on it; only when both are is anything changed."
+  :rgn (r g) :in ((k (&! r kst)) (j u64) (code u64) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (if (!= code 0) (lib-no k j tmp)
+    (if (= (jj k j 25) 2) (do (world-take k j tmp) (lib-done k j tmp))
+      (let ((src (job-file k j false tmp false)) (kil (let ((e (put-str tmp (put-num tmp (put-str tmp 0 "/j") j) ".kil"))) (do (s8 tmp e 0) (file-find k tmp 0)))) (n (get (. k g) 9)))
+        (if (not (file? kil)) (lib-no k j tmp)
+          (do (lib-name k src "/lib.next.ki" tmp) (lib-name k kil "/lib.next.kil" tmp)
+              (if (= n 0) (lib-done k j tmp)
+                (do (jj! k j 0 1) (jj! k j 25 2)
+                    (if (and (file-app k (job-file k j false tmp true) 0 (get (. k nt) 674)) (job-run k j kic (arch) 3 tmp)) () (do (ksay k "no memory\n") (lib-no k j tmp))))))))))))
 (publish (defn job-next
   :doc "Process p of job j ended: the next step of the job. A check that passed makes /jN.ki the session; a program compiled is run; the value of a program run is said."
   :rgn (r g) :in ((k (&! r kst)) (j u64) (p u64) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((code (pw p 8)) (st (jj k j 0)))
     (do (pw! p 0 0) (jj! k j 1 0)
       (if (= (jj k j 8) 1) (serv-next k j code tmp)
+      (if (and (= st 1) (!= (jj k j 25) 0)) (lib-next k j code kic tmp)
       (if (= st 1)
         (do (if (= code 0)
               ; word 7 of the job: 0 a new definition (/jN.ki is it alone), 1 the session made again (/jN.ki is all of it), 5 the same for a new system, 2 checked only (no library)
@@ -4047,7 +4110,7 @@
           (if (job-run k j (job-file k j true tmp false) "a.out" 0 tmp) (jj! k j 0 3) (job-fail k j "no memory for the program")))
       (do (if (< code 9223372036854775808) (do (job-say k j) (ksay k "= ") (knum k code) (kput k 10)) ())
           (if (or (= (jj k j 2) 1) (= (jj k j 4) 1)) () (prompt k))
-          (job-end k j)))))))))
+          (job-end k j))))))))))
 
 
 
@@ -4059,9 +4122,9 @@
 (publish (defn def-word? :doc "Is w (head-word) the head of a definition?" :in ((w u64)) :out (y bool) :eff () :total true
   :body (or (= w 29400294205060464) (= w 1852204388) (= w 28552639593997668) (= w 121437607458917) (= w 8030590355653420388) (= w 27977556341187940) (= w 7020387676518245732) (makes-defs? w))))
 (publish (defn is-def
-  :doc "Is the form fm[0..n) a definition (publish, defn, deftype, extern, defmacro, defspec, deflemma, deflive, defkind), or a group of them (tx)?"
+  :doc "Is the form fm[0..n) a definition (publish, defn, deftype, extern, defmacro, defspec, deflemma, deflive, defkind), or a group of them (tx, lib)?"
   :rgn (g) :in ((fm (& g (arr u8))) (n u64)) :out (b bool) :eff (div)
-  :body (let ((w (head-word fm n))) (or (= w 30836) (def-word? w)))))
+  :body (let ((w (head-word fm n))) (or (or (= w 30836) (= w 6449516)) (def-word? w)))))
 
 (publish (defn names-sess :doc "Does the form fm[0..n) name a definition of the session (its strings aside)?" :rgn (g h) :in ((sess (& g (arr u8))) (ns u64) (fm (& h (arr u8))) (n u64)) :out (y bool) :eff (div)
   :body (loop ((i (the u64 0)) (q false)) :dec ((- n i))
@@ -4137,6 +4200,22 @@
                 (if (loop ((i (the u64 0))) (if (>= i c) true (if (= (get ix (+% (*% i 4) 3)) 0) (recur (+% i 1)) false)))
                   (world-job k kic j src (group-new fm ix c false src (group-new fm ix c true src 0)) 0 tmp)
                   (world-job k kic j src m 1 tmp))))))))))))))
+(publish (defn lib-start
+  :doc "Job j does (lib DEF DEF ...): these definitions take the places of those of the library of the same names, or are new in it, and the library is compiled again beside the one there is, then the session on it (lib-next). Nothing waits for it, and nothing is changed if anything is said against it. (lib) alone: the library as it came with the system."
+  :rgn (r g f) :in ((k (&! r kst)) (kic u64) (j u64) (fm (& f (arr u8))) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (region h (let ((ix (new-arr h (+% (/ n 2) 8) (the u64 0))) (first (file-named k "/lib.ki" tmp false)))
+    (let ((c (group-read fm n ix)))
+      (if (or (!= (get (. k g) 14) 1) (= (file-len k first) 0)) (job-fail k j "lib: this system came without the text of its library")
+      (if (= c 18446744073709551615) (job-fail k j "lib: it takes definitions, each with its name, and nothing else")
+      (if (= c 18446744073709551614) (job-fail k j "lib: two of the definitions have one name")
+        (let ((f (if (or (= c 0) (= (get (. k nt) 760) 0)) first (get (. k nt) 761))))
+          (let ((ns (file-len k f)))
+            (let ((old (new-arr h (+% ns 1) (the u8 0))) (src (new-arr h (+% (+% ns (*% n 2)) 1024) (the u8 0))))
+              (do (file-arr k f old ns)
+                (let ((m (if (= c 0) (put-arr src 0 old ns) (group-src old ns fm ix c src))) (what (file-named k "/lib.next" tmp true)))
+                  (if (not (and (file-set k (job-file k j false tmp true) src m) (file-set k what src (if (= c 0) 0 (put-str src (put-arr src 0 fm n) "\n"))))) (job-fail k j "no memory for the text")
+                    (do (jj! k j 0 1) (jj! k j 7 1) (jj! k j 25 1)
+                        (if (job-run k j kic (arch) 3 tmp) () (job-fail k j "no memory for the compiler")))))))))))))))))
 (publish (defn start-form
   :doc "Job j does the form fm[0..n): a definition is checked by kic (and kept in the session if it passes), an expression made the result of main, compiled by kic and run."
   :rgn (r g f) :in ((k (&! r kst)) (kic u64) (j u64) (fm (& f (arr u8))) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
@@ -4434,7 +4513,7 @@
 (publish (defn build-say :doc "The line build: of the image, by which an update knows what is newer. On this machine: none." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs) :body ()))
 (publish (defn kip :doc "An IPv4 address into the answer of the form." :rgn (r) :in ((k (&! r kst)) (ip u64)) :out (u unit) :eff (dev div fs)
   :body (do (knum k (bit-and (shr ip 24) 255)) (kput k 46) (knum k (bit-and (shr ip 16) 255)) (kput k 46) (knum k (bit-and (shr ip 8) 255)) (kput k 46) (knum k (bit-and ip 255)))))
-(publish (defn mach-say :doc "What (machine) says: a line NAME: VALUE each of the version, the address, the traffic, the memory, how long it is up." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
+(publish (defn mach-say :doc "What (machine) says: a line NAME: VALUE each of the version, the address, the traffic, the memory, how long it is up." :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs)
   :body (let ((ip (get (. k nt) 6)))
     (do (ksay k "kios: ") (ksay k (release)) (kput k 10) (build-say k) (ksay k "address: ") (if (= (get (. k nt) 0) 0) (ksay k "no network card")
           (do (kip k ip) (if (= (get (. k nt) 720) 0) () (do (ksay k ", ") (kip k (get (. k nt) 722))))
@@ -4443,11 +4522,14 @@
         (ksay k "\nconnections: ") (knum k (get (. k nt) 683))
         (ksay k "\njobs: ") (knum k (loop ((j (the u64 0)) (c (the u64 0))) :dec ((- 4294967295 j)) (if (or (>= j 4294967295) (>= j (jobs k))) c (recur (+ j 1) (if (= (jj k j 0) 0) c (+% c 1))))))
         (ksay k "\nfree memory, MiB: ") (knum k (shr (deref (. k nfree)) 8)) (ksay k "\njournal, records: ") (knum k (jn k 7)) (ksay k "\njournal, MiB: ") (knum k (shr (jn k 2) 20)) (ksay k "\njournal, room on the disk, MiB: ") (knum k (shr (-% (jx k 8) (+% 262144 (jn k 2))) 20)) (ksay k "\njournal, in memory, MiB: ") (knum k (shr (jx k 17) 4)) (ksay k " of ") (knum k (shr (jx k 1) 4))
-        (if (and (= (get (. k nt) 604) 0) (!= (get (. k g) 9) 0)) (ksay k "\nsession: NOT on the library of this system: its definitions do not compile there") ()) (ksay k "\nup, seconds: ") (knum k (/ (hw-time) 10000000)) (kput k 10)))))
+        (if (and (= (get (. k nt) 604) 0) (!= (get (. k g) 9) 0)) (ksay k "\nsession: NOT on the library of this system: its definitions do not compile there") ())
+        (if (!= (get (. k nt) 760) 0) (ksay k "\nlibrary: changed since it came with the system: /lib.own")
+          (let ((m (lib-of k tmp))) (if (= m 0) () (ksay k "\nlibrary: as it came with the system; the changes in /lib.own were made to another one and are NOT in it"))))
+        (ksay k "\nup, seconds: ") (knum k (/ (hw-time) 10000000)) (kput k 10)))))
 (publish (defn serv-do
   :doc "The form fm[0..n) about the services: (service NAME EXPR) or (service NAME :every SECONDS EXPR) puts one in /services.ki (in place of the one of that name) and starts it, (service NAME) takes it away, (services) lists them, (service-log NAME) says the last of the output of one. What it says goes where kput does (out)."
   :rgn (r g h) :in ((k (&! r kst)) (w u64) (fm (& h (arr u8))) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
-  :body (if (= w 32776860189549938) (restart k tmp) (if (= w 7378707576612417392) (power-off k) (if (= w 1885693291) (keep k tmp) (if (= w 28550371649741165) (mach-say k) (if (mach-word w) (machine-do k w fm n tmp)
+  :body (if (= w 32776860189549938) (restart k tmp) (if (= w 7378707576612417392) (power-off k) (if (= w 1885693291) (keep k tmp) (if (= w 28550371649741165) (mach-say k tmp) (if (mach-word w) (machine-do k w fm n tmp)
    (region y (let ((f0 (serv-file k tmp))) (let ((m (file-len k f0)))
     (let ((src (new-arr y (+ (+ m n) 16) (the u8 0))))
     (do (file-arr k f0 src m)
@@ -4573,7 +4655,7 @@
     (if (serv-word w) (do (out-job k j) (serv-do k w fm n tmp) (set! (. k out) 4294967295) (job-end k j))
     (if (and (> n 7) (and (= (gb fm 0) 58) (and (= (gb fm 1) 102) (= (gb fm 2) 111))))      ; :forget NAME
       (let ((s (skip-blank fm 7 n))) (forget-start k kic j fm (+% (shl s 32) (-% (sym-stop fm s n) s)) tmp))
-      (let ((fv (forget-name fm n))) (if (!= fv 0) (forget-start k kic j fm fv tmp) (if (= w 30836) (start-group k kic j fm n tmp) (start-form k kic j fm n tmp))))))))))
+      (let ((fv (forget-name fm n))) (if (!= fv 0) (forget-start k kic j fm fv tmp) (if (= w 6449516) (lib-start k kic j fm n tmp) (if (= w 30836) (start-group k kic j fm n tmp) (start-form k kic j fm n tmp)))))))))))
 
 
 (publish (defn form-in :doc "The form of job j is taken from its file and begun (form-do); a definition while another is being checked waits (word 21)." :rgn (r g) :in ((k (&! r kst)) (kic u64) (j u64) (busy bool) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
@@ -4925,8 +5007,10 @@
                       (if (or (!= (pk64 lib) 54298745268587) (> (pk64 (+ lib 8)) 12582912)) (do (say "no library at 0xC2400000: each session starts empty") (os-put 10))
                         (let ((n (pk64 (+ lib 8))) (lf (file-frozen k "/lib.kil" tmp lib (pk64 (+ lib 8)))))
                           (if (not (file? lf)) (do (say "no room for /lib.kil") (os-put 10))
-                            (do (set-at (. k g) 14 1)
+                            (do (set-at (. k g) 14 1) (set-at (. k nt) 763 lf)
                                 (if hand () (do (set-at (. k g) 9 0) (file-cut k (get (. k nt) 674) 0)))
+                                ; its text, behind it: "kilibsrc", how long; from the next page on the text
+                                (let ((s (+% lib (bit-and (+% n 4095) 18446744073709547520)))) (if (!= (pk64 s) 7165916823612582251) () (let ((z (file-frozen k "/lib.ki" tmp (+% s 4096) (pk64 (+% s 8))))) ())))
                                 (say "lib.kil: ") (say-num n) (say " bytes, ") (say-num (pk64 (+ lib 40))) (say " functions") (os-put 10))))))
                     ; the roots of trust, put at 0xC2380000 by qemu (out/roots.bin from roots.pem: "kiroots1", their length, then the
                     ; certificates in DER one after another): the file /etc/roots.der, which tls-start checks the servers' certificates against
@@ -4939,7 +5023,7 @@
                     (update-take k tmp)
                     (if hand () (model-take k tmp))
                     ; the disk (virtio-blk): the last snapshot of the world, if there is one, taken back
-                    (let ((mark (get (. k nt) 604))) (do (set-at (. k nt) 604 (lib-mark k))
+                    (let ((mark (get (. k nt) 604))) (do (if hand (lib-back k tmp) ()) (set-at (. k nt) 604 (lib-mark k))
                     (let ((disk (blk-init k)))
                     (let ((back (let ((b (if (and disk (not hand)) (pause-back k) 0))) (do (dev-share k) b))))
                     ; the world as it stood when the power went off, or what files and journals there are
@@ -4951,7 +5035,8 @@
                           (sched k f tmp 100000))
                     (if (!= back 0) (do (jour-grow k) (sched k (- back 1) tmp 100000))
                     (let ((st (if disk (restore k tmp) 9)))
-                      (do (if (= st 9) (say "disk: none (the world is not kept)")
+                      (do (if (= st 9) () (do (lib-back k tmp) (if (= (get (. k nt) 760) 0) () (set-at (. k nt) 604 (lib-mark k)))))
+                          (if (= st 9) (say "disk: none (the world is not kept)")
                             (do (say "disk: ") (say-num (/ (get (. k nt) 602) 2048)) (say " MiB")
                                 (if (= st 0) (say ", no snapshot yet")
                                 (if (= st 3) (say ", its snapshot is broken: not taken")

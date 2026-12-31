@@ -20,6 +20,6 @@ fi
 disk=${KIOS_DISK:-disk.img}
 [ -f "$disk" ] || truncate -s 256M "$disk"
 exec qemu-system-riscv64 -M virt -bios none -m ${mem}M -smp ${KIOS_HARTS:-4} -nographic -kernel out/kernel \
-  -device loader,file=out/kic,addr=0xC2000000,force-raw=on -device loader,file=out/lib.kil,addr=0xC2400000,force-raw=on -device loader,file=out/roots.bin,addr=0xC2380000,force-raw=on \
+  -device loader,file=out/kic,addr=0xC2000000,force-raw=on -device loader,file=out/lib.bin,addr=0xC2400000,force-raw=on -device loader,file=out/roots.bin,addr=0xC2380000,force-raw=on \
   -global virtio-mmio.force-legacy=false -netdev user,id=n0,hostfwd=tcp:127.0.0.1:${KIOS_WEB:-8088}-:80,hostfwd=tcp:127.0.0.1:${KIOS_HTTPS:-8443}-:443${model:+,hostfwd=tcp:127.0.0.1:${KIOS_LLAMA:-8089}-:8080} -device virtio-net-device,netdev=n0 -device virtio-rng-device \
   -drive file="$disk",if=none,format=raw,id=d0 -device virtio-blk-device,drive=d0 "$@"
