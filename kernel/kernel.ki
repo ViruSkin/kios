@@ -2832,7 +2832,7 @@
           ; /net/accept/PORT: the next connection that came there (it waits for one); /net/waited/PORT: one nobody took for as many ms as the flags say (0: 5 s), while none waits for a connection there
           (if (= fd 4294967295) (-% 0 23)
             (let ((w (port-path tmp "/net/waited/")) (l (sock-of k 0 0 (if (!= (port-path tmp "/net/waited/") 0) (port-path tmp "/net/waited/") (port-path tmp "/net/accept/")))) (age (if (= flags 0) 50000000 (*% flags 10000))))
-            (let ((sk (if (= w 0) (sock-take k (port-path tmp "/net/accept/") 0) (if (and (!= l 4294967295) (one-free? k l)) 4294967295 (sock-take k w age)))))
+            (let ((sk (if (= w 0) (sock-take k (port-path tmp "/net/accept/") 0) (if (and (and (!= l 4294967295) (or (= (pw (grp k) 85) 0) (= (pw (grp k) 85) 18446744073709551614))) (one-free? k l)) 4294967295 (sock-take k w age)))))
               (if (= sk 4294967294) (do (pw! (deref (. k cur)) 101 0) (-% 0 22))      ; it waits no more: else it would count as one that is free (one-free?)
               (if (= sk 4294967295)
                 (if (= w 0) (do (set-at (. k nt) 698 (if (= l 4294967295) 0 (+% l 4294967297))) (wait-to k 0))

@@ -3,6 +3,10 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.14.2 (2026-12-31)
+
+- A server that gave its port to its new code ends when its last connection does. One of its threads went on waiting at the port for as long as the new program had a free one.
+
 ## 0.14.1 (2026-12-31)
 
 - A service that is a driver and listens at a port too is not started a second time beside the one that runs, as 0.14.0 did when its code changed: two programs would have worked at one device. Its new code waits until it asks `(new-code)` or ends, or until `(service NAME EXPR)` is given again.
