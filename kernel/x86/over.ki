@@ -744,7 +744,7 @@
     (do (ksay k "build: ") (loop ((i (the u64 0))) :dec ((- 32 i)) (if (or (>= i 32) (>= i (pk64 (+ b 8)))) () (do (kput k (pk8 (+ b (+ 32 i)))) (recur (+ i 1))))) (kput k 10))))))
 (publish (defn update-take
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
-  :body (let ((b (the u64 3271032832)) (z (if (= (info 47) 0) (first-services k tmp) ())) (z2 (first-files k tmp 3268411392)) (h (+% (info 16) (* 4096 (/ (+ (info 17) 4095) 4096)))))      ; "kiupdat1", the length of the version, that of the key, 0, the version (at 32), the key (at 64)
+  :body (let ((b (the u64 3271032832)) (z (if (= (info 47) 0) (first-services k tmp) ())) (z2 (first-files k tmp 3268411392)) (z3 (let ((t (kern-text))) (if (= t 0) () (let ((f (file-frozen k "/kernel.ki" tmp (+% t 4096) (pk64 (+% t 8))))) ())))) (h (+% (info 16) (* 4096 (/ (+ (info 17) 4095) 4096)))))      ; "kiupdat1", the length of the version, that of the key, 0, the version (at 32), the key (at 64)
     (if (!= (pk64 b) 3563580289168271723) ()
       (let ((v (file-frozen k "/version" tmp (+ b 32) (min2 32 (pk64 (+ b 8))))) (f (file-frozen k "/etc/update.der" tmp (+ b 64) (min2 4032 (pk64 (+ b 16))))))
         (do (if (or (= (info 16) 0) (!= (pr64 h) 7959113338199239019) (!= (pr64 (+% h 8)) (info 17))) ()
@@ -924,6 +924,13 @@
                   (if (or (< a 3254779904) (>= a 3271557120)) ()
                     (let ((f (frame k))) (if (= f 0) () (do (mem-cp a f 4096) (po64 (+% t (* 8 i)) (bit-or (bit-and v 9223372036854779647) (+% f (kd)))))))))))
             (recur (+ i 1))))))))
+(publish (defn nums-put :doc "The 1144 numbers of the kernel (world-nums) to the real address w." :rgn (r) :in ((k (& r kst)) (w u64)) :out (u unit) :eff (dev div)
+  :body (do
+    (loop ((i (the u64 0))) (if (>= i 16) () (do (pw64 (+% w (* 8 i)) (get (. k m) i)) (recur (+ i 1)))))
+    (loop ((i (the u64 0))) (if (>= i 68) () (do (pw64 (+% w (* 8 (+ 16 i))) (get (. k ctx) i)) (recur (+ i 1)))))
+    (loop ((i (the u64 0))) (if (>= i 32) () (do (pw64 (+% w (* 8 (+ 84 i))) (get (. k g) i)) (recur (+ i 1)))))
+    (loop ((i (the u64 0))) (if (>= i 1024) () (do (pw64 (+% w (* 8 (+ 116 i))) (get (. k nt) i)) (recur (+ i 1)))))
+    (pw64 (+% w 9120) (deref (. k cur))) (pw64 (+% w 9128) (deref (. k fg))) (pw64 (+% w 9136) (deref (. k nfree))) (pw64 (+% w 9144) (deref (. k last))))))
 (publish (defn hand-do
   :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((p (get (. k nt) 711)) (n (get (. k nt) 712)))
@@ -936,13 +943,7 @@
         (loop ((i (the u64 0))) (if (>= i 64) () (do (pw64 (+% h (* 8 i)) 0) (recur (+ i 1)))))
         (pw64 (+% h 16) (kd)) (pw64 (+% h 24) (kword 12)) (pw64 (+% h 32) (kword 13)) (pw64 (+% h 40) (kword 14)) (pw64 (+% h 48) (kword 31))
         (pw64 (+% h 72) (if (= (kword 30) 5) (get (. k nt) 0) 0)) (pw64 (+% h 80) (if (= (get (. k nt) 737) 5) (get (. k nt) 720) 0))
-        (let ((w (+% h 512)))
-          (do
-            (loop ((i (the u64 0))) (if (>= i 16) () (do (pw64 (+% w (* 8 i)) (get (. k m) i)) (recur (+ i 1)))))
-            (loop ((i (the u64 0))) (if (>= i 68) () (do (pw64 (+% w (* 8 (+ 16 i))) (get (. k ctx) i)) (recur (+ i 1)))))
-            (loop ((i (the u64 0))) (if (>= i 32) () (do (pw64 (+% w (* 8 (+ 84 i))) (get (. k g) i)) (recur (+ i 1)))))
-            (loop ((i (the u64 0))) (if (>= i 1024) () (do (pw64 (+% w (* 8 (+ 116 i))) (get (. k nt) i)) (recur (+ i 1)))))
-            (pw64 (+% w 9120) (deref (. k cur))) (pw64 (+% w 9128) (deref (. k fg))) (pw64 (+% w 9136) (deref (. k nfree))) (pw64 (+% w 9144) (deref (. k last)))))
+        (nums-put k (+% h 512))
         (pw64 (+% h 56) (hw-time)) (pw64 (+% h 64) (rtc-ns))
         (pw64 (+% h 8) (hand-sum h)) (pw64 h 3544443331983993195)
         (next-go p n h))))))
@@ -969,6 +970,64 @@
     (if (= (info 40) 0) (info! 46 0) (do (info! 43 (info 40)) (info! 44 (info 41)) (info! 45 (info 42)) (info! 46 1)))
     (info! 40 (+% p (+ 4096 (* 4096 (/ (+ n 4095) 4096))))) (info! 41 n) (info! 47 h)
     (let ((z (hw-call 7 p n))) ()))))
+; ---- another kernel in place of this one, the machine going on (kern-start in kernel.ki). Its text lies behind that of the library ("kikernel", its length, a page later the text: tools/libbin.py)
+(publish (defn kern-text :doc "Where the text of the kernel is told, 0 if it did not come with the system." :in () :out (a u64) :eff (dev) :total true
+  :body (let ((lib (the u64 3258974208)))
+    (if (!= (pk64 lib) 54298745268587) 0
+      (let ((s (+% lib (bit-and (+% (pk64 (+% lib 8)) 4095) 18446744073709547520))))
+        (if (!= (pk64 s) 7165916823612582251) 0
+          (let ((t (+% s (+% 4096 (bit-and (+% (pk64 (+% s 8)) 4095) 18446744073709547520))))) (if (= (pk64 t) 7810770566350858603) t 0))))))))
+(publish (defn kern-mark :in () :out (h u64) :eff (dev div)
+  :body (let ((t (kern-text)))
+    (if (= t 0) 0 (let ((n (pk64 (+% t 8)))) (loop ((i (the u64 0)) (h (the u64 14695981039346656037))) (if (>= i n) h (recur (+ i 1) (*% (bit-xor h (pk8 (+% t (+% 4096 i)))) 1099511628211)))))))))
+(publish (defn kern-why
+  :rgn (r) :in ((k (&! r kst)) (f u64)) :out (w u64) :eff (dev div)
+  :body (let ((n (file-len k f)) (s (world-form)) (z (info 41)))
+    (if (or (< n 4096) (or (> n 4190208) (!= (bit-and (file-byte k f 0) 255) 127))) 1
+      (if (or (trial?) (= (info 40) 0)) 3
+        (if (= (next-place (+% 28672 (+% (bit-and (+% z 4095) 18446744073709547520) (bit-and (+% n 4095) 18446744073709547520)))) 0) 4
+          (let ((c (cast u64 (get s 0))) (m (len s)))
+            (loop ((i (the u64 0)))
+              (if (>= (+ i m) n) 2
+                (if (if (= (file-byte k f i) c) (loop ((j (the u64 1))) (if (>= j m) true (if (= (file-byte k f (+ i j)) (cast u64 (get s j))) (recur (+ j 1)) false))) false) 0 (recur (+ i 1))))))))))))
+(publish (defn kern-go
+  :rgn (r g) :in ((k (&! r kst)) (f u64) (try? bool) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (let ((why (kern-why k f)))
+    (if (or (!= why 0) (and (not try?) (= (info 46) 2))) ()
+      ; from p on: room for the system that starts again if this one fails (it cannot be put where this code runs); the new kernel; the numbers, as hand-do gives them
+      (let ((n (file-len k f)) (nr (bit-and (+% (info 41) 4095) 18446744073709547520)))
+        (let ((np (bit-and (+% n 4095) 18446744073709547520)))
+          (let ((p (next-place (+% 28672 (+% nr np)))) (nh (deref (. k nhart))))
+            (let ((q (+% p nr))) (let ((h (+% q (+% np 4096))))
+              (do
+                (loop ((i (the u64 0))) (if (>= i n) () (do (pw8 (+% q i) (file-byte k f i)) (recur (+ i 1)))))
+                (if (= (get (. k nt) 765) 0) (set-at (. k nt) 765 (code-sum)) ())
+                (save-quiet k)
+                (harts-stop k kic tmp)
+                (set-at (. k nt) 764 (if try? 1 2)) (set-at (. k nt) 710 0)
+                (loop ((i (the u64 0))) (if (>= i 64) () (do (pw64 (+% h (* 8 i)) 0) (recur (+ i 1)))))
+                (nums-put k (+% h 512))
+                (pw64 (+% h 16) nh) (pw64 (+% h 56) (hw-time))
+                (pw64 (+% h 8) (hand-sum h)) (pw64 h 3544456470658771307)
+                (if try? (do (info! 43 (info 40)) (info! 44 (info 41)) (info! 45 p)) ())
+                (info! 46 (if try? 1 0)) (info! 47 h)
+                (let ((z (hw-call 13 q n))) ())))))))))))
+(publish (defn kern-took?
+  :rgn (r) :in ((k (&! r kst))) :out (y bool) :eff (dev div fs heap (err oom))
+  :body (let ((h (info 47)))
+    (if (= h 0) false
+      (if (or (!= (pr64 h) 3544456470658771307) (!= (pr64 (+% h 8)) (hand-sum h))) false
+        (region x (let ((w (new-arr x 1144 (the u64 0))))
+          (do (loop ((i (the u64 0))) (if (>= i 1144) () (do (set-at w i (pr64 (+% h (+ 512 (* 8 i))))) (recur (+ i 1)))))
+              (world-nums k w)
+              ; what belongs to the machine too: it is the same machine, and all of it runs
+              (loop ((i (the u64 0))) (if (>= i 1024) () (do (set-at (. k nt) i (get w (+ 116 i))) (recur (+ i 1)))))
+              (set! (. k nhart) (pr64 (+% h 16)))
+              ; a processor that was given up (hart-gone) still runs what it ran: it is not free
+              (loop ((i (the u64 1))) (if (or (>= i 4096) (>= i (deref (. k nhart)))) () (do (if (= (hw-hart i) 18446744073709551615) (set-at (. k hs) i 1152921504606846976) ()) (recur (+ i 1)))))
+              (pw64 h 0) (info! 47 0)
+              (say "kernel: another one goes on, ") (say-num (/ (-% (hw-time) (pr64 (+% h 56))) 10)) (say " us") (os-put 10)
+              true))))))))
 (publish (defn restart
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((f (file-named k "/kios.next" tmp false)))
@@ -1170,7 +1229,7 @@
 (publish (defn keep
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((a (kword 28)) (n (kword 29)) (was (hw-call 10 2 0)))
-    (if (= a 0) (do (ksay k "nothing to keep") (kput k 10))
+    (if (= (get (. k nt) 764) 1) (kern-keep k tmp) (if (= a 0) (do (ksay k "nothing to keep") (kput k 10))
       (region h (let ((f (new-arr h 8 (the u64 0))))
         (do (kword! 28 0)
             (let ((kf (file-named k "/kios.keep" tmp true))) (file-gone k kf))
@@ -1180,4 +1239,4 @@
                 (let ((s2 (if (= s1 2) 2 (esp-put f "UBUNTU     " "SHIMX64 EFI" a n))))
                   (ksay k (if (or (= s1 2) (= s2 2)) "the disk failed: not kept" (if (and (= s1 1) (= s2 1)) "no kios on the partition the machine starts from: not kept" "kept: the machine starts with this version"))))))
             (if (= (kword 24) 0) () (do (ksay k "; the disk: ") (knum k (kword 24)) (ksay k " errors, the last ") (khex k (kword 25)) (ksay k " at ") (knum k (kword 26)) (ksay k ", ") (khex k (kword 27))))
-            (kput k 10))))))))
+            (kput k 10)))))))))

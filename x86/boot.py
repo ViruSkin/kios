@@ -4,6 +4,7 @@
 - A system started in the place of another (restart in over.ki) is on trial for 190 s, until (keep) says that it is good. If it faults or ends
   before, or the time is over, the one before it is started again from memory. When the kernel hangs, another processor sees that the
   time is over and stops it with an NMI.
+- hw-call 13: the rdx bytes at the real address rsi take the place of the program that runs, the machine going on as it is (kern-go in over.ki); on trial if word 46 is 1.
 - hw-call 11: from now on hw-time counts from rsi (a world that was paused has its own time); no program may run yet. 12: the word rdx to the port rsi.
 - hw-call 10: rsi 0 when the trial ends (0: there is none), 2 it is good, 1 back to the one before.
 Words of info from 40 on: 40 where the image is as it was, 41 its bytes, 42 where it runs, 43 to 45 the same of the system before,
@@ -267,8 +268,45 @@ put("""        jz 19f
         jz 21f
         dec ecx
         jz 22f
+        dec ecx
+        jz 23f
         mov rax, -38
         jmp 9f
+23:     cli                     # the rdx bytes at the real address rsi are the program from now on; the machine goes on as it is
+        cld
+        mov r12, cr3
+        lea rax, pmlx[rip]
+        shl rax, 25
+        shr rax, 25
+        mov cr3, rax
+        movabs rbx, PHYS
+        mov rdi, block[rip]     # its memory, but for what it knows of the machine (INFO): zero, then its bytes
+        lea rdi, [rdi+rbx+VLO]
+        mov r8, rdi
+        mov ecx, (INFO - VLO) >> 3
+        xor eax, eax
+        rep stosq
+        mov rdi, r8
+        add rsi, rbx
+        mov rcx, rdx
+        rep movsb
+        mov cr3, r12
+        mov ebx, INFO
+        cmp qword ptr [rbx+46*8], 1
+        jne 1f
+        mov dword ptr nmis[rip], 0
+        call now
+        add rax, 1900000000
+        mov trial[rip], rax     # on trial, as a system is
+1:      mov esp, VHI - 64
+        mov qword ptr [rsp], 1
+        lea rax, name[rip]
+        mov [rsp+8], rax
+        mov qword ptr [rsp+16], 0
+        mov qword ptr [rsp+24], 0
+        mov eax, VLO
+        mov rax, [rax+24]
+        jmp rax
 22:     mov eax, edx            # the word rdx to the port rsi
         mov edx, esi
         out dx, ax

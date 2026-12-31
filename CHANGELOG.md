@@ -3,6 +3,11 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.16.0 (2026-12-31)
+
+- The kernel can be changed while the machine runs (x86-64): `(kernel DEF ...)`. kios compiles its own kernel from its text, `/kernel.ki`, beside the one that runs; then the processors stop for a moment and the new one goes on in its place: devices, connections and programs stay as they are. It is on trial until `(keep)`: after 190 s, or when it fails, the machine starts again with the one before. `(kernel)` gives back the one that came with the system. What was changed is `/kernel.own`, and a machine that starts goes over to it by itself. The checker of the build does not look at a kernel made so.
+- `reach` goes over to new code also while nobody answers it.
+
 ## 0.15.0 (2026-12-31)
 
 - The library can be changed while the machine runs: `(lib DEF ...)`. Its functions are replaced one by one or together, all of it that calls them included; nothing is stopped, the services go over to the new library by themselves, and what does not compile changes nothing. `(lib)` gives back the one that came with the system. Its text is the file `/lib.ki`, what was changed is `/lib.own`.

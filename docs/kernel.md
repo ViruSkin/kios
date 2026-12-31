@@ -115,6 +115,11 @@ anything is said against it, nothing has changed. The services go over to it by 
 system. What was changed is in `/lib.own`, and is there again after a loss of power; a system with another library (an update) begins with its own, and `(machine)` says that the changes are not in it:
 they belong into its sources by then.
 
+`(kernel DEF DEF ...)` does the same to the kernel, on x86-64: its text is `/kernel.ki`. When it is compiled (a minute; all goes on meanwhile) the processors stop, the numbers of the kernel are put aside, the new code lies where the old one did and takes the numbers up again (`kern-go`, `kern-took?`; `hw-call` 13 of `x86/boot.py`).
+No device is begun anew and no memory moves. It is on trial for 190 s: `(keep)` makes it the kernel from then on, else the machine starts again from the image it was started from, with the world as the disk has it. `(kernel)` alone: the one that came with the system.
+The changes add up in `/kernel.own`; a machine that starts begins with the kernel of its image and goes over to the changed one at once (`kern-back`), if they were made to that very kernel. A change of how the world lies in memory (`world-form`) cannot be made so, nor one of `x86/boot.py`: that takes an update.
+Two things the build does are not done here: `ki-check` does not compare the code with the text, and no one looks for a check left where it could stop the machine. What is changed so belongs into the repository before the next image.
+
 ```
 ki> (defn sq :in ((x u64)) :out (r u64) :eff () :body (* x x))
 ok
