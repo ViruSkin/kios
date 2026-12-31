@@ -36,7 +36,7 @@ the next change tries again. If it compiles:
 
 - **A service that listens at a port**: the new program starts beside the old one. The moment it listens, the port is its own, with the connections that wait there; the old
   one takes no more, finishes those it has, for as long as they take, and ends. No connection is refused or cut. If the new program stops before it listens, the old one serves on.
-- **Any other** (a loop, a driver, one with `:every`): there must not be two of it, so the new code waits. The program asks `(new-code)` where it has nothing half done, and
+- **Any other** (a loop, one with `:every`, and a driver, whether it listens or not: two at one device would be the end of it): there must not be two of it, so the new code waits. The program asks `(new-code)` where it has nothing half done, and
   comes to its value when that is `true`; the new code runs at once. One that never asks goes on as it is, and `(services)` says that its new code waits. `(service NAME EXPR)`
   does not wait: the program is ended when the new code is compiled, not before.
 

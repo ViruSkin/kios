@@ -3936,11 +3936,11 @@
                   (do (if (and (!= (tw p 90 (+% (*% 3 fd) 2)) 0) (= (fd-kind f) 2)) (sset k (fd-n f) 20 (+% p 1)) ()) (recur (+ fd 1))))))
             (pw! p 85 18446744073709551614) (pw! p 86 (+% n 1)) (set-at (. k g) 23 1))))
 (publish (defn serv-over
-  :doc "The new code of a service is compiled, in job n: it takes the place of the program that runs (job n's word 22), with its log, and nothing is stopped for it. One that listens at a port goes on until the new one listens (serv-hold), so no connection is refused or cut. Any other goes on until it asks for new code (new-code, look 258) or ends, and n waits (state 9), as there must not be two of it; if it was asked for at once (word 23: 2), it is ended here."
+  :doc "The new code of a service is compiled, in job n: it takes the place of the program that runs (job n's word 22), with its log, and nothing is stopped for it. One that listens at a port goes on until the new one listens (serv-hold), so no connection is refused or cut. Any other, and one that is a driver (hw-open), goes on until it asks for new code (new-code, look 258) or ends, and n waits (state 9), as there must not be two of it, nor two at one device; if it was asked for at once (word 23: 2), it is ended here."
   :rgn (r g) :in ((k (&! r kst)) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((j (-% (jj k n 22) 1)))
     (let ((p (jj k j 1)) (st (jj k j 0)) (now (= (jj k n 23) 2)) (due (jj k j 11)))
-      (let ((port (and (= st 3) (and (= (+% (jj k j 7) (jj k n 7)) 0) (listens k p)))))
+      (let ((port (and (= st 3) (and (and (= (+% (jj k j 7) (jj k n 7)) 0) (= (pw p 88) 0)) (listens k p)))))
         (if (and (= st 3) (and (not port) (not now)))
           (do (jj! k n 0 9) (files-changed k))
           (do (if port (serv-hold k p n) (if (= st 3) (kill k p) ()))
