@@ -1225,7 +1225,7 @@
                       (do (jour-grow k)
                           (ksay k "the copy of the world is on the disk at NVMe from now on, all of it, written from memory; what is new goes there\n")
                           (ksay k (if (= st 0) "the machine can be started from it\n" (if (= st 1) "it has no partition to start from: the machine is started as before\n" (if (= st 2) "its partition to start from is not empty, and was not touched: the machine is started as before\n" "its partition to start from could not be written: the machine is started as before\n"))))
-                          (ksay k (if off "the disk before it is not used any more\n" "THE DISK BEFORE IT COULD NOT BE MARKED: take it out before the next start, or the old world comes back\n")))))))))))))))))))
+                          (ksay k (if off "the disk before it is not used any more: take it out, or the machine may start from it, with the version of today for ever\n" "THE DISK BEFORE IT COULD NOT BE MARKED: take it out before the next start, or the old world comes back\n")))))))))))))))))))
 (publish (defn keep
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((a (kword 28)) (n (kword 29)) (was (hw-call 10 2 0)))

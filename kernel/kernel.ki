@@ -4867,7 +4867,8 @@
 (publish (defn pause-tick :doc "(poweroff) was asked for, and its answer had the time to leave (pause-ask)." :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((t (get (. k nt) 709)))
     (if (or (= t 0) (< (hw-time) t)) ()
-      (if (!= (get (. k nt) 710) 3) (do (set-at (. k nt) 709 0) (pause-do k kic tmp (= (get (. k nt) 710) 2)))
+      ; 1 the machine goes off, 2 it starts again, 3 the world goes to another system, 4 and 5 to another kernel (kern-go)
+      (if (< (get (. k nt) 710) 3) (do (set-at (. k nt) 709 0) (pause-do k kic tmp (= (get (. k nt) 710) 2)))
         ; what is being compiled gets 10 s more
         (if (and (jobs-build? k) (< (-% (hw-time) t) 100000000)) () (let ((w (get (. k nt) 710))) (do (set-at (. k nt) 709 0)
           (if (< w 4) (hand-do k kic tmp)

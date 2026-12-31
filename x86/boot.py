@@ -274,7 +274,14 @@ put("""        jz 19f
         jmp 9f
 23:     cli                     # the rdx bytes at the real address rsi are the program from now on; the machine goes on as it is
         cld
-        mov r12, cr3
+        mov ebx, INFO
+        cmp qword ptr [rbx+46*8], 1
+        jne 1f
+        mov dword ptr nmis[rip], 0
+        call now
+        add rax, 1900000000
+        mov trial[rip], rax     # on trial, as a system is, before a byte is changed: what fails here too leads back
+1:      mov r12, cr3
         lea rax, pmlx[rip]
         shl rax, 25
         shr rax, 25
@@ -291,14 +298,7 @@ put("""        jz 19f
         mov rcx, rdx
         rep movsb
         mov cr3, r12
-        mov ebx, INFO
-        cmp qword ptr [rbx+46*8], 1
-        jne 1f
-        mov dword ptr nmis[rip], 0
-        call now
-        add rax, 1900000000
-        mov trial[rip], rax     # on trial, as a system is
-1:      mov esp, VHI - 64
+        mov esp, VHI - 64
         mov qword ptr [rsp], 1
         lea rax, name[rip]
         mov [rsp+8], rax
