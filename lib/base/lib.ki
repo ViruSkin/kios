@@ -80,6 +80,8 @@
   :body (loop ((n (the u64 1099511627776))) (if (or (<= n 67108864) (try (region h (let ((z (new-arr h (* 8 n) (the u8 0)))) true)) (catch (e oom) false))) n (recur (/ n 2))))))
 (publish (defn files-after :doc "Wait until files were written and closed, made or removed (by anyone) since the call that gave seen, ms at most (0: as long as it takes): the number to ask with the next time. To wait for a file: look for it, then this, then look again; begin with 0. The processor is free for others meanwhile." :in ((seen u64) (ms u64)) :out (now u64) :eff (div fs heap)
   :body (try (region h (let ((p (new-arr h 16 (the u8 0)))) (let ((e (put-s p 0 "/dev/after"))) (os-open p ms seen)))) (catch (e oom) seen))))
+(publish (defn new-code :doc "Is there new code for this service, compiled and waiting for it (a definition it uses was changed, or the system)? Then it is to end (come to its value) when it has done what it is at, and the new code goes on in its place at once. A service that listens at a port need not ask: the new one takes the port over, and this one ends when its connections do." :in () :out (y bool) :eff (div fs heap)
+  :body (try (region h (let ((p (new-arr h 16 (the u8 0)))) (do (path-z p "/dev/look") (= (os-open p 258 0) 1)))) (catch (e oom) false))))
 
 (publish (defn put-ip :doc "Write the IPv4 address ip (a.b.c.d) into b from at; where it ends." :rgn (g) :in ((b (&! g (arr u8))) (at u64) (ip u64)) :out (e u64) :eff (div)
   :body (put-n b (put-b b (put-n b (put-b b (put-n b (put-b b (put-n b at (bit-and (shr ip 24) 255)) 46) (bit-and (shr ip 16) 255)) 46) (bit-and (shr ip 8) 255)) 46) (bit-and ip 255))))

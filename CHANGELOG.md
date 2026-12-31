@@ -3,6 +3,13 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.14.0 (2026-12-31)
+
+- Services go over to new code without being stopped. When a definition they use changes, or the system does, the new code is compiled while the program runs. A server hands over its port when the new program listens, and finishes the connections it has; any other service goes on until it asks `(new-code)` or ends. What does not compile stops nothing.
+- After an update the services go over to the library of the new system by themselves; before, they stayed on the old one without a word.
+- `(services)` says when new code is being compiled, waits or does not compile, and how many programs of older code still finish their work.
+- **Going over**: a service of your own that is a loop is no longer ended when a definition changes. Let it ask `(new-code)`, or give `(service NAME EXPR)` again.
+
 ## 0.13.0 (2026-12-31)
 
 - A table may have a field of the type `file`, as a journal: the file lies on the disk as it is, the row says where, how long it is and its SHA-256. `GET /file/stock:milk/image` and `(file-out "stock:milk" "image" "/a.jpg")` give it back; `%XX` in the name of a row is understood.

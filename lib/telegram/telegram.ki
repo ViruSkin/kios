@@ -280,4 +280,4 @@
                         (do (set-at M 8 0) ; until something is new, a minute at most
                           (let ((end (+ (unix-time) (if more 3 60))))
                             (loop () (if (or (> (get M 0) 1000000) (>= (unix-time) end) (= (get M 7) 1)) () (if (= (mt-listen M K me) 1) (do (os-close (get M 0)) (set-at M 0 9223372036854775808)) (recur)))))
-                          (recur more))))))))))))))))
+                          (if (new-code) 0 (recur more)))))))))))))))))

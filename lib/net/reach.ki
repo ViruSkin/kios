@@ -27,7 +27,7 @@
       (do (let ((z (loop ((i (the u64 96))) (if (>= i 128) (the u64 0) (do (set-at o i 48) (recur (+ i 1))))))) ())
         (loop ((n (the u64 32)))
           (let ((m (reach-one url key b o n)))
-            (if (= m 0) (recur 32)
+            (if (= m 0) (if (new-code) 0 (recur 32))
               (if (>= m 9223372036854775808) (do (sleep-ms 2000) (recur n))                          ; what came of a form is brought until someone has it
                 (do (let ((z (tls-cp a 0 b 64 m))) ())
                     (loop ((i (the u64 0))) (if (>= i 32) () (do (set-at o (+ 96 i) (get o i)) (recur (+ i 1)))))

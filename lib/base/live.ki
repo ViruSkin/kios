@@ -118,7 +118,7 @@
 (publish (defn live-watch :doc "Take each new code for name as it comes (live-take), for as long as the service runs. When there is no room for one more (load-fn's 2: the old code stays where it was), the service ends, and kios starts it again with the new code." :rgn (a) :in ((port u64) (name (& a str)) (at u64)) :out (u unit) :eff (dyn div io fs heap)
   :body (loop ((at at) (seen (the u64 0)))
     (let ((now (files-after seen 0)))
-      (recur (try (try (let ((x (live-take name at))) (do (if (= x at) () (do (out-s "live: ") (out-s name) (os-put 10))) x)) (catch (e oom) at)) (catch (why u64) (do (if (= why 2) (os-exit 75) ()) at))) now)))))
+      (if (new-code) () (recur (try (try (let ((x (live-take name at))) (do (if (= x at) () (do (out-s "live: ") (out-s name) (os-put 10))) x)) (catch (e oom) at)) (catch (why u64) (do (if (= why 2) (os-exit 75) ()) at))) now))))))
 (publish (defn live-first :doc "The code for name to begin with: that of /live/NAME.code, compiled now if there is none or it was made for another library. 0 if it does not compile." :rgn (a) :in ((name (& a str))) :out (at u64) :eff (dyn div io fs heap (err oom))
   :body (let ((x (do (live-back name) (try (live-take name 0) (catch (why u64) 0)))))
     (if (!= x 0) x (if (= (live name) 1) (try (live-take name 0) (catch (why u64) 0)) 0)))))
@@ -149,7 +149,7 @@
   :body (let ((end (+ (os-clock) (* ms 1000000))))
     (loop ((seen (the u64 0)))
       (let ((now (os-clock)))
-        (if (or (>= now end) (try (let ((x (live-now name))) (and (!= x 0) (!= x at))) (catch (e oom) false))) ()
+        (if (or (or (>= now end) (new-code)) (try (let ((x (live-now name))) (and (!= x 0) (!= x at))) (catch (e oom) false))) ()
           (recur (files-after seen (+ 1 (/ (- end now) 1000000))))))))))
 (publish (defn live-serve
   :doc "Live by the function of the session named name, (u64) -> u64: it is called again and again, with what the call before gave (0 the first time), and gives how many ms to wait before the next one. (live name) replaces it between two calls. For a service: (service clock (live-serve \"step\")). What it is to remember is kept with with-kept. If there is no code that compiles, it stops, and is started again later."
@@ -160,4 +160,4 @@
         (let ((a2 (try (try (live-take name at) (catch (e oom) at)) (catch (why u64) (do (if (= why 2) (os-exit 75) ()) at)))))
           (do (if (= a2 at) () (do (out-s "live: ") (out-s name) (os-put 10)))
               (let ((v (live-call name x)))
-                (do (if (= v 0) () (live-nap name a2 (min2 v 31536000000))) (recur a2 v))))))))))
+                (do (if (= v 0) () (live-nap name a2 (min2 v 31536000000))) (if (new-code) 0 (recur a2 v)))))))))))

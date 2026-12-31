@@ -20,15 +20,34 @@ GET /
   come to its value, it has ended, until the next start of the machine.
 - `(service NAME :every 60 EXPR)`: EXPR is run now and then each 60 seconds (from start to start; at once if it took
   longer), whether it came to its value or stopped. Between its runs it takes no process.
-- When a definition of the session changes (or is taken out), the services are compiled again on the new world and
-  started; one that does not compile then says so (`[service web] does not compile`), and is tried again at the next
-  change of the world.
+- When a definition a service uses changes, or the system does (an update), nothing is stopped: see the next part.
 - What it prints is kept, the last MiB: `(service-log NAME)`. It has no limit of processor time; of memory only one that `:limit` sets.
 - `(service NAME)` takes it away. All these can be written to `/ki` too, so the agent keeps services as well.
 
 A program waits with `(sleep-ms 500)`, or `(sleep-until t)` for a time `t` of `os-clock` (nanoseconds since the start): it
 sleeps, the processor is free for others, and it does not count towards the limit of time. A thread of `par` sleeps alone.
 Under it is the file `/dev/until/T`: to open it takes until the time T.
+
+## New code, and nothing stops
+
+When a definition of the session changes, each service whose form names one is compiled again; after an update of the system, every service; and `(service NAME EXPR)`
+given again compiles that one. The program that runs goes on meanwhile. If the new code does not compile, it goes on with what it has, and `(services)` and the log say so;
+the next change tries again. If it compiles:
+
+- **A service that listens at a port**: the new program starts beside the old one. The moment it listens, the port is its own, with the connections that wait there; the old
+  one takes no more, finishes those it has, for as long as they take, and ends. No connection is refused or cut. If the new program stops before it listens, the old one serves on.
+- **Any other** (a loop, a driver, one with `:every`): there must not be two of it, so the new code waits. The program asks `(new-code)` where it has nothing half done, and
+  comes to its value when that is `true`; the new code runs at once. One that never asks goes on as it is, and `(services)` says that its new code waits. `(service NAME EXPR)`
+  does not wait: the program is ended when the new code is compiled, not before.
+
+```
+(defn watch :in () :out (n u64) :eff (div io fs heap (err oom)) :body
+  (loop () (do (look-once) (sleep-ms 1000) (if (new-code) 0 (recur)))))
+```
+
+What a program had in its memory ends with it: what the next one is to know goes into a table, a file or a value that lives ([below](#a-server-of-http)).
+If the form of that changes, the new code turns the old form into its own when it starts: it is the one that knows both. A server's old program still writes while it finishes,
+so there the new form has to be one the old code can live with, or lie under a name of its own.
 
 ## A server of HTTP
 
@@ -48,7 +67,7 @@ ki> (service web (http-serve 80 site))
 ok, starting: (services) shows it
 ```
 
-Define `greet` again, and the page changes. A request that makes `site` abort loses its connection, and only that
+Define `greet` again, and the page changes, with no connection lost. A request that makes `site` abort loses its connection, and only that
 one: the thread stops for good, the others finish their answers (for 5 minutes at most), and meanwhile the service is
 started again in a new process, which takes over the port and those that wait at it. (An abort in a `par` inside of `site` is of another
 thread: that request's connection is closed only when the others are done.) Each connection is served by a thread of its own (each request in a region of its own), so one that is slow
@@ -64,7 +83,7 @@ gives `false` the client is gone, and `site` can stop. If `site` aborts halfway,
 **A function replaced while it serves** (`live.ki`). `(service web (http-live 80 "site"))` serves with the function `site` of the session.
 Define `site` again (and what it uses), then `(live "site")`: it is compiled, and the running service takes it in within a quarter
 of a second. No connection is lost, nothing is started again; what does not compile is said, and the service goes on with what it has.
-A service whose form names no definition of the session goes on when they change.
+A service whose form names no definition of the session is not compiled again when they change.
 
 Any other service lives so with `(service NAME (live-serve "step"))`: `step`, a function `(u64) -> u64` of the session, is called again
 and again with what the call before gave, and gives how many ms to wait before the next one; `(live "step")` replaces it between two calls.

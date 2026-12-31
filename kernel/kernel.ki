@@ -472,6 +472,8 @@
 ; only checked, for a service the seconds between its runs (0: it runs on); 8 1 if it is a service (see serv-tick), 11 when to start it again, 12 the seconds waited before
 ; that, 13 when it was started, 14 how many times again; 15 1 if its output did not fit into the memory, 16 the file of its output, 17 that of its form, 18 when it began, 19 1 if its
 ; form names no definition of the session, 20 when it is to be ended (0: never; 1: it was asked for), 21 1 if it is a definition that waits for another; from 32 on the name of a service, 0-ended.
+; New code of a service (serv-over): 22 of the job it is compiled in, the job of the service + 1 (its state is 9 when it is compiled and waits for the program that runs); 23 that new code is wanted: 1 when the program
+; that runs lets it (a definition or the system changed), 2 at once (it was asked for); 24 1 if the last one did not compile.
 ; nt 672: how many places for jobs were given out; none is 2^32 - 1.
 
 (publish (defn tab-at :doc "Where word i of the table told by the words at d lies; 0 if it has none there yet." :in ((d u64) (i u64)) :out (a u64) :eff (dev) :total true
@@ -490,7 +492,7 @@
   :body (if (= d 0) () (do (tree-free k (pk64 d) (min2 (pk64 (+% d 8)) 6)) (po64 d 0) (po64 (+% d 8) 0)))))
 
 ; A slot is a process or a thread. Its number is where its record lies in memory / 2048: so there are as many as the memory holds, and none has to be looked for. The record (pw): words 0 to 15 are
-; its m (below), 16 to 83 its registers (hw-user), 84 the hart + 1 that runs it (0: none), 85 until when it may finish its work after a stop (ticks; 0: it is not so, see fail-group), then 86 the
+; its m (below), 16 to 83 its registers (hw-user), 84 the hart + 1 that runs it (0: none), 85 until when it may finish its work after a stop (ticks; 0: it is not so, see fail-group; 2^64 - 1: as long as it takes, 2^64 - 2: it serves until the new code listens, see serv-hold), then 86 the
 ; job + 1 it had, 87 1 if others go first (/dev/low), 88 1 if it is a driver (hw-open), 89 the next slot (0: the last; of a free one the next that is free); of a process, tables that grow (tab-at): 90 its files, three
 ; words each [file, position, open], 92 the pieces of memory it took with mmap (rg-find), 94 the files it has mapped (mget); 96 the files are below this number, 97 how many pieces, 98 the mapped files are
 ; below this number, 99 no file below this one is free, 100 until when it waits for a file (/dev/after), 101 the socket it waits for (nt 698) and 102 how often something had happened to that. 103: there is no room for a piece of so many bytes from va-far on (0: not known), 104 the piece taken last, if that was so already before it. From 1024 on: the floating point registers, on x86. nt: 687 the first slot, 688 the last, 689 the first free one. No slot is the number 0.
@@ -533,6 +535,12 @@
 (publish (defn job-of :doc "The job whose program process g is; 2^32 - 1 if none." :rgn (r) :in ((k (& r kst)) (g u64)) :out (j u64) :eff (dev) :total true
   :body (loop ((j (the u64 0))) :dec ((- 4294967295 j)) (if (or (>= j 4294967295) (>= j (jobs k))) 4294967295 (if (and (= (jj k j 1) g) (>= (jj k j 0) 1) (<= (jj k j 0) 3)) j (recur (+ j 1)))))))
 (publish (defn job-name :doc "Where the name of the service of job j is." :rgn (r) :in ((k (& r kst)) (j u64)) :out (a u64) :eff (dev) :total true :body (tab-at (get (. k nt) 671) (+% (*% 64 j) 32))))
+
+(publish (defn serv-heir :doc "The job the new code of the service of job j is in (word 22); 2^32 - 1 if there is none." :rgn (r) :in ((k (& r kst)) (j u64)) :out (n u64) :eff (dev) :total true
+  :body (loop ((n (the u64 0))) :dec ((- 4294967295 n)) (if (or (>= n 4294967295) (>= n (jobs k))) 4294967295 (if (and (!= (jj k n 0) 0) (= (jj k n 22) (+% j 1))) n (recur (+ n 1)))))))
+(publish (defn code-new? :doc "Is process g a service whose new code is compiled and waits for it, or did its place go to another already?" :rgn (r) :in ((k (& r kst)) (g u64)) :out (y bool) :eff (dev) :total true
+  :body (if (!= (pw g 85) 0) true
+    (let ((j (job-of k g))) (if (>= j 4294967295) false (let ((n (serv-heir k j))) (if (>= n 4294967295) false (= (jj k n 0) 9))))))))
 
 (publish (defn put1 :doc "The byte c is the next of the output of job j: of a service the last MiB is kept, written round." :rgn (r) :in ((k (&! r kst)) (j u64) (c u64)) :out (u unit) :eff (dev) :total true
   :body (let ((f (jj k j 16)))
@@ -1493,6 +1501,8 @@
                 (if (or (>= fd 4294967295) (>= fd (pw o 96))) ()
                   (do (if (= (tw o 90 (*% 3 fd)) (fd-is 2 has)) (tw! o 90 (+% (*% 3 fd) 2) 0) ()) (recur (+ fd 1)))))
               (sset k has 20 0)
+              ; the new code of a service listens (serv-hold): the program before it takes no more connections, and ends when it has done with those it has
+              (if (= (pw o 85) 18446744073709551614) (do (pw! o 85 18446744073709551615) (sock-woke k has) (files-changed k)) ())
               has)))
     (let ((s (sock-new k)))
       (if (= s 4294967295) s
@@ -1502,7 +1512,7 @@
 (publish (defn sock-take
   :doc "The connection that came to port at least age ticks ago and has said something, for the program that asks: its socket (field 19: the slot that took it + 1); 2^32 - 1 if there is none yet, 2^32 - 2 if nothing listens at port, or if the program was stopped and only finishes its work. One that says nothing is not given, so a program that serves them one after another does not wait for it (tcp-tick closes it)."
   :rgn (r) :in ((k (&! r kst)) (port u64) (age u64)) :out (s u64) :eff (dev) :total true
-  :body (let ((tn (hw-time)) (gp (grp k)) (l (sock-of k 0 0 port))) (if (or (!= (pw gp 85) 0) (= l 4294967295)) 4294967294
+  :body (let ((tn (hw-time)) (gp (grp k)) (l (sock-of k 0 0 port))) (if (or (and (!= (pw gp 85) 0) (!= (pw gp 85) 18446744073709551614)) (= l 4294967295)) 4294967294
     ; they wait in the order they came
     (loop ((x (sf k l 43)) (left (the u64 4294967295))) :dec (left)
       (if (or (= x 0) (= left 0)) 4294967295
@@ -2772,7 +2782,7 @@
     (let ((g (grp k)))
     (loop ((j (the u64 0))) :dec ((- 4294967295 j))
       (if (or (>= j 4294967295) (>= j (jobs k))) false
-        (if (and (and (= (jj k j 0) 3) (= (jj k j 1) g)) (and (= (jj k j 8) 1) (key-for? k tmp j))) true
+        (if (and (or (and (= (jj k j 0) 3) (= (jj k j 1) g)) (and (!= (pw g 85) 0) (= (pw g 86) (+% j 1)))) (and (= (jj k j 8) 1) (key-for? k tmp j))) true
           (recur (+ j 1)))))))))
 
 ; what the kernel is at, told by numbers to a program that opens /dev/look with the number of the question as the flags: so the door can say it when the shell does not answer
@@ -2789,7 +2799,7 @@
     (if (< w 128) (-% 0 22) (if (and (>= w 4096) (< w 8192))
       (let ((h (- w 4096))) (if (>= h (deref (. k nhart))) 0 (if (= h 0) 2 (let ((q (get (. k hs) h))) (if (= q 0) 1 (if (hart-runs? q) 2 3))))))
       (if (= w 136) (shr (deref (. k nfree)) 8) (if (= w 137) (jobs k)
-        (if (= w 256) (do (set-at (. k nt) 752 1) 0) (-% 0 22)))))))))
+        (if (= w 256) (do (set-at (. k nt) 752 1) 0) (if (= w 258) (if (code-new? k (grp k)) 1 0) (-% 0 22))))))))))
 
 (publish (defn one-free? :doc "Does a slot wait for a connection to the socket l that listens (word 101)?" :rgn (r) :in ((k (& r kst)) (l u64)) :out (y bool) :eff (dev) :total true
   :body (loop ((s (get (. k nt) 687)) (left (the u64 4294967295))) :dec (left)
@@ -2823,7 +2833,7 @@
           (if (= fd 4294967295) (-% 0 23)
             (let ((w (port-path tmp "/net/waited/")) (l (sock-of k 0 0 (if (!= (port-path tmp "/net/waited/") 0) (port-path tmp "/net/waited/") (port-path tmp "/net/accept/")))) (age (if (= flags 0) 50000000 (*% flags 10000))))
             (let ((sk (if (= w 0) (sock-take k (port-path tmp "/net/accept/") 0) (if (and (!= l 4294967295) (one-free? k l)) 4294967295 (sock-take k w age)))))
-              (if (= sk 4294967294) (-% 0 22)
+              (if (= sk 4294967294) (do (pw! (deref (. k cur)) 101 0) (-% 0 22))      ; it waits no more: else it would count as one that is free (one-free?)
               (if (= sk 4294967295)
                 (if (= w 0) (do (set-at (. k nt) 698 (if (= l 4294967295) 0 (+% l 4294967297))) (wait-to k 0))
                   (let ((d (sock-next k w age))) (wait-to k (if (= d 0) 0 (max2 d (+% (hw-time) 10000))))))
@@ -3504,14 +3514,24 @@
     (loop ((s (get (. k nt) 687)) (left (the u64 4294967295))) :dec (left)
       (if (or (= s 0) (= left 0)) true
         (if (and (= (pstate k s) 1) (= (grp-of k s) p) (!= (pw s 9) 2) (!= (pw s 9) 4)) false (recur (pw s 89) (- left 1))))))))
+(publish (defn hold-off
+  :doc "Process p serves until its new code listens (serv-hold). If that listens, but 10 s after its start not at a port of p, it does not want that one: p listens no more, and ends when it has done what it is at."
+  :rgn (r) :in ((k (&! r kst)) (p u64) (tn u64)) :out (u unit) :eff (dev) :total true
+  :body (let ((n (-% (pw p 86) 1)))
+    (if (or (!= (jj k n 0) 3) (or (< (-% tn (jj k n 13)) 100000000) (not (listens k (jj k n 1))))) ()
+      (do (loop ((fd (the u64 0))) :dec ((- 4294967295 fd))
+            (if (or (>= fd 4294967295) (>= fd (pw p 96))) ()
+              (let ((f (tw p 90 (*% 3 fd))))
+                (do (if (and (!= (tw p 90 (+% (*% 3 fd) 2)) 0) (= (fd-kind f) 2)) (do (sock-woke k (fd-n f)) (sock-deaf k (fd-n f)) (tw! p 90 (+% (*% 3 fd) 2) 0)) ()) (recur (+ fd 1))))))
+          (pw! p 85 18446744073709551615) (files-changed k))))))
 (publish (defn drain-tick
-  :doc "The programs that finish their work after a stop (fail-group; g 23): one with nothing left to do, or whose time is over, ends."
+  :doc "The programs that finish their work after a stop (fail-group; g 23) or since new code took their place (serv-hold): one with nothing left to do, or whose time is over, ends."
   :rgn (r) :in ((k (&! r kst)) (tn u64)) :out (u unit) :eff (dev div)
   :body (if (= (get (. k g) 23) 0) ()
     (loop ((p (get (. k nt) 687)) (any (the u64 0)))
       (if (= p 0) (set-at (. k g) 23 any)
         (if (= (pw p 85) 0) (recur (pw p 89) any)
-          (do (if (or (> tn (pw p 85)) (quiet k p)) (kill k p) ()) (recur (pw p 89) 1))))))))
+          (do (if (= (pw p 85) 18446744073709551614) (hold-off k p tn) (if (or (> tn (pw p 85)) (quiet k p)) (kill k p) ())) (recur (pw p 89) 1))))))))
 (publish (defn out-of :doc "The job the output of process p, of job j (2^32 - 1: none), is kept for: j, or the one it had if it finishes its work after a stop; 2^32 - 1 if it is shown." :rgn (r) :in ((k (& r kst)) (j u64) (p u64)) :out (o u64) :eff (dev) :total true
   :body (if (< j 4294967295) (if (= (jj k j 4) 1) j 4294967295)
     (if (= (pw p 85) 0) 4294967295 (-% (pw p 86) 1)))))
@@ -3891,8 +3911,8 @@
   :body (let ((s (shr v 32)) (l (min2 (bit-and v 4294967295) 255)) (a (job-name k j)))
     (if (or (= a 0) (or (= (jj k j 0) 0) (!= (jj k j 8) 1))) false
       (loop ((i (the u64 0))) :dec ((- l i)) (if (>= i l) (= (pk8 (+% a l)) 0) (if (= (pk8 (+% a i)) (gb b (+% s i))) (recur (+ i 1)) false)))))))
-(publish (defn serv-job :doc "The job of the service named by v in b (serv-name); 2^32 - 1 if it has none." :rgn (r g) :in ((k (& r kst)) (b (& g (arr u8))) (v u64)) :out (j u64) :eff (dev) :total true
-  :body (loop ((j (the u64 0))) :dec ((- 4294967295 j)) (if (or (>= j 4294967295) (>= j (jobs k))) 4294967295 (if (serv-is k j b v) j (recur (+ j 1)))))))
+(publish (defn serv-job :doc "The job of the service named by v in b (serv-name; not the one its new code is in); 2^32 - 1 if it has none." :rgn (r g) :in ((k (& r kst)) (b (& g (arr u8))) (v u64)) :out (j u64) :eff (dev) :total true
+  :body (loop ((j (the u64 0))) :dec ((- 4294967295 j)) (if (or (>= j 4294967295) (>= j (jobs k))) 4294967295 (if (and (= (jj k j 22) 0) (serv-is k j b v)) j (recur (+ j 1)))))))
 (publish (defn say-serv :doc "Print the name of the service of job j." :rgn (r) :in ((k (& r kst)) (j u64)) :out (u unit) :eff (fs dev) :total true
   :body (let ((a (job-name k j))) (if (= a 0) () (loop ((i (the u64 0))) :dec ((- 255 i)) (if (>= i 255) () (let ((c (pk8 (+% a i)))) (if (= c 0) () (do (os-put c) (recur (+ i 1)))))))))))
 (publish (defn serv-say :doc "Begin a line about service j on the terminal (after a new line if a form is being typed)." :rgn (r) :in ((k (& r kst)) (j u64)) :out (u unit) :eff (fs dev) :total true
@@ -3907,21 +3927,61 @@
             (jj! k j 0 3) (jj! k j 13 (hw-time))))
       (do (jj! k j 0 5) (jj! k j 11 (+% (hw-time) 10000000))))))
 
+(publish (defn serv-hold
+  :doc "Process p, a service that listens, is to be followed by a program with new code, of job n: it serves on until that one listens at its port (sock-listen), then takes no more connections, does what it has begun for as long as that takes, and ends (drain-tick). What it says goes into the log of n."
+  :rgn (r) :in ((k (&! r kst)) (p u64) (n u64)) :out (u unit) :eff (dev) :total true
+  :body (do (loop ((fd (the u64 0))) :dec ((- 4294967295 fd))
+              (if (or (>= fd 4294967295) (>= fd (pw p 96))) ()
+                (let ((f (tw p 90 (*% 3 fd))))
+                  (do (if (and (!= (tw p 90 (+% (*% 3 fd) 2)) 0) (= (fd-kind f) 2)) (sset k (fd-n f) 20 (+% p 1)) ()) (recur (+ fd 1))))))
+            (pw! p 85 18446744073709551614) (pw! p 86 (+% n 1)) (set-at (. k g) 23 1))))
+(publish (defn serv-over
+  :doc "The new code of a service is compiled, in job n: it takes the place of the program that runs (job n's word 22), with its log, and nothing is stopped for it. One that listens at a port goes on until the new one listens (serv-hold), so no connection is refused or cut. Any other goes on until it asks for new code (new-code, look 258) or ends, and n waits (state 9), as there must not be two of it; if it was asked for at once (word 23: 2), it is ended here."
+  :rgn (r g) :in ((k (&! r kst)) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (let ((j (-% (jj k n 22) 1)))
+    (let ((p (jj k j 1)) (st (jj k j 0)) (now (= (jj k n 23) 2)) (due (jj k j 11)))
+      (let ((port (and (= st 3) (and (= (+% (jj k j 7) (jj k n 7)) 0) (listens k p)))))
+        (if (and (= st 3) (and (not port) (not now)))
+          (do (jj! k n 0 9) (files-changed k))
+          (do (if port (serv-hold k p n) (if (= st 3) (kill k p) ()))
+              ; those that still finish their work since an earlier change are of n now
+              (loop ((q (get (. k nt) 687)) (left (the u64 4294967295))) :dec (left)
+                (if (or (= q 0) (= left 0)) () (do (if (and (!= (pw q 85) 0) (= (pw q 86) (+% j 1))) (pw! q 86 (+% n 1)) ()) (recur (pw q 89) (- left 1)))))
+              (let ((log (jj k j 16))) (do (jj! k j 16 (jj k n 16)) (jj! k n 16 log)))
+              (jj! k n 14 (jj k j 14)) (jj! k n 15 (jj k j 15)) (jj! k n 22 0) (jj! k n 23 0)
+              (job-free k j)
+              ; one that is run now and then keeps its time
+              (if (and (= st 5) (and (not now) (!= (jj k n 7) 0))) (do (jj! k n 0 5) (jj! k n 11 due))
+                (serv-run k n tmp)))))))))
+(publish (defn serv-stay
+  :doc "The new code of a service, in job n, does not compile: the service goes on with what it has, and its log says why."
+  :rgn (r) :in ((k (&! r kst)) (n u64)) :out (u unit) :eff (dev div fs)
+  :body (let ((j (-% (jj k n 22) 1)) (lf (jj k n 16)))
+    (let ((t (file-len k lf)))
+      (do (loop ((i (if (> t 1048576) (-% t 1048576) 0))) (if (>= i t) () (do (put1 k j (file-byte k lf (bit-and i 1048575))) (recur (+% i 1)))))
+          (jj! k j 24 1) (job-free k n)
+          (serv-say k j) (say "its new code does not compile, it goes on with what it has: (service-log NAME) says why") (os-put 10)
+          (if (= (deref (. k fg)) 4294967295) (prompt k) ()))))))
+
 (publish (defn serv-next
   :doc "The process of service j ended with code: compiled, it is run (or is said not to compile); stopped by a fault, it is to be started again; come to its value, it has ended. One that has a time (word 7 of its job, seconds) waits for it, however it ended."
   :rgn (r h) :in ((k (&! r kst)) (j u64) (code u64) (tmp (&! h (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (if (= (jj k j 0) 2)
+      (if (!= (jj k j 22) 0) (if (= code 0) (serv-over k j tmp) (serv-stay k j))
       (if (= code 0) (serv-run k j tmp)
         (do (jj! k j 0 6) (serv-say k j) (say "does not compile: (service-log NAME) says why") (os-put 10)
-            (if (= (deref (. k fg)) 4294967295) (prompt k) ())))
+            (if (= (deref (. k fg)) 4294967295) (prompt k) ()))))
       (let ((every (jj k j 7)))
+      (do
       (if (!= every 0)
         ; run each so many seconds: again at that time after its start, or at once if it took longer
         (let ((tn (hw-time)) (due (+% (jj k j 13) (*% every 10000000))))
           (do (if (< code 9223372036854775808) (do (ksay k "= ") (knum k code) (kput k 10)) (jj! k j 14 (+% (jj k j 14) 1)))
               (jj! k j 0 5) (jj! k j 11 (if (> due tn) due tn))))
       (if (< code 9223372036854775808) (do (jj! k j 0 7) (ksay k "= ") (knum k code) (kput k 10))
-        (serv-again k j false)))))))
+        (serv-again k j false)))
+      ; its new code waited for this
+      (let ((n (serv-heir k j))) (if (and (< n 4294967295) (= (jj k n 0) 9)) (serv-over k n tmp) ())))))))
 
 ;; The kernel's calls (os-put, os-clock) had the effect io until kios 0.4 and have fs since: what was written for them is given it too.
 (publish (defn eff-list
@@ -3966,12 +4026,12 @@
       (if (= (jj k j 8) 1) (serv-next k j code tmp)
       (if (= st 1)
         (do (if (= code 0)
-              ; word 7 of the job: 0 a new definition (/jN.ki is it alone), 1 the session made again (/jN.ki is all of it), 5 the same for a new system (the services go on), 2 checked only (no library)
+              ; word 7 of the job: 0 a new definition (/jN.ki is it alone), 1 the session made again (/jN.ki is all of it), 5 the same for a new system, 2 checked only (no library)
               (let ((f (job-file k j false tmp false)) (mode (jj k j 7)) (sf (get (. k nt) 674)))      ; the job made the file
                 (let ((at (if (= mode 0) (get (. k g) 9) 0)))
                   (if (not (file-app k sf at f)) (do (set-at (. k g) 9 at) (job-say k j) (ksay k "no memory for the session") (kput k 10))
                   (do (set-at (. k g) 9 (file-len k sf))
-                      (if (!= mode 2) (do (world-take k j tmp) (if (and (!= mode 0) (= (get (. k nt) 604) 0)) (set-at (. k nt) 604 (lib-mark k)) ()) (if (= (bit-and mode 7) 5) () (set-at (. k g) 18 (if (or (!= mode 0) (= (get (. k g) 18) 3)) 3 2))) (soon k true)) ())
+                      (if (!= mode 2) (do (world-take k j tmp) (if (and (!= mode 0) (= (get (. k nt) 604) 0)) (set-at (. k nt) 604 (lib-mark k)) ()) (set-at (. k g) 18 (max2 (get (. k g) 18) (the u64 (if (= (bit-and mode 7) 5) 4 (if (!= mode 0) 3 2))))) (soon k true)) ())
                       (job-say k j) (ksay k "ok") (kput k 10)))))
               ; a :forget refused (mode 3 + 4 * where the definition taken out begins in the session): who uses it
               (let ((mode (jj k j 7)))
@@ -4150,13 +4210,24 @@
           (let ((v (if (or (= d s) (> (-% d s) 7)) 0 (digits-of b s d))))
             (if (= v 0) 0 (+% (shl (skip-blank b d n) 32) v)))))))))
 
-(publish (defn serv-kill :doc "End the job of service j, and what its programs that were stopped still do, and let it go." :rgn (r) :in ((k (&! r kst)) (j u64)) :out (u unit) :eff (dev div)
+(publish (defn serv-drop :doc "End job j of a service, and what its programs that were stopped still do, and let it go." :rgn (r) :in ((k (&! r kst)) (j u64)) :out (u unit) :eff (dev div)
   :body (let ((st (jj k j 0)) (p (jj k j 1)))
     (do (loop ((q (get (. k nt) 687))) (if (= q 0) () (do (if (and (!= (pw q 85) 0) (= (pw q 86) (+% j 1))) (kill k q) ()) (recur (pw q 89)))))
         (if (and (or (= st 2) (= st 3)) (!= p 0)) (kill k p) ()) (job-free k j)))))
+(publish (defn serv-kill :doc "serv-drop, of the new code of the service too." :rgn (r) :in ((k (&! r kst)) (j u64)) :out (u unit) :eff (dev div)
+  :body (let ((n (serv-heir k j))) (do (if (< n 4294967295) (serv-drop k n) ()) (serv-drop k j)))))
+(publish (defn serv-want
+  :doc "Service j is to have new code: at once, or when its program lets it (serv-over). If that runs, or waits to run again, it goes on while the new code is compiled beside it; else the service begins anew."
+  :rgn (r) :in ((k (&! r kst)) (j u64) (now bool)) :out (u unit) :eff (dev div)
+  :body (if (and (!= (jj k j 0) 3) (!= (jj k j 0) 5)) (serv-kill k j)
+    ; new code on its way is old by now
+    (let ((n (serv-heir k j)))
+      (let ((had (if (< n 4294967295) (jj k n 23) 0)))
+        (do (if (< n 4294967295) (serv-drop k n) ())
+            (jj! k j 23 (max2 (max2 (jj k j 23) had) (the u64 (if now 2 1))))))))))
 
 (publish (defn serv-start
-  :doc "Start the services of /services.ki that have no job: each is compiled, then run (serv-next). true if all have one now."
+  :doc "Start the services of /services.ki that have no job: each is compiled, then run (serv-next); those that are to have new code (word 23) are compiled beside the program that runs. true if there was room for all."
   :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (all bool) :eff (dev div fs heap (err oom))
   :body (region h (let ((f (serv-file k tmp)))
     (let ((n (file-len k f)))
@@ -4166,7 +4237,7 @@
             (let ((at (skip-blank b p n)))
               (if (or (>= at n) (!= (get b at) 40)) true
                 (let ((e (form-end b at n)) (v (serv-name b at n)))
-                  (if (or (= v 0) (< (serv-job k b v) 4294967295)) (recur e)
+                  (let ((old (serv-job k b v))) (if (or (= v 0) (and (< old 4294967295) (= (jj k old 23) 0))) (recur e)
                     (let ((x0 (serv-when b (skip-blank b (+ (shr v 32) (bit-and v 4294967295)) n) n))) (let ((x (shr x0 32)))
                       (let ((m (put-sub ex 0 b x (if (> e 0) (- e 1) 0))) (j (if (may-serve k) (job-new k 2 false) 4294967295)))
                         (if (>= j 4294967295) false
@@ -4175,24 +4246,27 @@
                               (let ((a (job-name k j)) (l (min2 (bit-and v 4294967295) 255))) (loop ((i (the u64 0))) (if (>= i l) () (do (po8 (+% a i) (gb b (+% (shr v 32) i))) (recur (+ i 1))))))
                               (start-form k kic j ex m tmp)
                               (if (= (jj k j 0) 0) false
-                                (do (jj! k j 8 1) (jj! k j 7 (bit-and x0 4294967295)) (recur e))))))))))))))))))))
+                                (do (jj! k j 8 1) (jj! k j 7 (bit-and x0 4294967295))
+                                    (if (>= old 4294967295) () (do (jj! k j 22 (+% old 1)) (jj! k j 23 (jj k old 23)) (jj! k old 23 0) (jj! k old 24 0)))
+                                    (recur e)))))))))))))))))))))
 
 (publish (defn serv-tick
-  :doc "What is to be done about the services now (g 18; not while the world is being made): those to be compiled again are ended, those without a job started; those whose time came are run again. When the next of them, or the end of a form that has one, is due is kept (nt 695)."
+  :doc "What is to be done about the services now (g 18; not while the world is being made; 1 something is to be started, 2 a definition is new, 3 one changed, 4 the system did): those to be compiled again are (serv-want), those without a job started; those whose time came are run again. When the next of them, or the end of a form that has one, is due is kept (nt 695)."
   :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((tn (hw-time)) (what (get (. k g) 18)))
     (do (if (or (= what 0) (< tn (get (. k g) 19)) (loop ((j (the u64 0))) :dec ((- 4294967295 j)) (if (or (>= j 4294967295) (>= j (jobs k))) false (if (= (jj k j 0) 1) true (recur (+ j 1)))))) ()
           (do (if (< what 2) ()
                 (loop ((j (the u64 0))) :dec ((- 16 j))
                   (if (or (>= j 4294967295) (>= j (jobs k))) ()
-                    (do (if (and (= (jj k j 8) 1) (!= (jj k j 0) 0) (or (and (= what 3) (= (jj k j 19) 0)) (= (jj k j 0) 6))) (serv-kill k j) ())
+                    (do (if (and (and (= (jj k j 8) 1) (= (jj k j 22) 0)) (and (!= (jj k j 0) 0)
+                                 (or (or (and (= what 3) (= (jj k j 19) 0)) (and (= what 4) (!= (jj k j 0) 7))) (or (= (jj k j 0) 6) (= (jj k j 24) 1))))) (serv-want k j false) ())
                         (recur (+ j 1))))))
               (if (serv-start k kic tmp) (set-at (. k g) 18 0)
                 (do (set-at (. k g) 18 1) (set-at (. k g) 19 (+% tn 10000000))))))
         (loop ((j (the u64 0)) (due (the u64 (if (= (get (. k g) 18) 0) 0 (max2 (get (. k g) 19) (+% tn 100000)))))) :dec ((- 16 j))
           (if (or (>= j 4294967295) (>= j (jobs k))) (set-at (. k nt) 695 due)
             (if (and (= (jj k j 8) 1) (= (jj k j 0) 5))
-              (do (if (>= tn (jj k j 11)) (serv-run k j tmp) ()) (recur (+ j 1) (let ((d (max2 1 (jj k j 11)))) (if (or (= due 0) (< d due)) d due))))
+              (do (if (>= tn (jj k j 11)) (let ((n (serv-heir k j))) (if (and (< n 4294967295) (= (jj k n 0) 9)) (serv-over k n tmp) (serv-run k j tmp))) ()) (recur (+ j 1) (let ((d (max2 1 (jj k j 11)))) (if (or (= due 0) (< d due)) d due))))
               (recur (+ j 1) (let ((d (if (and (!= (jj k j 8) 1) (or (= (jj k j 0) 8) (and (>= (jj k j 0) 1) (<= (jj k j 0) 3)))) (jj k j 20) 0))) (if (and (!= d 0) (or (= due 0) (< d due))) d due))))))))))
 
 (publish (defn model-size :doc "How many bytes the model has that qemu put at 0x100000000 (run.sh, KIOS_MODEL), as the page at 0xC3FFF000 says: kimodel1, its length (8 bytes, the lowest first), its name (ended by a zero byte); 0 if there is none." :in () :out (n u64) :eff (dev) :total true
@@ -4333,7 +4407,12 @@
               (if (>= j 4294967295) (ksay k "to be compiled")
                 (let ((st (jj k j 0)) (again (jj k j 14)))
                   (do (ksay k (if (= st 2) "compiling" (if (= st 3) "running" (if (= st 5) (if (= (jj k j 7) 0) "stopped, to be started again" "waits for its time") (if (= st 6) "does not compile (service-log)" "ended")))))
-                      (if (= again 0) () (do (ksay k ", stopped ") (knum k again) (ksay k " times"))))))
+                      (if (= again 0) () (do (ksay k ", stopped ") (knum k again) (ksay k " times")))
+                      (let ((h (serv-heir k j)))
+                        (if (< h 4294967295) (ksay k (if (= (jj k h 0) 9) ", its new code waits until it asks (new-code) or ends" ", its new code is being compiled"))
+                          (if (= (jj k j 24) 1) (ksay k ", its new code does not compile (service-log)") ())))
+                      (let ((c (loop ((q (get (. k nt) 687)) (c (the u64 0))) (if (= q 0) c (recur (pw q 89) (if (and (!= (pw q 85) 0) (= (pw q 86) (+% j 1))) (+% c 1) c))))))
+                        (if (= c 0) () (do (ksay k ", programs of older code that finish their work: ") (knum k c)))))))
               (ksay k "  ")
               (loop ((i p)) :dec ((- e i)) (if (>= i e) () (do (kput k (cast u64 (get src i))) (recur (+ i 1)))))
               (kput k 10)
@@ -4401,7 +4480,7 @@
                           (let ((f (file-named k "/services.ki" tmp false)))
                             (if (or (not (file? f)) (not (file-set k f src n2))) (do (ksay k "no room for /services.ki") (kput k 10))
                               (do (fw! k f 35 3)
-                                  (if (< j 4294967295) (serv-kill k j) ())
+                                  (if (< j 4294967295) (if del (serv-kill k j) (serv-want k j true)) ())
                                   (if (= (get (. k g) 18) 0) (set-at (. k g) 18 1) ()) (set-at (. k g) 19 0)
                                   (soon k true)
                                   (ksay k (if del "ok, taken away" "ok, starting: (services) shows it")) (kput k 10)))))))))))))))))))))))))))
@@ -4867,7 +4946,7 @@
                     (if hand
                       ; the definitions of the session are compiled on the library of this system; until then what was compiled before runs on
                       (do (hand-end k) (jour-grow k)
-                          (if (or (= mark (get (. k nt) 604)) (= (get (. k g) 9) 0)) () (sess-again k f 5 tmp))
+                          (if (= mark (get (. k nt) 604)) () (if (= (get (. k g) 9) 0) (set-at (. k g) 18 4) (sess-again k f 5 tmp)))
                           (if (= (deref (. k fg)) 4294967295) (prompt k) ())
                           (sched k f tmp 100000))
                     (if (!= back 0) (do (jour-grow k) (sched k (- back 1) tmp 100000))
