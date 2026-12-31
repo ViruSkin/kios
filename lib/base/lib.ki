@@ -55,11 +55,11 @@
 
 ; ---- randomness, time, names: /dev/random, /dev/time, DNS over /net/udp
 
-(publish (defn random-fill :doc "Fill b with random bytes (from the virtio-rng device of qemu, which takes them from this machine): true if it could." :rgn (g) :in ((b (&! g (arr u8)))) :out (ok bool) :eff (div fs heap (err oom))
+(publish (defn random-fill :doc "Fill b with random bytes (from the virtio-rng device of qemu, which takes them from this machine): true if it could." :rgn (g) :in ((b (&! g (arr u8)))) :out (ok bool) :eff (div fs (err oom))
   :body (let ((fd (region h (let ((p (new-arr h 16 (the u8 0)))) (let ((e (put-s p 0 "/dev/random"))) (os-open p 0 0))))))
     (if (> fd 9223372036854775807) false
       (let ((m (os-read fd b 0 (len b)))) (do (os-close fd) (= m (len b))))))))
-(publish (defn random-u64 :doc "A random number of 64 bits (0 if there is no randomness: see random-fill)." :in () :out (v u64) :eff (div fs heap (err oom))
+(publish (defn random-u64 :doc "A random number of 64 bits (0 if there is no randomness: see random-fill)." :in () :out (v u64) :eff (div fs (err oom))
   :body (region h (let ((b (new-arr h 8 (the u8 0))))
     (if (random-fill b) (loop ((i (the u64 0)) (v (the u64 0))) (if (>= i 8) v (recur (+ i 1) (bit-or (shl v 8) (cast u64 (get b i)))))) 0)))))
 (publish (defn unix-ns :doc "Nanoseconds since 1970 (UTC), from the real-time clock of the machine (/dev/time); 0 if it cannot be read." :in () :out (ns u64) :eff (div fs heap (err oom))
@@ -76,8 +76,8 @@
 (publish (defn sleep-ms :doc "Sleep ms milliseconds: the processor is free for others meanwhile." :in ((ms u64)) :out (u unit) :eff (div io fs heap)
   :body (sleep-until (+ (os-clock) (* ms 1000000)))))
 
-(publish (defn much :doc "How long an array is made for what nobody knows the length of before: 4 GiB; 64 MiB in a thread that has no room for that (of a program with some hundreds of threads at the same time). An array of zeros takes memory only where it is written, so it costs nothing to ask for much." :in () :out (n u64) :eff (div heap)
-  :body (try (region h (let ((z (new-arr h 34359738368 (the u8 0)))) (the u64 4294967296))) (catch (e oom) (the u64 67108864)))))
+(publish (defn much :doc "How long an array is made for what nobody knows the length of before: an eighth, or somewhat less, of the addresses this thread has left (1 TiB in the first thread of a program; 64 MiB where there are hardly any). An array of zeros takes memory only where it is written." :in () :out (n u64) :eff (div)
+  :body (loop ((n (the u64 1099511627776))) (if (or (<= n 67108864) (try (region h (let ((z (new-arr h (* 8 n) (the u8 0)))) true)) (catch (e oom) false))) n (recur (/ n 2))))))
 (publish (defn files-after :doc "Wait until files were written and closed, made or removed (by anyone) since the call that gave seen, ms at most (0: as long as it takes): the number to ask with the next time. To wait for a file: look for it, then this, then look again; begin with 0. The processor is free for others meanwhile." :in ((seen u64) (ms u64)) :out (now u64) :eff (div fs heap)
   :body (try (region h (let ((p (new-arr h 16 (the u8 0)))) (let ((e (put-s p 0 "/dev/after"))) (os-open p ms seen)))) (catch (e oom) seen))))
 
@@ -85,9 +85,9 @@
   :body (put-n b (put-b b (put-n b (put-b b (put-n b (put-b b (put-n b at (bit-and (shr ip 24) 255)) 46) (bit-and (shr ip 16) 255)) 46) (bit-and (shr ip 8) 255)) 46) (bit-and ip 255))))
 (publish (defn say-ip :doc "Print the IPv4 address ip." :in ((ip u64)) :out (u unit) :eff (div fs heap (err oom))
   :body (region h (let ((b (new-arr h 16 (the u8 0)))) (let ((e (put-ip b 0 ip))) (loop ((i (the u64 0))) (if (>= i e) () (do (os-put (cast u64 (get b i))) (recur (+ i 1))))))))))
-(publish (defn open-net :doc "Open /net/KIND/ip/port (kind is tcp or udp): its file, or above 2^63." :rgn (a) :in ((kind (& a str)) (ip u64) (port u64)) :out (fd u64) :eff (div fs heap (err oom))
+(publish (defn open-net :doc "Open /net/KIND/ip/port (kind is tcp or udp): its file, or above 2^63." :rgn (a) :in ((kind (& a str)) (ip u64) (port u64)) :out (fd u64) :eff (div fs (err oom))
   :body (region h (let ((p (new-arr h 64 (the u8 0)))) (let ((e (put-b p (put-n p (put-b p (put-ip p (put-b p (put-s p (put-s p 0 "/net/") kind) 47) ip) 47) port) 0))) (os-open p 0 0))))))
-(publish (defn dial-ip :doc "A TCP connection to ip:port: its file, or above 2^63." :in ((ip u64) (port u64)) :out (fd u64) :eff (div fs heap (err oom))
+(publish (defn dial-ip :doc "A TCP connection to ip:port: its file, or above 2^63." :in ((ip u64) (port u64)) :out (fd u64) :eff (div fs (err oom))
   :body (open-net "tcp" ip port)))
 
 (publish (defn dns-query
@@ -122,7 +122,7 @@
                   (recur (+ a 1) (+ e (+ 10 rl)))))))))))))
 (publish (defn resolve-at-b
   :doc "The IPv4 address of the name name[0..nn), asked of the DNS server at ip:port (over UDP; 3 tries, a second each); 0 if there is none or no answer."
-  :rgn (a) :in ((ip u64) (port u64) (name (& a (arr u8))) (nn u64)) :out (addr u64) :eff (div fs heap (err oom))
+  :rgn (a) :in ((ip u64) (port u64) (name (& a (arr u8))) (nn u64)) :out (addr u64) :eff (div fs (err oom))
   :body (region h
     (let ((q (new-arr h 300 (the u8 0))) (r (new-arr h 1500 (the u8 0))) (id (bit-and (random-u64) 65535)))
       (let ((qn (if (> nn 255) 0 (dns-query q id name nn))))
@@ -137,7 +137,7 @@
                 (do (os-close fd) got))))))))))
 (publish (defn resolve-at :doc "The IPv4 address of name, asked of the DNS server at ip:port (resolve-at-b)." :rgn (a) :in ((ip u64) (port u64) (name (& a str))) :out (addr u64) :eff (div fs heap (err oom))
   :body (region h (let ((b (new-arr h (len name) (the u8 0)))) (resolve-at-b ip port b (put-s b 0 name))))))
-(publish (defn resolve-b :doc "The IPv4 address of the name name[0..nn), from the server of names of the network (0.0.0.0 stands for it); 0 if there is none." :rgn (a) :in ((name (& a (arr u8))) (nn u64)) :out (addr u64) :eff (div fs heap (err oom))
+(publish (defn resolve-b :doc "The IPv4 address of the name name[0..nn), from the server of names of the network (0.0.0.0 stands for it); 0 if there is none." :rgn (a) :in ((name (& a (arr u8))) (nn u64)) :out (addr u64) :eff (div fs (err oom))
   :body (resolve-at-b 0 53 name nn)))
 (publish (defn resolve :doc "The IPv4 address of name (resolve-b)." :rgn (a) :in ((name (& a str))) :out (addr u64) :eff (div fs heap (err oom))
   :body (region h (let ((b (new-arr h (len name) (the u8 0)))) (resolve-b b (put-s b 0 name))))))
@@ -147,7 +147,7 @@
       (let ((c (if (< i (len b)) (cast u64 (get b i)) 0)))
         (if (and (>= c 48) (<= c 57)) (if (>= dg 3) 4294967296 (recur (+ i 1) v (+ (* part 10) (- c 48)) (+ dg 1) dots))
           (if (and (= c 46) (> dg 0) (<= part 255) (< dots 3)) (recur (+ i 1) (bit-or (shl v 8) part) 0 0 (+ dots 1)) 4294967296)))))))
-(publish (defn hosts-find :doc "The address of name[0..nn) in the file /etc/hosts (a line A.B.C.D NAME for each, in small letters: net.ki writes it); 0 if it is not there." :rgn (a) :in ((name (& a (arr u8))) (nn u64)) :out (addr u64) :eff (div fs heap (err oom))
+(publish (defn hosts-find :doc "The address of name[0..nn) in the file /etc/hosts (a line A.B.C.D NAME for each, in small letters: net.ki writes it); 0 if it is not there." :rgn (a) :in ((name (& a (arr u8))) (nn u64)) :out (addr u64) :eff (div fs (err oom))
   :body (region h (let ((p (new-arr h 16 (the u8 0))) (b (new-arr h (much) (the u8 0))) (w (new-arr h 16 (the u8 0))))
     (let ((fd (let ((e (put-s p 0 "/etc/hosts"))) (os-open p 0 0))))
       (if (> fd 1000000) 0

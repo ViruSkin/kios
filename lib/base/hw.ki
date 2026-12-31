@@ -3,9 +3,25 @@
 ;;   pr8 pr16 pr32 pr64, pw8 pw16 pw32 pw64 pwq at a real address; pci-find, pci-bar, pci-on, pci-wake, pci-cap; acpi-find; info and map-word; say, say-num.
 ;;   (let ((r (pci-find 768 4318 0))) (do (pci-wake r) (pci-on r) (say-digits (pr32 (pci-bar r 0)) 8)))
 ;; Memory a device can reach: 64 MiB at the real address (hw-ram), in one piece, zero at the start; what is there stays from one program to the next.
+;; For more, any memory of the program will do, as much as the machine has: hw-edge and hw-pages tell where each page of an array really lies, for the page tables of a card or the list of a disk.
 ;; A program can write to such a page only by pw8 to pw64: the kernel does not read or write there for it (os-read, os-write).
 
 (publish (defn hw-ram :doc "The real address of the 64 MiB for devices, at a multiple of 2 MiB; 0 if this kios is not made for drivers." :in () :out (a u64) :eff (fs) :body (let ((a (os-open (arr-of u8 47 100 101 118 47 104 119 0) 0 0))) (if (> a 9223372036854775807) 0 a))))
 (publish (defn hw-wc :doc "The program sees the n bytes at the real address a (on a page), the memory of a video card, write-combining from now on: writes are many times faster and go out in no order. To be called before anything there is touched. Can it?" :in ((a u64) (n u64)) :out (ok bool) :eff (fs)
   :body (= (if (= n 0) (the u64 1) (os-open (arr-of u8 47 100 101 118 47 104 119 0) a n)) 0)))
 (publish (defn dev-time :doc "The time in units of 100 ns: what hw-time is to the kernel's drivers." :in () :out (t u64) :eff (fs) :body (/ (os-clock) 100)))
+(publish (defn hw-edge :doc "The first byte of f that is at the start of a page (of 4096 bytes)." :rgn (a) :in ((f (& a (arr u8)))) :out (at u64) :eff () :total true :body (bit-and (-% 0 (os-place f 0)) 4095)))
+(publish (defn hw-pages :doc "Where the array f really lies, for a device to read and write there: list[i] is made the real address of byte at + 4096 i of f; at is (hw-edge f), or some pages after it. How many were made: as many as list has room for and f has bytes for; fewer if the memory is full; 0 if this kios is not made for drivers. The pages lie anywhere, each by itself, and stay where they are while the program lives, over an update too; after the machine was off ask again. A device must be done with them before the program ends: then they are given to others."
+  :rgn (l a) :in ((list (&! l (arr u64))) (f (&! a (arr u8))) (at u64)) :out (n u64) :eff (div fs heap (err oom))
+  :body (region r
+    (let ((b (new-arr r 4104 (the u8 0))) (all (if (>= at (len f)) (the u64 0) (min2 (len list) (+ (/ (- (- (len f) at) 1) 4096) 1)))))
+      (let ((o (bit-and (-% 0 (os-place b 0)) 7)))
+        (loop ((n (the u64 0)))
+          (if (>= n all) n
+            (let ((c (os-call (os-nr 257 56) 18446744073709551516 (os-place (arr-of u8 47 100 101 118 47 104 119 0) 0) (os-place b o) 2 (os-place f (+ at (* 4096 n))) (min2 512 (- all n)))))
+              (if (or (= c 0) (> c 512)) n
+                (do (loop ((i (the u64 0)))
+                      (if (>= i c) ()
+                        (do (set-at list (+ n i) (loop ((j (the u64 8)) (v (the u64 0))) (if (= j 0) v (recur (- j 1) (bit-or (shl v 8) (cast u64 (get b (+ (+ o (* 8 i)) (- j 1)))))))))
+                            (recur (+ i 1)))))
+                    (recur (+ n c))))))))))))

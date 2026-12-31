@@ -3,6 +3,68 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.12.0 (2026-12-31)
+
+- Built with Ki 0.85.0, and it is the language inside: `slice2` gives two parts of one array at the same time, without a copy; `(oom)` is a value; `par-raise` (module `par`) raises an error out of a branch of `par`.
+
+## 0.11.0 (2026-12-31)
+
+- Built with Ki 0.84.0, and it is the language inside: `dot` multiplies by weights of Q4_K, Q5_K, Q6_K and of one bit (Q1_0) as they lie in a GGUF file (x86-64); a field of a struct can be sliced and split.
+- The module `mat` of Ki is in the library: `f32-axpby`, matrices of `f64`.
+
+## 0.10.0 (2026-12-31)
+
+- After an update the definitions of a session could stay on the library of the system before, without a word (a field named `io` in a `struct` was enough). They are compiled as they are first, with `fs` for `io` only if that fails; if they do not compile at all, `(machine)` says so, and the next start tries again.
+- The network and the store on the SSD copy eight bytes at a time, not one.
+- The journal may grow as far as the disk it is on: after `(copy-to-ssd)`, or on a larger disk, its tables go to the new end by themselves. Not if files are kept in it (`/dev/file`): then it stays as it was.
+
+## 0.9.6 (2026-12-31)
+
+- `(ssd-wget "https://example.com/a.bin" "a.bin")`: a file from the web straight into the store on the SSD, as large as there is room for; memory holds a MiB of it. A lost connection is taken up again where it was, and the same command goes on with what came only in part.
+- `(ssd-list)`, `(ssd-rm ...)`, the service of the store and `ssd-wget` may run at the same time.
+
+## 0.9.5 (2026-12-31)
+
+- On a disk at NVMe the whole part of kios is for the copy of the world: none of it is set aside for models. Big files have a part of their own there (`kistore1`).
+
+## 0.9.4 (2026-12-31)
+
+- `(copy-to-ssd)`: from now on the copy of the world is on the disk at NVMe, not on the stick: written there from memory while all goes on, without a restart.
+
+## 0.9.3 (2026-12-31)
+
+- A disk at NVMe (an SSD in an M.2 slot): the kernel can keep the world on it, and programs have queues of it for themselves at the same time (`HW=1`). It comes after USB and SATA: who starts from a stick keeps their world there.
+- A store for big files on such a disk, read at the speed of the disk: `(ssd-list)`, `ssd-at`, `ssd-get`, `(service store (ssd-serve 8090))`, `tools/store.py`.
+
+## 0.9.2 (2026-12-31)
+
+- `(tx DEF DEF ...)`: a group of definitions is taken at once or not at all, on a system that runs. Functions and what calls them may change their parameters or effects together; no more copies under new names.
+
+## 0.9.1 (2026-12-31)
+
+- Built with Ki 0.80.0, and it is the language inside: `dot` multiplies by weights of Q2_K as they lie in a GGUF file (x86-64), AES-GCM goes by the instructions of the processor (HTTPS), bytes are copied eight at a time, a region has no effect
+  (`heap` in `:eff` where there is no `box` is said to be needless; it is no error).
+- `(wifi-off)` and `(wifi-on)`.
+
+## 0.9.0 (2026-12-31)
+
+- **A driver may give its device any memory of its program**, as much as the machine has, no longer only the 64 MiB of `(hw-ram)`: `(hw-pages list f at)` tells where each page of the array `f` really lies, `(hw-edge f)` where its first page begins.
+  See [docs/hardware.md](docs/hardware.md).
+- `(hw-wc a n)` takes all the memory of a video card in one call, not 16 GiB at most.
+- **Limits taken away.** The files kept on a disk have a quarter of it, however large it is, not 8 GiB at most (a disk begun by an older kios stays as it is). An answer of unknown length has as much room as the program has addresses, not 4 GiB (`much`). The
+  tables and the objects have twice what they need, not 1 TiB. A name of a journal, a table, a kind or a field may have 65 000 letters, not 60.
+- **As many network cards as there are drivers for**, not two: one of the kernel's own, and any number driven by programs, all at the same time, each with its address.
+
+## 0.8.0 (2026-12-30)
+
+- **An update is a pause.** The new system takes the world over in memory, as it stands: every program goes on at the instruction it stood at, with its memory, threads, files and connections; programs that drive a device do not notice. In a trial in qemu this
+  took 1 to 3 seconds, and a download went on through it. Before, programs began anew from the files and journals. See [docs/power.md](docs/power.md#an-update).
+- What was compiled in the session is compiled again for the new library, with the services running on.
+- A new system whose world has another form (`world-form` in the kernel) cannot take it over: then an update is as before, and says so.
+- **The start of a system could fail**, rarely, on a machine with more than one processor: while the kernel closed its memory, another processor could find its own code not to be run. An update went back to the system before then. Every version had this.
+
+**Going over:** the update *to* 0.8.0 is still as before: programs begin anew. The next one is the first that is a pause.
+
 ## 0.7.0 (2026-12-30)
 
 - **The cable and Wi-Fi at the same time.** The machine answers at both addresses, each connection by the card it came by. What begins on the machine goes by the cable. When the cable is out, new connections go by Wi-Fi after 2 s, and those by

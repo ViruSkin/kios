@@ -1,3 +1,5 @@
+**THE SYSTEM HAS NO LIMITS; only the hardware has limits.** Never write a fixed size, count or length "with room to spare": what there is of memory, disk and devices is the only bound. A limit found is a fault: remove it.
+
 **THE CONSTANT: the world of kios, its processes, files, tables, journals and all else, lives ONLY IN RAM.** The disk or stick is a crutch of today's computers, which lose their RAM without power: a copy of the RAM to bring it back from, never the place where something lives. To the agent inside, power off and on is a pause: all goes on from where it was, and only the clock tells. Judge every design by this first.
 
 # kios: for the agent that works on it
@@ -37,7 +39,7 @@ The build stops at anything the checker does not confirm. Only functions with th
 - `/ki` (the shell for programs) is for processes, not their threads; the door hands such work to its own process (`door-shell`).
 - Page tables have four levels on both machines; on x86-64 the 512 GiB from 512 GiB on are the kernel's.
 - A disk is asked through `disk-cmd` (`kernel/x86/over.ki`), a network card through `nic.ki` and `kword` 30: SATA or USB, Intel, Realtek or on USB (`usbnet.ki`: kind 4, its frames through `net-next` and `net-go`), a program (kind 5: `card-take`; Wi-Fi is one, `drivers/qca.ki`, in the library as the module `wifi`). Registers above 512 GiB are seen only through `pci-bar` (`kernel/x86/pc.ki`).
-- There may be two network cards (`net-swap`, `kernel.ki`): `nt` 0, 5 to 7, 13 to 17 and 20 to 27 are of the one at hand only. What answers a frame runs while its card is at hand; what sends by itself for a connection goes through `tcp-seg`, never `tcp-seg1`.
+- There may be many network cards (`net-swap`, `kernel.ki`; those after the second wait in a table: `net-turn`): `nt` 0, 5 to 7, 13 to 17 and 20 to 27 are of the one at hand only. What answers a frame runs while its card is at hand; what sends by itself for a connection goes through `tcp-seg`, never `tcp-seg1`.
 - The ring of a card (256 frames) must never get full of what came: an RTL8168H stands still then. `net-take` empties it before each frame is worked at; what takes long in the kernel looks there too.
 - `sh x86/live.sh` only packs: `sh x86/build.sh` before it, or the image holds the kernel of the last build.
 - The journal has no limit and lies in pieces in memory: so programs see it through a window (`av` in `jour.ki`), never `get w` for a word of the log.
@@ -49,6 +51,8 @@ The build stops at anything the checker does not confirm. Only functions with th
 - kios writes only to a disk marked `kidisk0`; do not weaken this.
 - On a PC with memory enough the frames are two pieces (`frames-plan`, nt 713 to 716): a loop over nt 620 to 621 alone misses the first. A model claims its part from the frames (`model-claim`) and gives it back (`model-let`).
 - The pause (`pause-do`, `pause-back`; docs/power.md): what the kernel knows must lie in `kst` or in the memory `pz-world` copies, else it is lost at `(poweroff)`; an `nt` that belongs to the machine and not to the world goes into `nt-own?`.
+- An update hands the world over in memory (`hand-do`, `hand-take`): if `kst`, the numbers in `nt` and `hs`, the kernel's tables or the record of a slot change their meaning, give `world-form` (`kernel.ki`) the next number, or the new system reads the old one's memory wrongly.
+- While `lock` (boot.s) changes the page tables the other processors run: what they run must never lose its right to run, not for an instant (`x86/boot.py`).
 - `keep` writes over a boot file only if it looks like kios.
 - `out/update.pem`, `out/owner.token` and what else is in `out/` is not in git, and not to be deleted, printed or committed: without the first a running machine takes no more updates.
 - Telegram is only read: no method that writes goes into `lib/telegram/telegram.tl`.

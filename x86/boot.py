@@ -7,7 +7,7 @@
 - hw-call 11: from now on hw-time counts from rsi (a world that was paused has its own time); no program may run yet. 12: the word rdx to the port rsi.
 - hw-call 10: rsi 0 when the trial ends (0: there is none), 2 it is good, 1 back to the one before.
 Words of info from 40 on: 40 where the image is as it was, 41 its bytes, 42 where it runs, 43 to 45 the same of the system before,
-46: 1 on trial, 2 the one started in the place of this one failed. (20 to 39 are the kernel's: kword.)
+46: 1 on trial, 2 the one started in the place of this one failed; 47: where the world is that the system before this one gives (hand-do in over.ki), 0: it does not. (20 to 39 are the kernel's: kword.)
 Each place that is changed has to be there exactly once: a new boot.s of Ki that is not as this file knows it ends the build."""
 import os, shutil, sys
 src, out = sys.argv[1:3]
@@ -90,6 +90,72 @@ toff:   .quad 0                 # what is added to the time of the counter: a wo
 nmis:   .long 0, 0
 """)
 
+# ---- lock: the other processors run this code while the tables change, and look into them whenever they like. So the large page with the code never
+# loses the right to run; when the code has pages of its own, the rest of that page loses it
+put("""        # nothing runs ...
+        lea rdi, pdpt1[rip+32]
+""", """        # nothing runs (but, for now, the large page with this code: entries r10 to r11) ...
+        call codeat
+        lea r10, pdlow[rip]
+        cmp cl, 21
+        je 1f
+        lea r10, pdpt1[rip]
+1:      lea r11, [rsi-1]
+        shr rdi, cl
+        shr r11, cl
+        lea r11, [r10+r11*8]
+        lea r10, [r10+rdi*8]
+        lea rdi, pdpt1[rip+32]
+""")
+put("""        call prot
+        jc 8f
+        mov rdi, block[rip]
+""", """        call prot
+        jc 8f
+        or r9, -1               # ... nor does the rest of the large page
+        call codeat
+        lea rsi, first[rip]
+        shl rsi, 25
+        shr rsi, 25
+        call prot
+        jc 8f
+        call codeat
+        lea rdi, lock_end[rip]
+        shl rdi, 25
+        shr rdi, 25
+        call prot
+        jc 8f
+        movabs r9, 0x7ffffffffffffffd
+        mov rdi, block[rip]
+""")
+put("""noexec: bts qword ptr [rdi], 63 # ecx entries at rdi
+        add rdi, 8
+""", """codeat: lea rdi, first[rip]     # the large pages with this code: from rdi to rsi, of 2^cl bytes each
+        shl rdi, 25
+        shr rdi, 25
+        lea rsi, tables[rip]
+        shl rsi, 25
+        shr rsi, 25
+        mov ecx, 30
+        mov rax, rsi
+        shr rax, 32
+        jnz 1f
+        mov ecx, 21
+1:      dec rsi
+        shr rdi, cl
+        shr rsi, cl
+        inc rsi
+        shl rdi, cl
+        shl rsi, cl
+        ret
+noexec: cmp rdi, r10            # ecx entries at rdi, but those from r10 to r11
+        jb 1f
+        cmp rdi, r11
+        jbe 2f
+1:      bts qword ptr [rdi], 63
+2:      add rdi, 8
+""")
+
 # ---- a fault, or the end of the program
 put("""        call puts
         jmp reset
@@ -145,6 +211,7 @@ back_old:                       # the system before this one, from memory
         mov [rbx+44*8], rax
         mov [rbx+45*8], rax
         mov qword ptr [rbx+46*8], 2
+        mov [rbx+47*8], rax
         lea rsi, [r11+r8]
         lea rdi, [r9+r8]
         mov rcx, r10
@@ -209,6 +276,10 @@ put("""        jz 19f
 21:     call now                # it is the time rsi now
         sub rsi, rax
         add toff[rip], rsi
+        cmp qword ptr trial[rip], 0
+        je 1f
+        add trial[rip], rsi     # the trial takes as long as before
+1:
         mov qword ptr pcs[rip+0x2000+ARMED], 0
         jmp 9f
 20:     mov rax, trial[rip]
@@ -267,8 +338,8 @@ put("""        inc rax
 """, """        inc rax
         jz 1f
         dec rax
-        sub rax, toff[rip]
-        jae 3f
+        sub rax, toff[rip]      # toff may be less than 0: the time of a world that was handed over is a little behind
+        jns 3f
         xor eax, eax
 3:      mul qword ptr i_hz[rip]
 """)

@@ -103,8 +103,12 @@ the definition — and if `kic` accepts it, that library is the world: `/world.k
 program may write. A definition of a name the session has takes the place of the old one, and the whole session is
 compiled again onto `/lib.kil`, so what uses it is checked and compiled anew; if anything is said against it, the
 world stays as it was. `:forget NAME` makes it again without that definition, which is refused while something uses
-it; the kernel then says what does (`sq is used by: quad`). A name of the library can be defined again: the session's hides the library's (the library's own code keeps
-what it had).
+it; the kernel then says what does (`sq is used by: quad`). A name of the library cannot be defined again while the library has a macro
+(`E-MACRO-NAME`: Ki 0.80.0; without macros the session's would hide the library's).
+
+`(tx DEF DEF ...)` takes a group of definitions together or not at all: those of a name the session has take the places of the old ones, the others are new, and the session is compiled
+once, with all of them in it. So a function may change its parameters or its effects together with everything that calls it. If anything is said against it, nothing has changed. In a group
+there are definitions only, each name once.
 
 ```
 ki> (defn sq :in ((x u64)) :out (r u64) :eff () :body (* x x))
@@ -132,7 +136,7 @@ is kept beside its code (`:s`).
 
 ### A window on a family of files
 
-Files named `NAME-1`, `NAME-2`, … of 64 MiB at most can be seen as one row of bytes: open the first with `O_DIRECTORY` (`os-open` with 65536) and map it (`map-file`), up to 1 TiB. File N lies at (N − 1) · 64 MiB. A
+Files named `NAME-1`, `NAME-2`, … of 64 MiB at most can be seen as one row of bytes: open the first with `O_DIRECTORY` (`os-open` with 65536) and map it (`map-file`), up to 64 TiB. File N lies at (N − 1) · 64 MiB. A
 program sees the pages of the files where they are in the memory of the kernel, to read only; one it writes to becomes its own, and nobody else sees that. Where there is no file all is 0. What is added to the
 files later is seen in pages that were not looked at before. While a program has such a window none of its files can be removed or cut (`EBUSY`). The tables and the objects are read this way.
 
@@ -192,7 +196,7 @@ another may take its place (`(model "NAME")`).
 | 0xC23C0000 | the files of Ki that `kic` reads beside a program (`/lib/linux-start.ki` and others; the second half of `out/roots.bin`): frozen |
 | 0xC3000000 | the rings and buffers of virtio-net |
 | 0xC3030000 | the ring and buffer of virtio-rng |
-| 0xC3040000 | the ring of virtio-blk, the head of a request; from 0xC3050000 the directory of a snapshot (100 KiB) |
+| 0xC3040000 | the ring of virtio-blk, the head of a request; from 0xC3050000 the directory of a snapshot (100 KiB); from 0xC3080000 the memory of the driver of NVMe (64 KiB) |
 | 0xC3100000 | bytes going to and from the disk (1 MiB) |
 | 0xC3FFF000 | the length and the name of the model, if there is one (`run.sh`) |
 | 0xC4000000 – 0xF0000000 | frames for the processes (page tables and pages), taken from a list of the free ones |

@@ -29,10 +29,10 @@
       (if (> fd 1000000) 0
         (let ((n (os-read fd b 0 64))) (do (os-close fd) (if (and (= n 64) (<= i 56)) (le64 b i) 0)))))))))
 (publish (defn live-now :doc "The address the code in /live/NAME.code was compiled for, 0 if there is none." :rgn (a) :in ((name (& a str))) :out (at u64) :eff (div fs heap (err oom)) :body (live-head name 32)))
-(publish (defn live-next :doc "Where the next code for name goes: after the last, in the 64 MiB from 0x54000000 that kic leaves for it; at the end, from the start again." :rgn (a) :in ((name (& a str))) :out (at u64) :eff (div fs heap (err oom))
+(publish (defn live-next :doc "Where the next code for name goes: after the last, in the 64 MiB from 0x54000000 that kic leaves for it; from the start again when half of it is used, so that there is room for 32 MiB of code." :rgn (a) :in ((name (& a str))) :out (at u64) :eff (div fs heap (err oom))
   :body (let ((at (live-now name)) (n (live-head name 8)))
-    (if (or (< at 1409286144) (>= at 1472200704) (> n 4194304)) 1409286144
-      (let ((x (* 4096 (/ (+ (+ at n) 4095) 4096)))) (if (>= x 1472200704) 1409286144 x))))))
+    (if (or (< at 1409286144) (>= at 1472200704) (> n 67108864)) 1409286144
+      (let ((x (* 4096 (/ (+ (+ at n) 4095) 4096)))) (if (>= x 1442840576) 1409286144 x))))))
 
 (publish (defn live
   :doc "Compile the function name of the session into /live/NAME.code, for the services that serve it (http-live, live-serve): 1 if it was; 0 if not: what kic says is printed and the services go on with what they have."
@@ -54,7 +54,7 @@
 (publish (defn put-le64 :doc "v into the 8 bytes of b from at, the lowest first." :rgn (a) :in ((b (&! a (arr u8))) (at u64) (v u64)) :out (u unit) :eff (div)
   :body (loop ((i (the u64 0))) (if (>= i 8) () (do (set-at b (+ at i) (cast u8 (bit-and (shr v (* 8 i)) 255))) (recur (+ i 1)))))))
 (publish (defn live-copy :doc "Copy /live/NAME and the ending from to that with the ending to, if it is whole code (compiled for the address at, unless at is 0): true if it was." :rgn (a b c) :in ((name (& a str)) (from (& b str)) (to (& c str)) (at u64)) :out (ok bool) :eff (div fs heap (err oom))
-  :body (region h (let ((p (new-arr h 96 (the u8 0))) (b (new-arr h 4194304 (the u8 0))))
+  :body (region h (let ((p (new-arr h 96 (the u8 0))) (b (new-arr h (much) (the u8 0))))
     (let ((e (live-path p name from)) (fd (os-open p 0 0)))
       (if (> fd 1000000) false
         (let ((n (read-all fd b)))
@@ -104,7 +104,7 @@
   :rgn (a) :in ((name (& a str)) (at u64)) :out (now u64) :eff (dyn div io fs heap (err oom) (err u64))
   :body (let ((x (live-now name)))
     (if (or (= x 0) (= x at)) at
-      (region h (let ((p (new-arr h 96 (the u8 0))) (b (new-arr h 4194304 (the u8 0))))
+      (region h (let ((p (new-arr h 96 (the u8 0))) (b (new-arr h (much) (the u8 0))))
         (let ((e (live-path p name ".code")) (fd (os-open p 0 0)))
           (if (> fd 1000000) at
             (let ((n (read-all fd b)))

@@ -130,6 +130,7 @@ ki> (doc "https-get")
 - `(doc name)`: the head of a definition of the world (`:doc`, `:in`, `:out`, `:eff`), the session's or the
   library's; `(apropos word)`: the definitions whose names hold `word`, with their module and the start of their
   `:doc`. The world describes itself: they read the heads in `/world.kil`.
+- `(ssd-wget url name)`: a big file from the web straight into the store on an SSD ([hardware.md](hardware.md)).
 - `(modules)`: the modules of the library, in order, each on those before it (sys, lib, crypto, pki, tls, https,
   util, web, float, buf, bytes, fmt, map, vec, json, model, llama, spec, agent), how many definitions each has, what it is and the modules it uses, then the session; `(funs "tls")`: the
   definitions of one module (`"session"` for the session's). `build.sh` begins each module with a definition

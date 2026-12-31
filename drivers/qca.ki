@@ -501,3 +501,5 @@
                     (let ((c (if (= v 0) (w-carry s w) 0)))
                       (do (say (if (!= v 0) "not in the network: " "the network ended: ")) (say-num (if (!= v 0) v c)) (os-put 10)
                           (sleep-ms (if (or (= v 1) (= c 2)) 20000 2000)) (recur))))))))))))))) 
+(publish (defn wifi-off :doc "Wi-Fi off: its driver ends, the network goes by the cable alone, also after the next start. (wifi-on) brings it back." :in () :out (m u64) :eff (div io fs heap (err oom)) :body (ki "(service wifi)")))
+(publish (defn wifi-on :doc "Wi-Fi on, with the key that is there (tools/wifi.py), also after the next start." :in () :out (m u64) :eff (div io fs heap (err oom)) :body (ki "(service wifi (wifi-serve))")))

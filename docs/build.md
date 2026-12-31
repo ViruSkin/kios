@@ -1,7 +1,7 @@
 # Build and run
 
 Needs `qemu-system-riscv64`, Python 3 and the [Ki repository](https://github.com/ViruSkin/kilang) next to this one (`../kilang`, or `KILANG=…`), built (`sh examples/build.sh` there; Ki 0.64.0 or later; this version is built with
-0.65.0), and `ki-check` of the same version: from the release of Ki in `PATH`, built in `../kilang/proof` (`lake build`), or named by `KI_CHECK=…`.
+0.85.0), and `ki-check` of the same version: from the release of Ki in `PATH`, built in `../kilang/proof` (`lake build`), or named by `KI_CHECK=…`.
 
 ```sh
 sh build.sh       # out/kernel (the kernel), out/kic (kic for Linux riscv64, which the kernel runs), out/lib.kil (the library of the sessions), out/roots.bin
@@ -45,7 +45,7 @@ line, in `(machine)` and in the panel under Overview:
 
 ```
 ki> (machine)
-kios: 0.6.2, written in Ki 0.65.0
+kios: 0.12.0, written in Ki 0.85.0
 build: 1798533684
 …
 ```
@@ -59,9 +59,9 @@ release: it holds the key its updates are signed with and its owner's token, so 
 ## What is not there yet
 
 - Decided, not missing: the world lives in memory, the disk is a side effect of the machines of today, written behind and raw.
-- The journals take a quarter of the memory (an eighth on a PC with less than 16 GiB); what is older than fits is read from the disk. `(poweroff)` and `(restart)` bring the memory back as it was ([power](power.md)); an update does not yet: programs begin anew.
+- The journals take a quarter of the memory (an eighth on a PC with less than 16 GiB); what is older than fits is read from the disk. `(poweroff)` and `(restart)` bring the memory back as it was ([power](power.md)); so does an update, unless the new system says that its world has another form.
 - Programs cannot read the terminal (only files and connections): the system belongs to the agent, not to someone who types.
 - The shell prints results of type `u64` only.
-- 4093 processors on x86-64, 4095 on RISC-V; some 3000 threads in a program at the same time (its 47 bits of addresses); 32 000 fields in a journal, names of 60 letters; an answer is 4 GiB long at most, the network has a million machines; the library has 12 MiB of room (2.6 taken; the build says so if it is more). IPv4 only; of TLS only 1.3, with no
+- 4093 processors on x86-64, 4095 on RISC-V; some 65 000 threads in a program at the same time (its 47 bits of addresses); 32 000 fields in a journal, names of 65 000 letters (as many as their bits in a record can tell); the network has a million machines; the library has 12 MiB of room (2.6 taken; the build says so if it is more). IPv4 only; of TLS only 1.3, with no
   revocation of certificates.
 - RISC-V and x86-64 only (`hw-user` is not there for AArch64).

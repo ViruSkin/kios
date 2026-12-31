@@ -42,14 +42,14 @@
 ; ---- where things are
 
 (publish (defn ob-hash :rgn (a) :in ((h u64) (s (& a str))) :out (r u64) :eff (div) :body (loop ((i (the u64 0)) (h h)) (if (>= i (len s)) (*% (bit-xor h 46) 1099511628211) (recur (+ i 1) (*% (bit-xor h (cast u64 (get s i))) 1099511628211))))))
-(publish (defn ob-word-of :doc "What ob-kind-of and ob-field take: the bytes of s." :rgn (g a) :in ((b (&! g (arr u8))) (s (& a str))) :out (e u64) :eff (div) :body (if (> (len s) 60) 0 (put-s b 0 s))))
+(publish (defn ob-word-of :doc "What ob-kind-of and ob-field take: the bytes of s." :rgn (g a) :in ((b (&! g (arr u8))) (s (& a str))) :out (e u64) :eff (div) :body (put-s b 0 s)))
 (publish (defn ob-place
   :doc "Of the kind named k: its number, if f is empty; else 1 + the place of its field f << 32 | the field's number, that is to be of the type t (jour.ki; 512 a list), a link to the kind named to (or to any, if to is empty)."
   :rgn (g h a b c) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (k (& a str)) (f (& b str)) (t u64) (to (& c str))) :out (r u64) :eff (div fs heap (err oom) (err ob-bad))
   :body (let ((h (bit-or 1 (ob-hash (ob-hash 14695981039346656037 k) f))))
     (let ((i (loop ((i (bit-and (shr h 20) 4095)) (n (the u64 0))) (let ((x (get s (+ 2601 (* 2 i))))) (if (or (= x h) (or (= x 0) (> n 64))) i (recur (bit-and (+ i 1) 4095) (+ n 1)))))))
       (if (= (get s (+ 2601 (* 2 i))) h) (get s (+ 2602 (* 2 i)))
-        (let ((r (region z (let ((b (new-arr z 64 (the u8 0))))
+        (let ((r (region z (let ((b (new-arr z (+ 1 (max2 (len k) (max2 (len f) (len to)))) (the u8 0))))
             (let ((kn (let ((e (ob-word-of b k))) (ob-kind-of s m b 0 e))))
               (if (or (= kn 0) (= (len f) 0)) kn
                 (let ((K (ob-kind s m kn)))

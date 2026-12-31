@@ -1,16 +1,16 @@
 # On a machine of its own (x86-64)
 
 `x86/` is kios for a PC with UEFI: one file, `kios.efi`, that the firmware starts from a disk, a stick or the network. No Linux, no emulator. `kernel/x86/over.ki` holds the definitions that take the place of
-those of `kernel.ki`; `pc.ki` finds out about the machine, `nic.ki` is the network card (`igb.ki`, `rtl.ki`, or `usbnet.ki` on USB), `usb.ki` a disk on USB, `dhcp.ki` asks for an address.
+those of `kernel.ki`; `pc.ki` finds out about the machine, `nic.ki` is the network card (`igb.ki`, `rtl.ki`, or `usbnet.ki` on USB), `usb.ki` a disk on USB, `nvme.ki` one at NVMe, `dhcp.ki` asks for an address.
 
-What it needs: x86-64 with UEFI, a network card with a cable (or a telephone, below), and to keep anything a disk at SATA (AHCI) or on USB. It was built for a Supermicro X11SSL-F and runs there, and on a laptop from a stick.
+What it needs: x86-64 with UEFI, a network card with a cable (or a telephone, below), and to keep anything a disk at SATA (AHCI), at NVMe or on USB. It was built for a Supermicro X11SSL-F and runs there, and on a laptop from a stick.
 
 | | works on a real machine | tried in qemu | written, not tried |
 |---|---|---|---|
 | network | Intel I210; Realtek RTL8168H | Intel 82576 (`igb`), Realtek RTL8139C+ | Intel I211, I350; Realtek RTL8111/8168 and RTL8125 (their rings are those of the 8139C+, the rest is not in qemu) |
 | network on USB | a telephone that shares its network (Android) | what speaks RNDIS, ECM or NCM: many adapters | |
 | Wi-Fi | Qualcomm QCA6174 | | |
-| disk | SATA; a stick on USB (xHCI) | USB 3 | |
+| disk | SATA; NVMe; a stick on USB (xHCI) | USB 3 | |
 
 For Wi-Fi there is one card, Qualcomm QCA6174 ([below](#wi-fi)). There is no driver for NVMe.
 
@@ -31,7 +31,28 @@ sudo sh x86/pxe.sh MAC                           # start it on a machine of the 
 printf kidisk0 | sudo dd of=/dev/sdXN bs=512 conv=notrunc
 ```
 
-It keeps there the snapshot of the world (files, session, services), the journals and files (all behind the first quarter, or the first 8 GiB) and the models (the last quarter of the disk; [model](model.md)). With none it lives in memory only.
+It keeps there the snapshot of the world (files, session, services), the journals and files (all behind the first quarter; behind the first 8 GiB on a disk that a kios before 0.9.0 began) and the models (the last quarter of the disk, but not at NVMe: there big files have a part of their own; [model](model.md)). With none it lives in memory only. If there are several such disks, the one on USB is taken, else SATA, else NVMe.
+
+**From the stick to an SSD.** The world is in memory, so the disk can be another from one moment to the next: `(copy-to-ssd)` writes all of it from memory to the partition at NVMe that begins with `kidisk0` and has no world yet, and what is new
+goes there from then on. Nothing is started again. The partition the machine starts from is copied too, if that of the SSD is empty (its first sector is 0). The disk there was is marked `kiwas00`, so that the next start does not take the old copy; for the rest it stays as it is.
+If anything fails, the old disk goes on as before. The models of `(models)` are not copied. The journal may then grow as the new disk lets it, unless files are kept in it (`/dev/file`): a record says where each of them lies.
+
+**A disk at NVMe** is set going by the kernel at each start, the first that answers and has sectors of 512 bytes. In an image made with `HW=1` programs have up to four queues of it for themselves, beside the kernel's (`drivers/nvme.ki`):
+they read and write without the kernel, at the speed of the disk. For big files (models, tables) there is a store on a partition of its own, that begins with `kistore1` and has zeros behind that in its first MiB
+(what was on it is lost):
+
+```sh
+sudo dd if=/dev/zero of=/dev/nvme0n1pN bs=1M count=1; printf kistore1 | sudo dd of=/dev/nvme0n1pN bs=512 conv=notrunc
+```
+
+`(service store (ssd-serve 8090))` takes files from the network (`python3 tools/store.py ADDRESS TOKENFILE FILE`), `(ssd-list)` says what is there, `(ssd-rm 1 "a.bin")` lets one go. A program finds a file with `ssd-at` and `ssd-len`
+and reads it with `ssd-get`, or by `ssd-go` into memory a device can reach (`(doc "module-ssd")`). There may be as many files as there is room for, with names as long as they like.
+
+`(ssd-wget "https://example.com/a.bin" "a.bin")` fetches a file from the web straight into the store, with a MiB of it in memory at a time: the certificate of the server is checked, redirects are followed. If the connection is lost it asks for the rest
+(`Range`, with `If-Range`: only if it is the same file still); after five times in a row without a byte more it ends, and the same command later goes on from there. What is there in part is told so by `(ssd-list)`, and let go by `(ssd-rm 1 "a.bin")`. The server
+has to tell the length of the file. Who changes the lists of the store or uses queue 2 takes `(ssd-hold)` for that moment.
+
+A program writes there and nowhere else on the disk. The registers of the disk must lie below 512 GiB, or programs do not get their queues.
 
 ## From a stick
 
@@ -71,7 +92,7 @@ python3 tools/ki.py ADDRESS out/live.token driver.ki        # each form of the f
 curl -H "Authorization: Bearer $(cat out/live.token)" --data-binary '(pr32 (pci-bar (pci-find 768 0 0) 0))' http://ADDRESS/ki
 ```
 
-`POST /ki` is for the owner alone, in any image. `(hw-ram)` is the real address of 64 MiB in one piece, below 4 GiB if there is room, so that a device with addresses of 32 bits reaches them too; they stay as they are from one form to the next; `(hw-wc a n)`, before
+`POST /ki` is for the owner alone, in any image. `(hw-ram)` is the real address of 64 MiB in one piece, below 4 GiB if there is room, so that a device with addresses of 32 bits reaches them too; they stay as they are from one form to the next. For more there is the memory of the program itself, as much as the machine has: `(hw-pages list f at)` makes `list[i]` the real address of byte `at + 4096 i` of the array `f` (`at`: `(hw-edge f)`, where its first page begins). The pages lie anywhere, each by itself, for the page tables of a card or the list of a disk; they stay where they are while the program lives, over an update too, and a device must be done with them before it ends. `(hw-wc a n)`, before
 anything there is touched, makes the memory of a video card at `a` write-combining: 20 times faster to write in qemu. The clock is `(dev-time)`, in 100 ns (`hw-time` is the kernel's). Memory of the system
 is not shown (a fault) and what the firmware works with can only be read, but a device told to can write anywhere: such an image is for a machine to experiment on. A card that hangs the bus takes the machine with it: off and on.
 
@@ -93,6 +114,8 @@ the kernel lets the card go, and takes another, or the same again. Beside a card
 `drivers/qca.ki` is such a driver, for Qualcomm QCA6174 (168c:003e), run by `(service wifi (wifi-serve))`. It enters a network with WPA2 and a password (AES), at the rates of 802.11a, up to 54 Mbit/s; not WPA3,
 not a hidden network. When it is sent away, or hears nothing for 30 s, it begins anew.
 
+`(wifi-off)` ends the driver, also for the next start, and `(wifi-on)` brings it back; look first that there is a cable, or the machine is not to be reached.
+
 The chip needs a program by Qualcomm, which is not in this repository: `firmware-6.bin` and `board-2.bin` of `ath10k/QCA6174/hw3.0` in linux-firmware, taken apart into `/fw/wifi/fw`, `otp` and `board`.
 The key is worked out of the password by its owner:
 
@@ -112,7 +135,7 @@ the cable if it has one, else Wi-Fi. `(machine)` says both addresses, that one f
 With a Realtek card, in an image with drivers, the cable may come and go: after 2 s without it Wi-Fi is at hand; when it is back, the card asks for an address while all goes on by Wi-Fi, and is at hand as soon as it has one. A connection keeps its address: one by the cable
 stands still while it is out, and goes on if it comes back with the same address before either side gives up (the kernel after a minute or so; a program that serves may have less patience, 10 s if it said nothing else).
 
-In the kernel the other card lies in `nt` 720 to 737 and is put in the place of the one at hand (`net-swap`) for as long as something of it is done; word 51 of a socket is the address it has.
+In the kernel the other card lies in `nt` 720 to 737 and is put in the place of the one at hand (`net-swap`) for as long as something of it is done; more cards wait in a table (`net-turn`); word 51 of a socket is the address it has.
 
 ## A new system while the machine runs
 
@@ -121,8 +144,8 @@ HW=1 WIFI=1 sh x86/live.sh                                                  # ma
 python3 tools/update.py ADDRESS out/live.token out/x86/kios-live.efi        # into the one that runs; no stick, no firmware
 ```
 
-The image, signed with `out/update.pem`, comes in by the door (`POST /next`, the owner's) and is started from memory in the place of the kernel that runs; programs, files and services come back from the disk or
-the stick (with neither they are lost). Until `(keep)` it is on trial. If it faults, or 180 s go by, which a kernel that hangs cannot prevent as another processor looks at the time (`x86/boot.py`), all devices are cut off
+The image, signed with `out/update.pem`, comes in by the door (`POST /next`, the owner's) and is started from memory in the place of the kernel that runs; the world goes on in memory as it stands ([power](power.md#an-update));
+where the new system cannot take it over, programs, files and services come back from the disk or the stick (with neither they are lost). Until `(keep)` it is on trial. If it faults, or 180 s go by, which a kernel that hangs cannot prevent as another processor looks at the time (`x86/boot.py`), all devices are cut off
 from memory and the system before it is started again from the bytes it was started from. `tools/update.py` says `(keep)` once the new one answers in the network and its shell does what it is told; only
 then does the machine start with it. The one it replaces stays on a stick of `x86/live.sh` as `EFI/BOOT/OLD.EFI`: renamed to `BOOTX64.EFI`, it is started again. An update by the service `update` is on trial
 the same way, and a version that was not kept is not taken again.

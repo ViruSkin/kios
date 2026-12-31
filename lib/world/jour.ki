@@ -79,10 +79,11 @@
 (publish (defn put-words :doc "Write n bytes that lie at offset a of the log into b from at; where it ends." :rgn (r g) :in ((w (& r (arr u64))) (a u64) (n u64) (b (&! g (arr u8))) (at u64)) :out (e u64) :eff (div fs)
   :body (loop ((k (the u64 0)) (q at)) (if (>= k n) q (recur (+ k 1) (put-b b q (bit-and (shr (jv w a (shr k 3)) (* 8 (bit-and k 7))) 255)))))))
 (publish (defn put-cname :doc "Write the name of the field at c." :rgn (r g) :in ((w (& r (arr u64))) (c u64) (b (&! g (arr u8))) (at u64)) :out (e u64) :eff (div fs) :body (put-words w (+ c 8) (bit-and (shr (jv w c 0) 32) 65535) b at)))
+(publish (defn jname-room :doc "Bytes enough for the name of journal j and 32 more." :rgn (r) :in ((w (& r (arr u64))) (j u64)) :out (n u64) :eff (div fs) :body (let ((s (j-head w j 2))) (let ((f (if (= s 0) 0 (j-field w s 0)))) (+ 64 (if (= f 0) 0 (f-len w f))))))) 
 (publish (defn put-jname :doc "Write the name of journal j." :rgn (r g) :in ((w (& r (arr u64))) (j u64) (b (&! g (arr u8))) (at u64)) :out (e u64) :eff (div fs)
   :body (if (= j 0) (put-s b at "journals") (let ((f (j-field w (j-head w j 2) 0))) (put-words w (+ f 16) (f-len w f) b at)))))
 (publish (defn j-child :doc "The number of the journal named as j is and then s (\"-changes\"), 0 if there is none." :rgn (r a) :in ((w (& r (arr u64))) (j u64) (s (& a str))) :out (c u64) :eff (div fs heap (err oom))
-  :body (region h (let ((b (new-arr h 300 (the u8 0)))) (let ((e (put-s b (put-jname w j b 0) s))) (j-named w b 0 e))))))
+  :body (region h (let ((b (new-arr h (+ (jname-room w j) (len s)) (the u8 0)))) (let ((e (put-s b (put-jname w j b 0) s))) (j-named w b 0 e))))))
 
 ; ---- numbers of 128 bits with digits after the point: n is [low, high, 1 if it is negative, the digits]
 
@@ -290,8 +291,8 @@
   :body (do (set8 b at (bit-or (bit-or (bit-and t 16712191) (shl (shr i 8) 9)) (bit-or (shl (bit-and i 255) 24) (bit-or (shl xn 32) (shl (- xe xn) 48)))))
     (let ((p (put-arr b (+ at 8) x 0 xn))) (let ((p2 (loop ((p p)) (if (= (bit-and p 7) 0) p (do (set-at b p (the u8 0)) (recur (+ p 1)))))))
       (loop ((p (put-arr b p2 x xn xe))) (if (= (bit-and p 7) 0) p (do (set-at b p (the u8 0)) (recur (+ p 1))))))))))
-(publish (defn name-ok :doc "Is q[a..e) a name: 1 to 60 of a-z, 0-9, _ and - , a letter first?" :rgn (a) :in ((q (& a (arr u8))) (a u64) (e u64)) :out (y bool) :eff (div)
-  :body (if (or (>= a e) (> (- e a) 60) (< (get q a) 97) (> (get q a) 122)) false
+(publish (defn name-ok :doc "Is q[a..e) a name: of a-z, 0-9, _ and - , a letter first? (Its length is written in 16 bits.)" :rgn (a) :in ((q (& a (arr u8))) (a u64) (e u64)) :out (y bool) :eff (div)
+  :body (if (or (>= a e) (> (- e a) 65535) (< (get q a) 97) (> (get q a) 122)) false
     (loop ((i a)) (if (>= i e) true (let ((c (get q i))) (if (or (and (>= c 97) (<= c 122)) (and (>= c 48) (<= c 57)) (= c 95) (= c 45)) (recur (+ i 1)) false)))))))
 (publish (defn j-table? :doc "Is j a table (table.ki), not a journal? What its schema says of it (field 3) begins with {\"table\"." :rgn (r) :in ((w (& r (arr u64))) (j u64)) :out (y bool) :eff (div fs)
   :body (if (= j 0) false (let ((s (j-head w j 2))) (let ((f (if (= s 0) 0 (j-field w s 3)))) (if (or (= f 0) (< (f-len w f) 8)) false (= (jv w f 2) 2478506339734921851)))))))
@@ -510,7 +511,7 @@
   :body (let ((jn (js-has q 0 n "journal")))
     (let ((one (if (>= jn n) 0 (j-named w q (+ jn 1) (js-end q jn n)))))
       (if (and (< jn n) (= one 0)) (say-no out "there is no such journal" q jn (js-skip q jn n))
-        (region h (let ((t (new-arr h 128 (the u8 0))))
+        (region h (let ((t (new-arr h (much) (the u8 0))))
           (loop ((j (if (= one 0) 1 one)) (e (the u64 0)))
             (if (or (> j (get w 6)) (and (!= one 0) (!= j one))) (if (= e 0) (put-s out 0 "{\"journals\":0}\n") e)
               (let ((te (put-jname w j t 0)) (s (j-head w j 2)))
@@ -765,7 +766,7 @@
   :rgn (r o) :in ((w (& r (arr u64))) (out (&! o (arr u8)))) :out (m u64) :eff (div fs heap (err oom))
   :body (let ((ib (j-s w "inbox")) (hd (j-s w "handled")) (tr (j-s w "triggers")) (tk (j-s w "tasks")))
     (if (= hd 0) (put-s out 0 "{\"work\":0}\n")
-    (region h (let ((b (new-arr h 80 (the u8 0))) (x (new-arr h 80 (the u8 0))))
+    (region h (let ((b (new-arr h 80 (the u8 0))) (x (new-arr h 65600 (the u8 0))))
       (let ((e (put-s b 0 "inbox")))
         (let ((d (r-done w hd b e)))
           (let ((o (if (= ib 0) 0 (j-seek w ib (+ 1 (bit-and d 281474976710655))))))
@@ -774,7 +775,7 @@
                 (let ((t (if (= tr 0) 0 (j-seek w tr k))))
                   (if (= t 0) 0
                     (let ((off (r-now w t 4)) (jf (r-now w t 0)) (hs (r-now w t 1)))
-                      (let ((j (if (or (= jf 0) (> (f-len w jf) 70)) 0 (j-named w x 0 (put-words w (+ jf 16) (f-len w jf) x 0)))))
+                      (let ((j (if (or (= jf 0) (> (f-len w jf) 65535)) 0 (j-named w x 0 (put-words w (+ jf 16) (f-len w jf) x 0)))))
                         (if (or (= j 0) (= j ib) (= j hd) (= j tk) (and (!= off 0) (= (jv w off 2) 1))) (recur (+ k 1))
                           (let ((e (put-n b (put-s b 0 "triggers:") k)))
                             (let ((d (r-done w hd b e)))
@@ -937,7 +938,7 @@
           (region h (let ((l (new-arr h (/ (much) 8) (the u64 0))) (p (new-arr h (/ (much) 8) (the u64 0))))
             (let ((c (let ((tk (j-s w "tasks"))) (loop ((j (the u64 1)) (c (the u64 0)))
                        (if (> j (get w 6)) c
-                         (recur (+ j 1) (if (or (= (j-last w j) 0) (= j tk) (region z (let ((t (new-arr z 128 (the u8 0)))) (let ((te (put-jname w j t 0))) (word-is t (if (> te 8) (- te 8) 0) te "-changes"))))) c
+                         (recur (+ j 1) (if (or (= (j-last w j) 0) (= j tk) (region z (let ((t (new-arr z (jname-room w j) (the u8 0)))) (let ((te (put-jname w j t 0))) (word-is t (if (> te 8) (- te 8) 0) te "-changes"))))) c
                            (ag-todos w j d1 d2 l p (ag-born w j d1 d2 l p (ag-events w j d1 d2 l p c))))))))))
               (loop ((i (the u64 0)) (e (the u64 0)))
                 (if (or (>= i c) (> (+ e 65536) (len out))) (if (= e 0) (put-s out 0 "{\"found\":0}\n") e)

@@ -1,0 +1,106 @@
+; nvme.ki: a disk at NVMe (an SSD in an M.2 slot), for the kernel and, at the same time, for programs.
+; The kernel sets the disk going, has the queue of the controller and one for itself; both lie in its own memory, 64 KiB at m (nv-mem). Programs have up to
+; four queues, in the memory for devices (nv-share): they give their orders to the disk by themselves, and wait for no one.
+; The words at m: 0 the registers, 1 what a doorbell is shifted by, 2 how many sectors go in one order, 3 the sectors of the disk, 4 the number of the kernel's queue, 5 the first word of the last answer,
+; 6 the device at PCI, 7 is it 1 when programs have their queues; from 8 on four words for each of the two queues: its tail, the head of its answers, the mark a new answer has; 15 is it 1 when an order had no answer in time: it may still come, and be taken for that of another, so the disk is set going anew first (nv-disk).
+; From 4096 on 4096 bytes of orders and 4096 of answers for each; 20480 what the disk says of itself; 24576 the list of pages of an order.
+
+(publish (defn nv-w :in ((m u64) (i u64)) :out (v u64) :eff (dev) :total true :body (pr64 (+% m (*% 8 i)))))
+(publish (defn nv-w! :in ((m u64) (i u64) (v u64)) :out (u unit) :eff (dev) :total true :body (pw64 (+% m (*% 8 i)) v)))
+(publish (defn nv-bell :doc "Tell the disk: the tail of queue id (h 0), or the head of its answers (1), is v." :in ((m u64) (id u64) (h u64) (v u64)) :out (u unit) :eff (dev)
+  :body (pw32 (+% (nv-w m 0) (+% 4096 (shl (+% (*% 2 id) h) (+% 2 (bit-and (nv-w m 1) 15))))) v)))
+(publish (defn nv-cmd
+  :doc "The order op to the controller (q 0) or to the disk by the kernel's queue (1), for the namespace ns, its memory p1 and p2, its words 10 to 12; wait 10 s for the answer: its status, 0 is good, 2^32 there was none."
+  :in ((m u64) (q u64) (op u64) (ns u64) (p1 u64) (p2 u64) (c10 u64) (c11 u64) (c12 u64)) :out (st u64) :eff (dev div)
+  :body (let ((s (+% 8 (*% 4 q))) (id (if (= q 0) 0 (nv-w m 4))))
+    (let ((t (nv-w m s)) (h (nv-w m (+% s 1))) (ph (nv-w m (+% s 2))))
+      (let ((e (+% m (+% 4096 (+% (*% 8192 q) (*% 64 t))))) (a (+% m (+% 8192 (+% (*% 8192 q) (*% 16 h))))) (t2 (bit-and (+% t 1) 63)))
+        (do (loop ((i (the u64 0))) (if (>= i 8) () (do (pw64 (+% e (*% 8 i)) 0) (recur (+ i 1)))))
+            (pw32 e (bit-or op (shl t 16))) (pw32 (+% e 4) ns) (pw64 (+% e 24) p1) (pw64 (+% e 32) p2) (pw32 (+% e 40) c10) (pw32 (+% e 44) c11) (pw32 (+% e 48) c12)
+            (nv-w! m s t2) (nv-bell m id 0 t2)
+            (let ((t0 (hw-time)))
+              (loop ()
+                (let ((w (pr32 (+% a 12))))
+                  (if (= (bit-and (shr w 16) 1) ph)
+                    (let ((h2 (bit-and (+% h 1) 63)))
+                      (do (nv-w! m 5 (pr32 a)) (nv-w! m (+% s 1) h2) (if (= h2 0) (nv-w! m (+% s 2) (bit-xor ph 1)) ()) (nv-bell m id 1 h2)
+                          (shr w 17)))
+                    (if (> (-% (hw-time) t0) 100000000) (do (nv-w! m 15 1) 4294967296) (recur)))))))))))) 
+(publish (defn nv-wait :doc "Until the controller is ready (on 1) or not (0), as long as it says it may take. Is it so?" :in ((m u64) (on u64)) :out (ok bool) :eff (dev div)
+  :body (let ((b (nv-w m 0)) (t0 (hw-time)))
+    (let ((most (*% 5000000 (+% 1 (bit-and (shr (pr32 b) 24) 255)))))
+      (loop () (let ((s (pr32 (+% b 28))))
+        (if (= (bit-and s 1) on) true (if (or (and (= on 1) (= (bit-and s 2) 2)) (> (-% (hw-time) t0) most)) false (recur)))))))))
+(publish (defn nv-queue :doc "Queue id is made: its orders at the real address sq, its answers at cq. Is it?" :in ((m u64) (id u64) (sq u64) (cq u64)) :out (ok bool) :eff (dev div)
+  :body (if (!= (nv-cmd m 0 5 0 cq 0 (bit-or 4128768 id) 1 0) 0) false (= (nv-cmd m 0 1 0 sq 0 (bit-or 4128768 id) (bit-or (shl id 16) 1) 0) 0))))
+(publish (defn nv-on
+  :doc "Set the disk at r (PCI) going, from anew: whoever had a queue has it no more. Its sectors (of 512 bytes; one with others is not taken), 0 if it does not go."
+  :in ((m u64) (r u64)) :out (n u64) :eff (dev div)
+  :body (let ((b (pci-bar r 0)))
+    (do (loop ((i (the u64 0))) (if (>= i 28672) () (do (pw64 (+% m i) 0) (recur (+ i 8)))))
+        (nv-w! m 0 b) (nv-w! m 6 r) (nv-w! m 10 1) (nv-w! m 14 1)
+        (if (= b 0) 0 (do
+          (pci-on r)
+          (let ((hi (pr32 (+% b 4))) (me (+% m 4096)) (id (+% m 20480)))
+            (do (nv-w! m 1 (bit-and hi 15))
+                (pw32 (+% b 20) (bit-and (pr32 (+% b 20)) 4294967294))
+                (if (or (!= (bit-and (shr hi 16) 15) 0) (not (nv-wait m 0))) 0 (do      ; its pages are of 4096 bytes
+                  (pw32 (+% b 36) 4128831)                                              ; 64 orders, 64 answers
+                  (pw32 (+% b 40) (bit-and me 4294967295)) (pw32 (+% b 44) (shr me 32)) (pw32 (+% b 48) (bit-and (+% me 4096) 4294967295)) (pw32 (+% b 52) (shr me 32))
+                  (pw32 (+% b 20) 4587521)
+                  (if (or (not (nv-wait m 1)) (!= (nv-cmd m 0 6 0 id 0 1 0 0) 0)) 0
+                    (let ((mx (pr8 (+% id 77))))
+                      (do (nv-w! m 2 (if (or (= mx 0) (> mx 8)) 2048 (shl 8 mx)))
+                          (if (!= (nv-cmd m 0 6 1 id 0 0 0 0) 0) 0
+                            (let ((n (pr64 id)) (f (pr32 (+% id (+% 128 (*% 4 (bit-and (pr8 (+% id 26)) 15)))))))
+                              (if (!= (bit-and (shr f 16) 255) 9) 0
+                                ; how many queues: five are asked for, the last is the kernel's
+                                (let ((q (if (!= (nv-cmd m 0 9 0 0 0 7 262148 0) 0) 5 (let ((g (nv-w m 5))) (min2 5 (+% 1 (min2 (bit-and g 65535) (bit-and (shr g 16) 65535))))))))
+                                  (do (nv-w! m 4 q)
+                                      (if (nv-queue m q (+% m 12288) (+% m 16384)) (do (nv-w! m 3 n) n) 0)))))))))))))))))))
+(publish (defn nv-rw :doc "cnt sectors from lba, from or to the real address a. Were they?" :in ((m u64) (write bool) (lba u64) (cnt u64) (a u64)) :out (ok bool) :eff (dev div)
+  :body (loop ((k (the u64 0)))
+    (if (>= k cnt) true
+      (let ((c (min2 (- cnt k) (nv-w m 2))) (at (+% a (*% 512 k))) (l (+% lba k)) (list (+% m 24576)))
+        (let ((p (bit-and at 18446744073709547520)))
+          (let ((np (shr (+% (+% (-% at p) (*% 512 c)) 4095) 12)))
+            (do (loop ((i (the u64 1))) (if (or (>= i np) (> i 512)) () (do (pw64 (+% list (*% 8 (- i 1))) (+% p (*% 4096 i))) (recur (+ i 1)))))
+                (if (= c 0) false
+                  (if (= (nv-cmd m 1 (if write 1 2) 1 at (if (<= np 1) 0 (if (= np 2) (+% p 4096) list)) (bit-and l 4294967295) (shr l 32) (- c 1)) 0) (recur (+ k c)) false)))))))))) 
+(publish (defn nv-share
+  :doc "Programs get their queues, 1 to 4 (one less than the disk gives us, if it gives fewer than five), in the memory for devices at h (nm-mem of the drivers written in the session; ssd.ki): from 24576 on the words of each queue; 25600 \"kistore1\" if a part of the disk (GPT) begins so, which is theirs to write to, from the sector at 25608 to before that at 25616; 25624 the registers; 25632 the number at which the world came back (times) + 1; 25640 how often this was done: who waits for an answer asks again when it changes; 25648 how many queues; 25656 the shift of the doorbells; from 65536 on the orders and answers. To be done once after nv-on."
+  :in ((m u64) (h u64) (times u64)) :out (ok bool) :eff (dev div)
+  :body (let ((n (+% (pr64 (+% h 25640)) 1)) (b (nv-w m 0)) (x (+% m 20480)))
+    (if (or (= (nv-w m 3) 0) (>= (pci-real (nv-w m 6) 0) 549755813888)) false                  ; a program does not see registers above 512 GiB
+      (do (loop ((i (the u64 0))) (if (>= i 131072) () (do (if (and (>= i 25600) (< i 25664)) () (pw64 (+% h i) 0)) (recur (+ i 8)))))
+          (loop ((q (the u64 0))) (if (> q 4) () (do (pw64 (+% h (+% 24592 (*% 32 q))) 1) (recur (+ q 1)))))
+          (let ((had (loop ((q (the u64 1))) (if (>= q (nv-w m 4)) (-% q 1) (let ((at (+% h (+% 65536 (*% 8192 q))))) (if (nv-queue m q at (+% at 4096)) (recur (+ q 1)) (-% q 1)))))))
+            (do (pw64 (+% h 25648) had) (pw64 (+% h 25656) (nv-w m 1)) (pw64 (+% h 25632) (+% times 1)) (nv-w! m 7 1)
+                (if (if (nv-rw m false 1 1 x) (= (pr64 x) 6075990659671082565) false)
+                  (loop ((e (the u64 0)))
+                    (if (>= e 128) (pw64 (+% h 25600) 0)
+                      (if (not (nv-rw m false (+% 2 (/ e 4)) 1 x)) (pw64 (+% h 25600) 0)
+                        (let ((p (+% x (*% 128 (mod e 4)))))
+                          (let ((ty (pr64 p)) (from (pr64 (+% p 32))) (to (pr64 (+% p 40))))
+                            (if (or (= ty 0) (< to from)) (recur (+ e 1))
+                              (if (if (nv-rw m false from 1 x) (= (pr64 x) 3559376903526902123) false)
+                                (do (pw64 (+% h 25608) from) (pw64 (+% h 25616) (+% to 1)) (pw64 (+% h 25600) 3559376903526902123))
+                                (recur (+ e 1)))))))))
+                  (pw64 (+% h 25600) 0))
+                (pw64 (+% h 25624) b) (pw64 (+% h 25640) n) true)))))))
+(publish (defn nv-disk
+  :doc "What ahci-cmd does, for the disk at m: cmd 37 reads, 53 writes cnt sectors from lba at the real address a, 234: what was written is on the disk for good. Up to 3 times; before the last the disk is set going from anew, and the programs (h, times: nv-share) get their queues again."
+  :in ((m u64) (cmd u64) (lba u64) (cnt u64) (a u64) (h u64) (times u64)) :out (ok bool) :eff (dev div)
+  :body (if (= (nv-w m 3) 0) false
+    (loop ((left (the u64 2)))
+      (if (if (!= (nv-w m 15) 0) false (if (= cmd 234) (= (nv-cmd m 1 0 1 0 0 0 0 0) 0) (nv-rw m (= cmd 53) lba cnt a))) true
+        (if (= left 0) false
+          (if (and (> left 1) (= (nv-w m 15) 0)) (recur (- left 1))
+            (let ((was (nv-w m 7)))
+              (if (= (nv-on m (nv-w m 6)) 0) false
+                (do (if (or (= was 0) (= h 0)) () (let ((z (nv-share m h times))) ())) (recur 0)))))))))))
+(publish (defn nv-bye :doc "The power goes off: the disk is told so, and writes down what it must (5 s at most)." :in ((m u64)) :out (u unit) :eff (dev div)
+  :body (if (= (nv-w m 3) 0) ()
+    (let ((b (nv-w m 0)) (t0 (hw-time)))
+      (do (pw32 (+% b 20) (bit-or (bit-and (pr32 (+% b 20)) 4294918143) 16384))
+          (loop () (if (or (= (bit-and (shr (pr32 (+% b 28)) 2) 3) 2) (> (-% (hw-time) t0) 50000000)) () (recur))) (nv-w! m 3 0))))))

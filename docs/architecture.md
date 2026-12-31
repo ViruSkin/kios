@@ -78,6 +78,7 @@ docs/
 | `igb.ki` `rtl.ki` `usbnet.ki` | cards of Intel, of Realtek, on USB |
 | `dhcp.ki` | an address for it |
 | `usb.ki` | the USB controller and disks on it |
+| `nvme.ki` | a disk at NVMe (an SSD in an M.2 slot), for the kernel and for programs at the same time |
 | `qca.ki` | Wi-Fi: a program, not part of the kernel (the module `wifi` of the library) |
 | **lib/base/** | |
 | `sys.ki` `lib.ki` `util.ki` | the system calls; the helpers; the utilities of the shell |

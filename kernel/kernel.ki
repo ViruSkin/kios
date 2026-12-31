@@ -280,8 +280,9 @@
 (publish (defn frozen? :doc "Is file f read only for programs: frozen (2), a part of the system in the memory locked at start (see freeze), or the kernel's (3: /world.kil)." :rgn (r) :in ((k (& r kst)) (f u64)) :out (y bool) :eff (dev) :total true
   :body (>= (fw k f 35) 2)))
 
+(publish (defn any-at? :doc "May 8 bytes be read and written at any address, not only at a multiple of 8? Of this machine it is not said." :in () :out (y bool) :eff () :total true :body false))
 (publish (defn mem-cp :doc "n bytes from the physical address a to b, 8 at a time where both are aligned." :in ((a u64) (b u64) (n u64)) :out (u unit) :eff (dev) :total true
-  :body (let ((al (= (bit-and (bit-or a b) 7) 0)))
+  :body (let ((al (or (any-at?) (= (bit-and (bit-or a b) 7) 0))))
     (loop ((left n)) :dec (left)
       (if (< left 1) ()
         (let ((i (-% n left)))
@@ -632,7 +633,7 @@
             (if (or (= c 0) (>= u (pk64 (+% h 1152)))) 1
               (let ((w (pk64 (+% (pk64 (+% h 1072)) (*% 8 u)))))
                 (if (= w 0) 1 (+% (+% (pk64 (+% h 1024)) (*% 65536 (-% (bit-and w 1099511627775) 1))) (bit-and b 61440))))))))))))
-; a window on files that go on in one another, NAME-1, NAME-2 ... (a store: lib/world/store.ki): 1 TiB of which each file has 64 MiB, whole or not. A program opens NAME-1 with O_DIRECTORY (65536) and maps so much
+; a window on files that go on in one another, NAME-1, NAME-2 ... (a store: lib/world/store.ki): 64 TiB, half of the addresses there are, of which each file has 64 MiB, whole or not. A program opens NAME-1 with O_DIRECTORY (65536) and maps so much
 ; of the window as it wants (map-file); it sees the frames of the files where they are, also what is written to them later, to read; a page it writes to is its own copy, and where there is no file it is empty memory of its own.
 ; Word 2 of the mapping is 2^62 + the number of the first file. None of the files is removed or made shorter meanwhile (file-seen?: -16, EBUSY)
 (publish (defn fam-n :doc "How long NAME- is in the name of file f; 0 if it is not NAME-NUMBER." :rgn (r) :in ((k (& r kst)) (f u64)) :out (n u64) :eff (dev) :total true
@@ -642,8 +643,8 @@
     (if (>= i (+% n d)) 0 (+% 48 (mod (loop ((j (min2 8 (-% (+% n d) (+% i 1)))) (x x)) :dec (j) (if (= j 0) x (recur (- j 1) (/ x 10)))) 10))))))
 (publish (defn fam-at :doc "File number x of the family that file f1 is the first of, 0 if there is none." :rgn (r) :in ((k (& r kst)) (f1 u64) (x u64)) :out (f u64) :eff (dev) :total true
   :body (if (= x 1) f1 (let ((r (frec k f1)) (n (fam-n k f1)))
-    (if (or (= n 0) (or (= x 0) (or (> n 200) (> x 999999)))) 0
-      (let ((d (if (< x 10) 1 (if (< x 100) 2 (if (< x 1000) 3 (if (< x 10000) 4 (if (< x 100000) (the u64 5) 6)))))))
+    (if (or (= n 0) (or (= x 0) (or (> n 200) (> x 999999999)))) 0
+      (let ((d (loop ((d (the u64 1)) (v (/ x 10))) :dec ((- 10 d)) (if (or (>= d 10) (= v 0)) d (recur (+ d 1) (/ v 10))))))
         (let ((h (loop ((i (the u64 0)) (h (the u64 14695981039346656037))) :dec ((- 255 i)) (if (>= i 255) h (let ((c (fam-b r n x d i))) (if (= c 0) (bit-xor h (shr h 29)) (recur (+ i 1) (*% (bit-xor h c) 1099511628211))))))))
           (let ((a (let ((t (tree-at (get (. k nt) 663) 1 (shr (bit-and h 262143) 9)))) (if (= t 0) 0 (+% t (*% 8 (bit-and h 511)))))))
             (loop ((f (if (= a 0) 0 (pk64 a))) (left (+% (get (. k nt) 661) 1))) :dec (left)
@@ -735,6 +736,7 @@
 (publish (defn hw-win? :doc "Is va in the window in which programs see the memory of devices?" :in ((va u64)) :out (y bool) :eff (dev) :total true :body false))
 (publish (defn hw-page :doc "Let the program at hand see the page of the window that va is in (w: it wants to write): 0 if it may not." :rgn (r) :in ((k (&! r kst)) (va u64) (w bool)) :out (ok u64) :eff (dev) :total true :body 0))
 (publish (defn hw-open :doc "What the opening of /dev/hw gives (hw.ki)." :rgn (r) :in ((k (&! r kst)) (pa u64) (n u64)) :out (v u64) :eff (dev) :total true :body (-% 0 19)))
+(publish (defn hw-real :doc "The real address, as devices use it, of the memory the kernel has at pa; 0 if this kios is not made for drivers." :in ((pa u64)) :out (a u64) :eff (dev) :total true :body 0))
 
 (publish (defn user-pa
   :doc "The physical address of the byte at the virtual address va of the program (its page given a frame if it has none and may have one; one of a mapped file a copy, since the kernel may write there), or 0; 0 too in the code of the program (user-rd reads there). Programs have addresses below va-end (walk heeds no bits from 48 up)."
@@ -747,6 +749,15 @@
             (let ((f (if (= f0 0) 0 (let ((e2 (walk k va false))) (if (= e2 0) 0 (if (pte-w? (pk64 e2)) f0 (own-page k e2 f0)))))))
               (if (= f 0) 0 (bit-or f (bit-and va 4095)))))))))))
 
+(publish (defn hw-list :doc "Of the program at hand: where each page of its memory really lies, for a device. The n words at lv are made the real addresses of the bytes at va, va + 4096, ...; 512 in a call at most, so that the kernel is soon back. How many were made: fewer if the program may not have a page."
+  :rgn (r) :in ((k (&! r kst)) (lv u64) (va u64) (n u64)) :out (c u64) :eff (dev) :total true
+  :body (if (!= (bit-and lv 7) 0) 0
+    (do (pw! (grp k) 88 1)
+      (loop ((i (the u64 0))) :dec ((- 512 i))
+        (if (or (>= i 512) (>= i n)) i
+          (let ((l (user-pa k (+% lv (*% 8 i)))) (p (user-pa k (+% va (*% 4096 i)))))
+            (let ((a (if (= p 0) 0 (hw-real p))))
+              (if (or (= l 0) (= a 0)) i (do (po64 l a) (recur (+ i 1))))))))))))
 (publish (defn user-rd
   :doc "As user-pa, for a byte the kernel only reads: one of the code of the program too (its strings lie there)."
   :rgn (r) :in ((k (&! r kst)) (va u64)) :out (pa u64) :eff (dev) :total true
@@ -867,18 +878,30 @@
 ; took yet 41 the next + 1 and 42 the one before + 1 that wait at the same port, 45 who listens there + 1; of one that listens 43 the first + 1 and 44 the last + 1 of those; 49 how often something happened to it, 50 (of one that listens) for how many that wait for a connection there is one; 46 how long a segment it takes (0: 1460), 47 how often it
 ; acknowledged the same again, 48 up to where we said that there is room, 51 our address it has (0: any, of one that listens, of one to this machine itself, or of the private network).
 ;
-; There can be two cards, each with an address: the one at hand, whose words are nt 0, 5 to 7, 13 to 17 and 20 to 27, carries what is begun here; the other (nt 720 to 736, the same words in the order of
+; There can be many cards, each with an address (two of them here, the rest in a table: net-spare): the one at hand, whose words are nt 0, 5 to 7, 13 to 17 and 20 to 27, carries what is begun here; the other (nt 720 to 736, the same words in the order of
 ; net-swap; 737 its kind) is put in its place (net-swap) for as long as something of it is done: a frame that came to it (net-more), a segment of a connection that has its address (tcp-seg).
 ; nt 746 tells how many frames were lost since their card had no room, 747 how many that came wait in memory (net-take, over.ki), 749 how many the card in PCI was given to send, 748 the same a second ago (net-lan). nt 738 to 745: a card with a cable that is to become the one at hand asks for an address (net-join, over.ki).
 
 (publish (defn net-swap :doc "The other card is the one at hand from now on, and the one at hand the other." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev) :total true
   :body (loop ((i (the u64 0))) :dec ((- 17 i)) (if (>= i 17) ()
     (let ((a (the u64 (if (>= i 9) (+ i 11) (if (= i 0) 0 (if (<= i 3) (+ i 4) (+ i 9))))))) (let ((x (get (. k nt) a))) (do (set-at (. k nt) a (get (. k nt) (+ 720 i))) (set-at (. k nt) (+ 720 i) x) (recur (+ i 1)))))))))
-(publish (defn own-ip? :doc "Is ip an address of this machine: 127.0.0.0 to 127.255.255.255, or that of one of its cards?" :rgn (r) :in ((k (& r kst)) (ip u64)) :out (y bool) :eff () :total true
-  :body (or (= (shr ip 24) 127) (or (= ip (get (. k nt) 6)) (and (!= (get (. k nt) 720) 0) (= ip (get (. k nt) 722)))))))
-
 (publish (defn room-more? :doc "Is there memory for what others send us, more than the 64 MiB that are kept for programs?" :rgn (r) :in ((k (& r kst))) :out (y bool) :eff () :total true :body (> (deref (. k nfree)) 16640)))
 (publish (defn tabs-at :doc "Where the words of the table at i of the frame of tables are." :rgn (r) :in ((k (& r kst)) (i u64)) :out (d u64) :eff () :total true :body (let ((a (get (. k nt) 671))) (if (= a 0) 0 (+% a i)))))
+; More cards than two, each with its driver a program: they wait in a table (tabs 128: 32 words each, 0 to 17 as nt 720 to 737; tabs 144: how many places). One is made the other card
+; (net-turn) for as long as something of it is done, and put back by the same.
+(publish (defn net-spare :doc "Where word w of the card at place i of that table is; 0 if there is none." :rgn (r) :in ((k (& r kst)) (i u64) (w u64)) :out (a u64) :eff (dev) :total true :body (tab-at (tabs-at k 128) (+% (*% 32 i) w))))
+(publish (defn net-spares :doc "How many places it has." :rgn (r) :in ((k (& r kst))) :out (n u64) :eff (dev) :total true :body (let ((a (tabs-at k 144))) (if (= a 0) 0 (min2 (pk64 a) 4294967295)))))
+(publish (defn net-turn :doc "The card at place i is the other card from now on, and the other at place i." :rgn (r) :in ((k (&! r kst)) (i u64)) :out (u unit) :eff (dev) :total true
+  :body (let ((a (net-spare k i 0))) (if (= a 0) ()
+    (loop ((j (the u64 0))) :dec ((- 18 j)) (if (>= j 18) () (let ((x (pk64 (+% a (*% 8 j))))) (do (po64 (+% a (*% 8 j)) (get (. k nt) (+ 720 j))) (set-at (. k nt) (+ 720 j) x) (recur (+ j 1))))))))))
+(publish (defn net-which :doc "1 + the place of the card with the address ip in that table, 0 if none has it." :rgn (r) :in ((k (& r kst)) (ip u64)) :out (n u64) :eff (dev) :total true
+  :body (let ((n (net-spares k))) (loop ((i (the u64 0))) :dec ((- n i)) (if (>= i n) 0
+    (let ((a (net-spare k i 0))) (if (and (!= a 0) (and (!= (pk64 a) 0) (= (pk64 (+% a 16)) ip))) (+% i 1) (recur (+ i 1)))))))))
+(publish (defn net-hole :doc "A place of that table with no card in it; 2^32 if the memory is full." :rgn (r) :in ((k (&! r kst))) :out (i u64) :eff (dev) :total true
+  :body (let ((n (net-spares k))) (let ((i (loop ((i (the u64 0))) :dec ((- n i)) (if (>= i n) n (let ((a (net-spare k i 0))) (if (and (!= a 0) (= (pk64 a) 0)) i (recur (+ i 1))))))))
+    (if (< i n) i (if (or (= (tabs-at k 144) 0) (= (tab-mk k (tabs-at k 128) (*% 32 n)) 0)) 4294967296 (do (po64 (tabs-at k 144) (+% n 1)) n)))))))
+(publish (defn own-ip? :doc "Is ip an address of this machine: 127.0.0.0 to 127.255.255.255, or that of one of its cards?" :rgn (r) :in ((k (& r kst)) (ip u64)) :out (y bool) :eff (dev) :total true
+  :body (or (= (shr ip 24) 127) (or (= ip (get (. k nt) 6)) (or (and (!= (get (. k nt) 720) 0) (= ip (get (. k nt) 722))) (!= (net-which k ip) 0))))))
 (publish (defn q-put :doc "A new frame at the end of the list whose first and last are told at d: the next, a length, then room for 4080 bytes; 0 if the memory is full." :rgn (r) :in ((k (&! r kst)) (d u64)) :out (a u64) :eff (dev) :total true
   :body (if (or (= d 0) (not (room-more? k))) 0 (let ((f (frame k)))
     (if (= f 0) 0 (do (if (= (pk64 d) 0) (po64 d f) (po64 (pk64 (+% d 8)) f)) (po64 (+% d 8) f) f))))))
@@ -942,7 +965,7 @@
 (publish (defn buf-most :doc "How many bytes one socket may have in memory each way now: the 16th part of what is free, 64 KiB to 64 MiB." :rgn (r) :in ((k (& r kst))) :out (n u64) :eff () :total true
   :body (let ((n (*% (deref (. k nfree)) 256))) (if (or (< n 65536) (not (room-more? k))) 65536 (min2 n 67108864)))))
 (publish (defn mem-copy :doc "The n bytes at a to b." :in ((a u64) (b u64) (n u64)) :out (u unit) :eff (dev) :total true
-  :body (let ((w (= (bit-and (bit-or a b) 7) 0)))
+  :body (let ((w (or (any-at?) (= (bit-and (bit-or a b) 7) 0))))
     (loop ((left n)) :dec (left)
       (if (< left 1) ()
         (let ((i (-% n left))) (if (and w (>= left 8)) (do (po64 (+% b i) (pk64 (+% a i))) (recur (- left 8))) (do (po8 (+% b i) (pk8 (+% a i))) (recur (- left 1))))))))))
@@ -951,23 +974,42 @@
     (do (sock-woke k s) (wait-out k s) (sock-unhang k s) (buf-drop k s 32 0 0 true) (buf-drop k s 34 0 0 true)
         (if (= (sf k s 0) 3) (set-at (. k nt) 686 (-% (get (. k nt) 686) 1)) ())
         (sset k s 0 0) (sset k s 40 (get (. k nt) 681)) (set-at (. k nt) 681 (+% s 1)) (set-at (. k nt) 683 (-% (get (. k nt) 683) 1))))))
+(publish (defn k64 :doc "The 8 bytes at the address a of the kernel itself (os-place)." :in ((a u64)) :out (v u64) :eff (dev) :total true :body (device d (u u64 a) (mmio-load u))))
+(publish (defn k64! :in ((a u64) (v u64)) :out (r unit) :eff (dev) :total true :body (device d (u u64 a) (mmio-store u v))))
+(publish (defn arr-words :doc "Where a[at..at+n) lies, if all of it is there and can be taken 8 bytes at a time together with the address pa; else 0." :rgn (g) :in ((a (& g (arr u8))) (at u64) (pa u64) (n u64)) :out (v u64) :eff () :total true
+  :body (if (or (= pa 0) (or (>= at (len a)) (> n (- (len a) at)))) 0
+    (let ((v (os-place a at))) (if (or (any-at?) (= (bit-and (bit-or v pa) 7) 0)) v 0)))))
+(publish (defn arr-in :doc "The n bytes at pa into a from at on, 8 at a time; zeros if pa is 0. What does not lie in a is left out." :rgn (g) :in ((a (&! g (arr u8))) (at u64) (pa u64) (n u64)) :out (u unit) :eff (dev) :total true
+  :body (let ((v (arr-words a at pa n)))
+    (loop ((left n)) :dec (left)
+      (if (< left 1) ()
+        (let ((i (-% n left)))
+          (if (and (!= v 0) (>= left 8)) (do (k64! (+% v i) (pk64 (+% pa i))) (recur (- left 8)))
+            (do (s8 a (+% at i) (if (= pa 0) 0 (pk8 (+% pa i)))) (recur (- left 1))))))))))
+(publish (defn arr-out :doc "The n bytes of a from at on to pa, 8 at a time." :rgn (g) :in ((a (& g (arr u8))) (at u64) (pa u64) (n u64)) :out (u unit) :eff (dev) :total true
+  :body (let ((v (arr-words a at pa n)))
+    (loop ((left n)) :dec (left)
+      (if (< left 1) ()
+        (let ((i (-% n left)))
+          (if (and (!= v 0) (>= left 8)) (do (po64 (+% pa i) (k64 (+% v i))) (recur (- left 8)))
+            (do (po8 (+% pa i) (gb a (+% at i))) (recur (- left 1))))))))))
 (publish (defn csum-add
-  :doc "acc plus the 16-bit words of a[i..i+n) (the high byte first; a last byte alone with a zero after it)."
-  :rgn (g) :in ((a (& g (arr u8))) (i u64) (n u64) (acc u64)) :out (r u64) :eff () :total true
-  :pre (<= n 65536) :body (loop ((j (the u64 0)) (s0 acc)) :inv (<= j n) :dec ((- n j))
-          (if (>= (+ j 1) n) (if (< j n) (+% s0 (shl (gb a (+% i j)) 8)) s0)
-            (recur (+ j 2) (+% s0 (g16 a (+% i j))))))))
+  :doc "acc plus the 16-bit words of a[i..i+n) (the high byte first; a last byte alone with a zero after it), folded. Eight bytes at a time: the sum comes to the same with the low byte first, its two bytes changed over at the end."
+  :rgn (g) :in ((a (& g (arr u8))) (i u64) (n u64) (acc u64)) :out (r u64) :eff (dev) :total true
+  :pre (<= n 65536)
+  :body (let ((v (arr-words a i 8 n)))
+    (loop ((left n) (s (the u64 0)) (z acc)) :dec (left)
+      (if (and (!= v 0) (>= left 8)) (let ((x (k64 (+% v (-% n left))))) (recur (- left 8) (+% s (+% (bit-and x 4294967295) (shr x 32))) z))
+        (if (>= left 2) (recur (- left 2) s (+% z (g16 a (+% i (-% n left)))))
+          (let ((s (+% (bit-and s 4294967295) (shr s 32))))
+            (let ((s (+% (bit-and s 65535) (+% (bit-and (shr s 16) 65535) (shr s 32)))))
+              (let ((s (+% (bit-and s 65535) (shr s 16))))
+                (let ((s (+% (bit-and s 65535) (shr s 16))))
+                  (+% (+% z (if (= left 1) (shl (gb a (+% i (-% n 1))) 8) 0)) (bit-or (shl (bit-and s 255) 8) (shr s 8)))))))))))))
 (publish (defn csum-end :doc "The checksum of the Internet of a sum: folded to 16 bits, its complement." :in ((s u64)) :out (r u64) :eff () :total true
   :body (loop ((x s) (k (the u64 0))) :dec ((- 8 k)) (if (and (> x 65535) (< k 8)) (recur (+ (bit-and x 65535) (shr x 16)) (+ k 1)) (- 65535 (bit-and x 65535))))))
 
-(publish (defn from-phys
-  :doc "Copy n bytes from the physical address pa (a multiple of 4) into a from 0."
-  :rgn (g) :in ((a (&! g (arr u8))) (pa u64) (n u64)) :out (u unit) :eff (dev) :total true
-  :pre (<= n 2048) :body (loop ((i (the u64 0))) :dec ((- n i))
-    (if (>= i n) ()
-      (let ((w (pk32 (+% pa i))))
-        (do (s8 a i w) (s8 a (+ i 1) (shr w 8)) (s8 a (+ i 2) (shr w 16)) (s8 a (+ i 3) (shr w 24))
-            (recur (+ i 4))))))))
+(publish (defn from-phys :doc "Copy n bytes from the physical address pa into a from 0." :rgn (g) :in ((a (&! g (arr u8))) (pa u64) (n u64)) :out (u unit) :eff (dev) :total true :pre (<= n 2048) :body (arr-in a 0 pa n)))
 
 (publish (defn net-init
   :doc "Find a virtio-net device among the 8 places of virtio-mmio (from 0x10001000) and set it going: 16 buffers to receive into, 16 to send from; its interrupt through the PLIC. false if there is none or it would not go."
@@ -1058,7 +1100,7 @@
   :doc "Keep the frame po[0..n), from this machine to itself, until lo-poll takes it (lost only if the memory is full: TCP sends it again)."
   :rgn (r) :in ((k (&! r kst)) (n u64)) :out (u unit) :eff (dev) :total true :pre (<= n 2036)
   :body (let ((f (q-put k (tabs-at k 80)))) (if (= f 0) ()
-    (do (po64 (+% f 8) n) (loop ((i (the u64 0))) :dec ((- n i)) (if (>= i n) () (do (po8 (+% f (+% 16 i)) (gb (. k po) i)) (recur (+ i 1))))))))))
+    (do (po64 (+% f 8) n) (arr-out (. k po) 0 (+% f 16) n))))))
 
 ; ---- the private network of the owner (net.ki): /net/vpn/A.B.C.D/BITS is open to one program, which carries its packets. This machine has the
 ; address A.B.C.D there; what goes to an address of that network is not sent but given to the program, what the program brings from there comes in as
@@ -1070,7 +1112,7 @@
 
 (publish (defn vpn-has :doc "Is ip an address of the private network?" :rgn (r) :in ((k (& r kst)) (ip u64)) :out (y bool) :eff () :total true
   :body (and (!= (get (. k nt) 650) 0) (= (bit-and (bit-xor ip (get (. k nt) 651)) (get (. k nt) 652)) 0))))
-(publish (defn our-ip :doc "Our address towards ip: the one in the private network if ip is of it." :rgn (r) :in ((k (& r kst)) (ip u64)) :out (a u64) :eff () :total true
+(publish (defn our-ip :doc "Our address towards ip: the one in the private network if ip is of it." :rgn (r) :in ((k (& r kst)) (ip u64)) :out (a u64) :eff (dev) :total true
   :body (if (vpn-has k ip) (get (. k nt) 651) (if (own-ip? k ip) ip (get (. k nt) 6)))))
 (publish (defn our-mss :doc "How many bytes a segment to ip holds at most: 1240 through the private network, whose packets go in others." :rgn (r) :in ((k (& r kst)) (ip u64)) :out (n u64) :eff () :total true :post (<= n 1460)
   :body (if (vpn-has k ip) 1240 1460)))
@@ -1094,7 +1136,7 @@
             (let ((c (csum-end (csum-add (. k po) 14 20 0)))) (s16 (. k po) 24 c))
             (if (= ip myip) (lo-put k (+ 34 n))
               (if (vpn-has k ip)
-                (let ((at (vpn-new k 1 0 0 (+ 20 n)))) (if (= at 0) () (loop ((i (the u64 0))) :dec ((- (+ 20 n) i)) (if (>= i (+ 20 n)) () (do (po8 (+% at i) (gb (. k po) (+ 14 i))) (recur (+ i 1)))))))
+                (let ((at (vpn-new k 1 0 0 (+ 20 n)))) (if (= at 0) () (arr-out (. k po) 14 at (+ 20 n))))
                 (net-send k (+ 34 n))))
             true))))))
 
@@ -1111,10 +1153,10 @@
           (s8 (. k po) 46 (shl hl 2)) (s8 (. k po) 47 fl) (s16 (. k po) 48 win) (s16 (. k po) 50 0) (s16 (. k po) 52 0)
           (if syn (do (s16 (. k po) 54 516) (s16 (. k po) 56 (our-mss k rip)) (if (= hl 28) (s32 (. k po) 58 16974602) ())) ())
           (sset k s 48 (+% (sf k s 7) (if (and ws (not syn)) (shl win 10) win)))
-          (loop ((i (the u64 0)) (pa (the u64 0))) :dec ((- n i))
-            (if (>= i n) ()
-              (let ((a (if (or (= pa 0) (= (bit-and (+% at i) 4095) 0)) (buf-pa k s 34 (+% at i) false) pa)))
-                (do (s8 (. k po) (+ 34 (+ hl i)) (if (= a 0) 0 (pk8 a))) (recur (+ i 1) (if (= a 0) 0 (+% a 1)))))))
+          (loop ((i (the u64 0)) (left (the u64 4))) :dec (left)      ; a page of what the program wrote at a time
+            (if (or (>= i n) (= left 0)) ()
+              (let ((z (min2 (- n i) (- 4096 (bit-and (+% at i) 4095)))) (a (buf-pa k s 34 (+% at i) false)))
+                (do (arr-in (. k po) (+ 34 (+ hl i)) a z) (recur (+% i z) (- left 1))))))
           (let ((ph (+% (+% (shr myip 16) (bit-and myip 65535)) (+% (+% (shr rip 16) (bit-and rip 65535)) (+ 6 (+ hl n))))))
             (let ((c (let ((tl (+ hl n))) (csum-end (csum-add (. k po) 34 tl ph))))) (s16 (. k po) 50 c)))
           (let ((tl (+ hl n))) (tick-by k (+% (hw-time) 3000001)) (if (ip-send k rip 6 tl) () ())))))))
@@ -1122,7 +1164,8 @@
   :in ((k (&! r kst)) (s u64) (fl u64) (sq u64) (at u64) (n u64)) :out (u unit) :eff (dev) :total true :pre (<= n 1460)
   :body (let ((me (sf k s 51)))
     (if (or (= me 0) (= me (get (. k nt) 6))) (tcp-seg1 k s fl sq at n)
-      (if (and (!= (get (. k nt) 720) 0) (= me (get (. k nt) 722))) (do (net-swap k) (tcp-seg1 k s fl sq at n) (net-swap k)) ())))))
+      (if (and (!= (get (. k nt) 720) 0) (= me (get (. k nt) 722))) (do (net-swap k) (tcp-seg1 k s fl sq at n) (net-swap k))
+        (let ((w (net-which k me))) (if (= w 0) () (do (net-turn k (-% w 1)) (net-swap k) (tcp-seg1 k s fl sq at n) (net-swap k) (net-turn k (-% w 1))))))))))
 (publish (defn tcp-opt :doc "What a SYN says, its options at p of pi up to e: of the kind 2 how long a segment may be, of 3 the shift of its window + 1; 0 if it says nothing of it." :rgn (r) :in ((k (& r kst)) (p u64) (e u64) (kind u64)) :out (v u64) :eff () :total true
   :body (loop ((i p) (left (the u64 40))) :dec (left)
     (if (or (>= i e) (= left 0)) 0
@@ -1229,10 +1272,10 @@
                           (sset k s 11 win)))))
                 (let ((nx (sf k s 5)) (t0 (sf k s 7)) (room (sock-room k s)))
                   (let ((want (the u64 (if (and (= sq nx) (> dl 0)) (min2 dl room) 0))))
-                  (let ((take (loop ((i (the u64 0)) (pa (the u64 0))) :dec ((- want i))
-                          (if (>= i want) want
-                            (let ((a (if (or (= pa 0) (= (bit-and (+% t0 i) 4095) 0)) (buf-pa k s 32 (+% t0 i) true) pa)))
-                              (if (= a 0) i (do (po8 a (gb (. k pi) (+% p (+% off i)))) (recur (+ i 1) (+% a 1)))))))))
+                  (let ((take (loop ((i (the u64 0)) (left (the u64 4))) :dec (left)
+                          (if (or (>= i want) (= left 0)) i
+                            (let ((z (min2 (- want i) (- 4096 (bit-and (+% t0 i) 4095)))) (a (buf-pa k s 32 (+% t0 i) true)))
+                              (if (= a 0) i (do (arr-out (. k pi) (+% p (+% off i)) a z) (recur (+% i z) (- left 1)))))))))
                     (do
                         (sset k s 7 (+% t0 take))
                         (sset k s 5 (m32 (+% nx take)))
@@ -1301,13 +1344,13 @@
       (let ((u (udp-of k src sp dp)) (n (- ul 8)))
         (if (= u 4294967295)
           (if (or (= (get (. k nt) 650) 0) (!= dp 51820) (!= (get (. k nt) 658) 0)) ()
-            (let ((at (vpn-new k 2 src sp n))) (if (= at 0) () (loop ((i (the u64 0))) :dec ((- n i)) (if (>= i n) () (do (po8 (+% at i) (gb (. k pi) (+% p (+% 8 i)))) (recur (+ i 1))))))))
+            (let ((at (vpn-new k 2 src sp n))) (if (= at 0) () (arr-out (. k pi) (+% p 8) at n))))
           (let ((f (if (>= (*% (uf k u 8) 4096) (buf-most k)) 0 (q-put k (tab-at (tabs-at k 48) (+% (*% 32 u) 4))))) (m (min2 n 2048)))
             (if (= f 0) ()
               (do (po64 (+% f 8) m) (uset k u 8 (+% (uf k u 8) 1))
-                  (loop ((i (the u64 0))) :dec ((- m i)) (if (>= i m) () (do (po8 (+% f (+% 16 i)) (gb (. k pi) (+% p (+% 8 i)))) (recur (+ i 1))))))))))))))
+                  (arr-out (. k pi) (+% p 8) (+% f 16) m))))))))))
 
-(publish (defn net-ours :doc "Is a packet from src to dst for us, as it came (nt 658)? One of the private network comes through its program only." :rgn (r) :in ((k (& r kst)) (src u64) (dst u64)) :out (y bool) :eff () :total true
+(publish (defn net-ours :doc "Is a packet from src to dst for us, as it came (nt 658)? One of the private network comes through its program only." :rgn (r) :in ((k (& r kst)) (src u64) (dst u64)) :out (y bool) :eff (dev) :total true
   :body (let ((by (get (. k nt) 658)))
     (if (= by 1) (and (= dst (get (. k nt) 651)) (vpn-has k src) (!= src dst))
       (if (= by 2) (or (own-ip? k dst) (and (vpn-has k dst) (= dst (get (. k nt) 651)))) (and (= dst (get (. k nt) 6)) (not (vpn-has k src))))))))
@@ -1368,8 +1411,10 @@
                         (recur (+ c 1)))))))))))))
 
 (publish (defn net-aside? :doc "Has the other card a frame for us? (Of qemu's machine: there is none.)" :rgn (r) :in ((k (& r kst))) :out (y bool) :eff (dev) :total true :body false))
-(publish (defn net-more :doc "net-poll of both cards." :rgn (r) :in ((k (&! r kst))) :out (n u64) :eff (dev div)
-  :body (let ((n (net-poll k))) (if (not (net-aside? k)) n (let ((m (do (net-swap k) (net-poll k)))) (do (net-swap k) (+% n m)))))))
+(publish (defn net-side :doc "net-poll of the other card, if it has something." :rgn (r) :in ((k (&! r kst))) :out (n u64) :eff (dev div) :body (if (not (net-aside? k)) 0 (let ((m (do (net-swap k) (net-poll k)))) (do (net-swap k) m)))))
+(publish (defn net-more :doc "net-poll of all cards." :rgn (r) :in ((k (&! r kst))) :out (n u64) :eff (dev div)
+  :body (let ((n0 (net-poll k))) (let ((n1 (net-side k)) (c (net-spares k)))
+    (loop ((i (the u64 0)) (n (+% n0 n1))) (if (>= i c) n (let ((m (do (net-turn k i) (net-side k)))) (do (net-turn k i) (recur (+ i 1) (+% n m))))))))))
 
 (publish (defn tcp-due :doc "How long socket s waits for an acknowledgement before it sends again: 0.3 s, twice as long after each time that nothing came, up to 9.6 s." :rgn (r) :in ((k (& r kst)) (s u64)) :out (t u64) :eff (dev) :total true
   :body (shl 3000000 (min2 (sf k s 15) 5))))
@@ -1781,9 +1826,10 @@
 ; which pieces of 8 sectors of the disk are taken by the last snapshot, or by files written since: a bit each, in a tree (nt 666: its top, 667 where
 ; the last free one was found). A file that has not changed stays where it is on the disk; one that has is written to a free place, so what the
 ; last snapshot has is never written over
+(publish (defn map-high :doc "The levels of that tree: 2 for a disk of up to 32 TiB, else 3." :rgn (r) :in ((k (& r kst))) :out (h u64) :eff () :total true :body (if (<= (get (. k nt) 602) 68719476736) 2 3)))
 (publish (defn map-word-at :doc "Where the word is that has the bit of piece b; 0 if there is none (mk: made)." :rgn (r) :in ((k (&! r kst)) (b u64) (mk bool)) :out (a u64) :eff (dev) :total true
   :body (do (if (and mk (= (get (. k nt) 666) 0)) (let ((f (frame k))) (set-at (. k nt) 666 f)) ())
-    (let ((p (if mk (tree-mk k (get (. k nt) 666) 2 (shr b 15)) (tree-at (get (. k nt) 666) 2 (shr b 15))))) (if (= p 0) 0 (+% p (*% 8 (bit-and (shr b 6) 511))))))))
+    (let ((p (if mk (tree-mk k (get (. k nt) 666) (map-high k) (shr b 15)) (tree-at (get (. k nt) 666) (map-high k) (shr b 15))))) (if (= p 0) 0 (+% p (*% 8 (bit-and (shr b 6) 511))))))))
 (publish (defn map-take :doc "The n sectors from s are taken. false if the memory is full." :rgn (r) :in ((k (&! r kst)) (s u64) (n u64)) :out (ok bool) :eff (dev) :total true
   :body (if (= n 0) true (let ((e (+% (shr (+% s (-% n 1)) 3) 1)))
     (loop ((left (-% e (shr s 3)))) :dec (left)
@@ -1812,7 +1858,7 @@
 (publish (defn file-kept? :doc "Is file f one a snapshot has: neither of the system nor of a job?" :rgn (r) :in ((k (& r kst)) (f u64)) :out (y bool) :eff (dev) :total true
   :body (let ((u (fw k f 35))) (and (or (= u 1) (= u 3)) (not (job-file? k f))))))
 (publish (defn map-again :doc "The map of the disk as the snapshot just made (its directory: n sectors from s) needs it: what the one before had alone is free." :rgn (r) :in ((k (&! r kst)) (s u64) (n u64)) :out (u unit) :eff (dev) :total true
-  :body (do (tree-free k (get (. k nt) 666) 2) (set-at (. k nt) 666 0)
+  :body (do (tree-free k (get (. k nt) 666) (map-high k)) (set-at (. k nt) 666 0)
     (let ((z (map-take k 0 8)) (y (map-take k s n))) ())
     (let ((all (get (. k nt) 661)))
       (loop ((i (the u64 0))) :dec ((- all i)) (if (>= i all) ()
@@ -2063,10 +2109,11 @@
 (publish (defn soon :doc "Something is to go to the disk, a second from now (behind): the log, or with files the world (a snapshot). Nobody waits for it. nt 706: when, 707: 2 if the world too." :rgn (r) :in ((k (&! r kst)) (files bool)) :out (u unit) :eff (dev) :total true
   :body (if (= (get (. k nt) 600) 0) ()
     (do (if (= (get (. k nt) 706) 0) (set-at (. k nt) 706 (+% (hw-time) 10000000)) ()) (if files (set-at (. k nt) 707 2) ())))))
+(publish (defn jour-top :doc "Where the tables and files of the area begin; while they are on their way to its new end (jour-grow, jx 30), where they began." :rgn (r) :in ((k (& r kst))) :out (a u64) :eff (dev) :total true :body (if (= (jx k 30) 0) (jx k 8) (jx k 30))))
 (publish (defn unit-slot
   :doc "A free place for a unit: one never used, or that of a unit not asked for lately (since the hand passed it last), which leaves; first none of the last month, never one behind the end of the log, or of what the disk has of it, or, while records are written, one that is to be written itself. 2^64 - 1 if there is none."
   :rgn (r) :in ((k (&! r kst))) :out (s u64) :eff (dev div)
-  :body (let ((f (jx k 17)) (n (jx k 1)) (um (jx k 6)) (sm (jx k 7)) (used (+% 262144 (if (= (jn k 6) 1) (min2 (jx k 27) (jn k 2)) (jn k 2)))) (mo (+% 262144 (jx k 10))) (top (jx k 8)))
+  :body (let ((f (jx k 17)) (n (jx k 1)) (um (jx k 6)) (sm (jx k 7)) (used (+% 262144 (if (= (jn k 6) 1) (min2 (jx k 27) (jn k 2)) (jn k 2)))) (mo (+% 262144 (jx k 10))) (top (jour-top k)))
     (if (< f n) (do (jx! k 17 (+% f 1)) f)
       (loop ((i (the u64 0)) (s (jx k 2)))
         (if (>= i (*% 4 n)) 18446744073709551615
@@ -2083,7 +2130,7 @@
   :body (let ((s (unit-slot k)))
     (if (= s 18446744073709551615) (do (jx! k 21 1) (jx k 20))
       (let ((a (+% (jx k 0) (*% 65536 s))) (o (*% 65536 u)))
-        (do (if (or (= (jn k 6) 3) (and (>= o (+% 262144 (jn k 2))) (< o (jx k 8)))) (zero-at a 65536)
+        (do (if (or (= (jn k 6) 3) (and (>= o (+% 262144 (jn k 2))) (< o (jour-top k)))) (zero-at a 65536)
               (if (unit-io k false u s) () (do (zero-at a 65536) (jn! k 6 2))))
             (po64 (+% (jx k 7) (*% 8 s)) u) (po64 (+% (jx k 6) (*% 8 u)) (bit-or (+% s 1) 2305843009213693952))
             a))))))
@@ -2495,8 +2542,12 @@
             (if (loop ((j (the u64 0))) (if (>= j 1048576) true (if (= (pk64 (+% m j)) 0) (recur (+% j 8)) false))) true
               (if (blk-io k true (+% (jn k 5) (+% 512 i)) m 1048576) (recur (+% i 2048)) false)))))))))
 (publish (defn jour-room :doc "How many of the n bytes of memory for programs the journal takes: a quarter." :in ((n u64)) :out (m u64) :eff () :total true :body (bit-and (shr n 2) 18446744073709486080)))
-(publish (defn jour-area :doc "Where the journal's area begins on a disk of d sectors: behind the snapshots, which have a quarter of it, 8 GiB at most; on a small one half of it, 2 GiB at most." :in ((d u64)) :out (s u64) :eff () :total true
-  :body (let ((q (*% 128 (shr d 9))) (h (*% 128 (shr d 8)))) (if (> q 16777216) 16777216 (if (> q 4194304) q (if (> h 4194304) 4194304 h))))))
+(publish (defn jour-area :doc "Where the journal's area begins on a disk of d sectors: behind the snapshots, which have a quarter of it; on a small one half of it, 2 GiB at most." :in ((d u64)) :out (s u64) :eff () :total true
+  :body (let ((q (*% 128 (shr d 9))) (h (*% 128 (shr d 8)))) (if (> q 4194304) q (if (> h 4194304) 4194304 h)))))
+(publish (defn jour-there? :doc "Does a log begin in the area at sector s of the disk?" :rgn (r) :in ((k (&! r kst)) (s u64)) :out (y bool) :eff (dev div)
+  :body (if (blk-io k false (+% s 512) 3272605696 512) (= (pk64 3272605696) 3544458755446565227) false)))
+(publish (defn jour-place :doc "jour-area of the disk there is. Before 0.9.0 the snapshots had 8 GiB at most: a disk whose journal lies behind so much keeps it there." :rgn (r) :in ((k (&! r kst))) :out (s u64) :eff (dev div)
+  :body (let ((s (jour-area (get (. k nt) 602)))) (if (<= s 16777216) s (if (jour-there? k s) s (if (jour-there? k 16777216) 16777216 s))))))
 (publish (defn jour-new :doc "An empty journal: its mark, with bytes no other has, and an empty table." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div)
   :body (let ((p (unit-pa k 262144)) (e (get (. k nt) 5)))
     (do (po64 p 3544458755446565227) (po64 (+% p 8) (jn k 5)) (po64 (+% p 32) (rtc-ns)) (po64 (+% p 40) (hw-time)) (po64 (+% p 48) (*% (hw-time) 11400714819323198485)) (po64 (+% p 56) e)
@@ -2515,7 +2566,7 @@
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8))) (a u64) (n u64)) :out (u unit) :eff (dev div fs)
   :body (let ((d (get (. k nt) 602)) (all (jour-room n)))
     (let ((mem (or (= (get (. k nt) 600) 0) (< d 65536))))
-      (let ((s0 (if mem 0 (jour-area d))) (st (max2 2097152 (bit-and (shr all 4) 18446744073707454464))))      ; 128 KiB, the stage, 64 KiB; a page to begin the units on one
+      (let ((s0 (if mem 0 (jour-place k))) (st (max2 2097152 (bit-and (shr all 4) 18446744073707454464))))      ; 128 KiB, the stage, 64 KiB; a page to begin the units on one
         (let ((fix (+% st 200704)))
         (let ((units (if mem (/ (-% all fix) 65552) (shr (-% d s0) 7))))
           (let ((n1 (/ (-% (-% all fix) (*% 8 units)) 65544)))
@@ -2547,6 +2598,64 @@
                 (os-put 10)
                 (jx! k 5 0) (jx! k 18 (hw-time))
                 (let ((f (file-frozen k "/journal" tmp a 131072))) (do (jn! k 8 f) (jour-told k (jn k 14))))))))))))))
+(publish (defn jour-filed? :doc "Does a record of the log name a file kept in the area?" :rgn (r) :in ((k (&! r kst))) :out (y bool) :eff (dev div)
+  :body (loop ((j (the u64 0)))
+    (if (> j (jn k 10)) false
+      (if (loop ((o (jh k j 0)) (left (jh k j 1)))
+            (if (or (= o 0) (= left 0)) false
+              (let ((e (+% o (bit-and (jw k o 0) 4294967295))))
+                (if (loop ((f (+% o 112)) (left (the u64 65536))) :dec (left)
+                      (if (or (= left 0) (>= f e)) false (let ((w (jw k f 0))) (if (= (bit-and (shr w 16) 65535) 11) true (recur (+% f (+% 16 (up8 (shr w 32)))) (- left 1))))))
+                  true (recur (jw k o 5) (- left 1)))))) true
+        (recur (+% j 1)))))))
+(publish (defn jour-wide
+  :doc "The memory of the journal is shared out anew for an area of units units (jour-init): the pieces that are in memory move up behind the longer list of units; those there is no place for any more are left to the disk, which has them (jour-keep). false if there would be too few places."
+  :rgn (r) :in ((k (&! r kst)) (units u64)) :out (ok bool) :eff (dev div)
+  :body (let ((all (jour-room (get (. k nt) 716))) (um (jx k 6)) (u0 (jx k 16)) (p0 (jx k 0)) (s0 (jx k 7)) (f0 (jx k 17)))
+    (let ((room (-% (+% (get (. k nt) 715) all) um)))
+      (if (>= (+% (*% 16 units) 1048576) room) false
+        (let ((n (/ (-% (-% room 4096) (*% 8 units)) 65544)) (s1 (+% um (*% 8 units))))
+          (let ((f (min2 f0 n)) (p1 (bit-and (+% (+% s1 (*% 8 n)) 4095) 18446744073709547520)))
+            (do
+              ; no program looks at a piece that moves
+              (loop ((s (the u64 0))) (if (>= s f0) () (do (let ((u (pk64 (+% s0 (*% 8 s))))) (do (unit-gone k u) (if (< s f) () (po64 (+% um (*% 8 u)) 0)))) (recur (+ s 1)))))
+              (loop ((i (*% 65536 f))) (if (= i 0) () (do (po64 (+% p1 (-% i 8)) (pk64 (+% p0 (-% i 8)))) (recur (-% i 8)))))
+              (loop ((i (*% 8 f))) (if (= i 0) () (do (po64 (+% s1 (-% i 8)) (pk64 (+% s0 (-% i 8)))) (recur (-% i 8)))))
+              (zero-at (+% um (*% 8 u0)) (*% 8 (-% units u0))) (zero-at (+% s1 (*% 8 f)) (*% 8 (-% n f)))
+              (jx! k 7 s1) (jx! k 0 p1) (jx! k 1 n) (jx! k 17 f) (jx! k 2 0) (jx! k 16 units) (jx! k 15 (*% 65536 units))
+              true))))))))
+(publish (defn jour-grow
+  :doc "The area of the journal is as large as its disk lets it be from now on, and the log may grow so far: the tables go to its end. Not if files are kept in it (/dev/file): a record says where each lies. Nothing is done if there is little to be won."
+  :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
+  :body (let ((d (get (. k nt) 602)) (s (jn k 5)) (t (*% 16 (jn k 4))) (h (*% 32 (jx k 25))) (top (jx k 8)))
+    (if (or (!= (jn k 6) 1) (or (= (get (. k nt) 600) 0) (or (= t 0) (<= d s)))) ()
+      (let ((units (max2 (jx k 16) (shr (-% d s) 7))) (low (if (= h 0) (jx k 9) (min2 (jx k 9) (jx k 24)))) (end (max2 (+% (jx k 9) t) (if (= h 0) 0 (+% (jx k 24) h)))))
+        (if (or (<= (*% 65536 units) (+% end (*% 4 (+% t h)))) (or (!= top low) (jour-filed? k))) ()
+          (if (not (jour-keep k)) ()
+            (if (if (> units (jx k 16)) (not (jour-wide k units)) false) ()
+              (do
+                (jx! k 30 top) (jx! k 8 (*% 65536 (jx k 16)))
+                (let ((ok (if (not (table-new k (jn k 4))) false
+                        (if (= h 0) true
+                          (let ((at (jx k 24)) (a (area-new k h)))
+                            (if (= a 0) false
+                              (do (loop ((i (the u64 0))) (if (>= i h) () (do (let ((v (aw k (+% at i)))) (if (= v 0) () (aw! k (+% a i) v))) (recur (+% i 8)))))
+                                  (jx! k 24 a) true)))))))
+                  (do
+                    (jx! k 30 0)
+                    (if (not ok) (jx! k 8 top)      ; where the tables were stays theirs
+                      (do
+                        (jour-told k (jn k 14))
+                        ; the pieces of the tables as they were are no more
+                        (loop ((i (the u64 0))) (if (>= i (jx k 17)) () (do
+                          (let ((u (pk64 (+% (jx k 7) (*% 8 i)))))
+                            (if (or (< (*% 65536 u) top) (>= (*% 65536 u) (jx k 8))) ()
+                              (let ((wa (+% (jx k 6) (*% 8 u))))
+                                (do (if (= (shr (pk64 wa) 62) 0) () (jx! k 14 (-% (jx k 14) 1)))
+                                    (unit-gone k u) (po64 wa 0) (po64 (+% (jx k 7) (*% 8 i)) 0)))))
+                          (recur (+% i 1)))))
+                        (let ((z (jour-keep k))) ())
+                        (say "journal: it may grow to ") (say-num (shr (jx k 8) 20)) (say " MiB") (os-put 10)))))))))))))) 
 (publish (defn jour-idle
   :doc "The processor would sleep: what a start must know is written, when nothing was added for a minute; then one unit is read ahead, of the table, or of the log, the last first, until the memory is nearly full. Was there something to do?"
   :rgn (r) :in ((k (&! r kst))) :out (y bool) :eff (dev div)
@@ -2749,7 +2858,7 @@
             (do (fset k (*% 3 fd) (if (name-is-dev tmp "/dev/time") 4001 (if (name-is-dev tmp "/dev/model") 4003 (if (name-is-dev tmp "/dev/journal") 4004 (if (name-is-dev tmp "/dev/state") 4007 4000))))) (fset k (+% (*% 3 fd) 1) 0)
                 ; the mode of /dev/journal and /dev/state: how many ms a read waits at most (0: as long as it takes)
                 (fset k (+% (*% 3 fd) 2) (let ((ms (get (. k ctx) 13))) (if (and (!= ms 0) (and (< ms 4294967296) (or (name-is-dev tmp "/dev/journal") (name-is-dev tmp "/dev/state")))) (bit-or (+% (hw-time) (*% ms 10000)) 1) 1))) fd))
-        (if (name-is-dev tmp "/dev/hw") (hw-open k flags (get (. k ctx) 13))
+        (if (name-is-dev tmp "/dev/hw") (if (= (get (. k ctx) 13) 2) (hw-list k flags (get (. k ctx) 14) (get (. k ctx) 15)) (hw-open k flags (get (. k ctx) 13)))
         (if (name-is-dev tmp "/dev/file")
           ; /dev/file: a file on the disk, as it is: to write one, the mode is how many bytes it has (/dev/file is then where it is, 8 bytes: file-read), -28 there is no room; to read, the mode is where it is
           (if (= fd 4294967295) (-% 0 23)
@@ -3179,7 +3288,7 @@
         (if (and (not (file? f)) (= j 4294967295)) (-% 0 9)
         ; the output of a form (/ki): how long it is, when it is done
         (if (and (!= j 4294967295) (!= (jj k j 0) 4)) (do (jj! k j 6 (deref (. k cur))) 9223372036854775812)
-          (let ((n (if (= f (jn k 8)) (jour-view) (if (= (fget k (+% (*% 3 fd) 2)) 9) 1099511627776 (fw k (if (= j 4294967295) f (jj k j 16)) 33)))))
+          (let ((n (if (= f (jn k 8)) (jour-view) (if (= (fget k (+% (*% 3 fd) 2)) 9) 70368744177664 (fw k (if (= j 4294967295) f (jj k j 16)) 33)))))
           (if (= st 0) n
           (do (loop ((i (the u64 0))) :dec ((- 16 i)) (if (>= i 16) () (do (pu64 k (+% st (*% 8 i)) (if (= i 2) 33188 (if (= i 6) n 0))) (recur (+ i 1)))))
               0)))))))))))
@@ -3194,7 +3303,7 @@
         (if (not (file? f)) (-% 0 9)
         (if (= f (jn k 8)) (jour-map k a n off fd)
         (if (= (fget k (+% (*% 3 fd) 2)) 9)
-          (if (or (!= off 0) (> n 1099511627776)) (-% 0 22)
+          (if (!= off 0) (-% 0 22)
           (if (= (do (map-drop k gp a n) (map-free k gp)) 4294967295) (-% 0 12)
             (do (stop-group k gp) (free-range k a (+% a n))
                 (let ((x (map-free k gp))) (if (= x 4294967295) () (do (mset k gp x 0 a) (mset k gp x 2 (+% 4611686018427387904 f)) (mset k gp x 1 n))))
@@ -3810,45 +3919,6 @@
       (if (< code 9223372036854775808) (do (jj! k j 0 7) (ksay k "= ") (knum k code) (kput k 10))
         (serv-again k j false)))))))
 
-(publish (defn job-next
-  :doc "Process p of job j ended: the next step of the job. A check that passed makes /jN.ki the session; a program compiled is run; the value of a program run is said."
-  :rgn (r g) :in ((k (&! r kst)) (j u64) (p u64) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
-  :body (let ((code (pw p 8)) (st (jj k j 0)))
-    (do (pw! p 0 0) (jj! k j 1 0)
-      (if (= (jj k j 8) 1) (serv-next k j code tmp)
-      (if (= st 1)
-        (do (if (= code 0)
-              ; word 7 of the job: 0 a new definition (/jN.ki is it alone), 1 the session made again (/jN.ki is all of it), 2 checked only (no library)
-              (let ((f (job-file k j false tmp false)) (mode (jj k j 7)) (sf (get (. k nt) 674)))      ; the job made the file
-                (let ((at (if (= mode 0) (get (. k g) 9) 0)))
-                  (if (not (file-app k sf at f)) (do (set-at (. k g) 9 at) (job-say k j) (ksay k "no memory for the session") (kput k 10))
-                  (do (set-at (. k g) 9 (file-len k sf))
-                      (if (!= mode 2) (do (world-take k j tmp) (set-at (. k g) 18 (if (or (!= mode 0) (= (get (. k g) 18) 3)) 3 2)) (soon k true)) ())
-                      (job-say k j) (ksay k "ok") (kput k 10)))))
-              ; a :forget refused (mode 3 + 4 * where the definition taken out begins in the session): who uses it
-              (let ((mode (jj k j 7)))
-                (if (and (>= mode 3) (= (bit-and mode 3) 3)) (say-users k (shr mode 2)) ())))
-            (job-end k j))
-      (if (= st 2)
-        (if (!= code 0) (job-end k j)
-          (if (job-run k j (job-file k j true tmp false) "a.out" 0 tmp) (jj! k j 0 3) (job-fail k j "no memory for the program")))
-      (do (if (< code 9223372036854775808) (do (job-say k j) (ksay k "= ") (knum k code) (kput k 10)) ())
-          (if (or (= (jj k j 2) 1) (= (jj k j 4) 1)) () (prompt k))
-          (job-end k j)))))))))
-
-
-
-(publish (defn ends-amp
-  :doc "Does line[0..n) end with & (blanks after it aside)? Its place, or n."
-  :rgn (g) :in ((line (& g (arr u8))) (n u64)) :out (p u64) :eff (div)
-  :body (loop ((i n)) (if (= i 0) n (let ((c (get line (- i 1)))) (if (or (= c 32) (= c 10)) (recur (- i 1)) (if (= c 38) (- i 1) n)))))))
-
-(publish (defn is-def
-  :doc "Is the form fm[0..n) a definition (publish, defn, deftype, extern, defmacro, defspec, deflemma, deflive, defkind)?"
-  :rgn (g) :in ((fm (& g (arr u8))) (n u64)) :out (b bool) :eff (div)
-  :body (let ((w (head-word fm n)))
-    (or (= w 29400294205060464) (= w 1852204388) (= w 28552639593997668) (= w 121437607458917) (= w 8030590355653420388) (= w 27977556341187940) (= w 7020387676518245732) (makes-defs? w)))))
-
 ;; The kernel's calls (os-put, os-clock) had the effect io until kios 0.4 and have fs since: what was written for them is given it too.
 (publish (defn eff-list
   :doc "Where the list that begins with ( at p of a[0..n) ends, if it is one of effects (after :eff, or in the type of a function) that has io and not fs; else 0."
@@ -3861,7 +3931,8 @@
           (if (or (or (= c 32) (= c 10)) (or (= c 40) (= c 41)))
             (if (or (= w 0) (or (= w 26991) (or (= w 6580598) (or (= w 1751474544) (or (= w 6579574) (or (= w 6584686) (= w 111567955914340)))))))
               (let ((s (or s (= w 26991))))
-                (if (= c 41) (if s i 0) (recur (+ i 1) (the u64 (if (= c 40) 2 1)) 0 s)))
+                (if (= c 41) (if s i 0) (if (if (= c 40) (not (or (= (g32 a (+% i 1)) 1701999136) (= (g32 a (+% i 1)) 1634495599))) false) 0      ; in it only (err ...) and (alloc ...): (io (arr u8)) is a field
+                  (recur (+ i 1) (the u64 (if (= c 40) 2 1)) 0 s))))
               0)
             (if (>= w 281474976710656) 0 (recur (+ i 1) 1 (bit-or (shl w 8) c) s)))
           (recur (+ i 1) (if (= c 40) (+% d 1) (if (= c 41) (-% d 1) d)) 0 s)))))))
@@ -3879,6 +3950,54 @@
   :body (do (jj! k j 0 1) (jj! k j 7 mode)
     (if (not (let ((jf (job-file k j false tmp true))) (if (file? jf) (file-set k jf src m) false))) (job-fail k j "no memory for the file")
       (if (job-run k j kic (arch) 3 tmp) () (job-fail k j "no memory for the compiler"))))))
+(publish (defn sess-again :doc "All definitions of the session are compiled again, on the library that is there now; the shell waits for it. mode: 1, or 5 (job-next); + 8: the second time, as they did not compile as they are: with fs where it wants it (eff-wide)." :rgn (r g) :in ((k (&! r kst)) (kic u64) (mode u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (let ((j (job-new k 1 true)) (n (get (. k g) 9)))
+    (if (= j 4294967295) () (do (set! (. k fg) j)
+      (region h (let ((old (new-arr h (+ n 1) (the u8 0))) (src (new-arr h (+ (* n 2) 64) (the u8 0)))) (do (file-arr k (get (. k nt) 674) old n) (let ((m (if (< mode 8) n (eff-wide old n src)))) (if (< mode 8) (world-job k kic j old n (+ mode 16) tmp) (world-job k kic j src m mode tmp)))))))))))
+(publish (defn job-next
+  :doc "Process p of job j ended: the next step of the job. A check that passed makes /jN.ki the session; a program compiled is run; the value of a program run is said."
+  :rgn (r g) :in ((k (&! r kst)) (j u64) (p u64) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (let ((code (pw p 8)) (st (jj k j 0)))
+    (do (pw! p 0 0) (jj! k j 1 0)
+      (if (= (jj k j 8) 1) (serv-next k j code tmp)
+      (if (= st 1)
+        (do (if (= code 0)
+              ; word 7 of the job: 0 a new definition (/jN.ki is it alone), 1 the session made again (/jN.ki is all of it), 5 the same for a new system (the services go on), 2 checked only (no library)
+              (let ((f (job-file k j false tmp false)) (mode (jj k j 7)) (sf (get (. k nt) 674)))      ; the job made the file
+                (let ((at (if (= mode 0) (get (. k g) 9) 0)))
+                  (if (not (file-app k sf at f)) (do (set-at (. k g) 9 at) (job-say k j) (ksay k "no memory for the session") (kput k 10))
+                  (do (set-at (. k g) 9 (file-len k sf))
+                      (if (!= mode 2) (do (world-take k j tmp) (if (and (!= mode 0) (= (get (. k nt) 604) 0)) (set-at (. k nt) 604 (lib-mark k)) ()) (if (= (bit-and mode 7) 5) () (set-at (. k g) 18 (if (or (!= mode 0) (= (get (. k g) 18) 3)) 3 2))) (soon k true)) ())
+                      (job-say k j) (ksay k "ok") (kput k 10)))))
+              ; a :forget refused (mode 3 + 4 * where the definition taken out begins in the session): who uses it
+              (let ((mode (jj k j 7)))
+                (if (and (>= mode 3) (= (bit-and mode 3) 3)) (say-users k (shr mode 2)) ())))
+            (let ((mode (jj k j 7)))
+              (do (job-end k j)
+                  ; all of the session on a new library: once more with fs; if that does not do either, it stays on what it was compiled with, (machine) says so, and the next start tries again (nt 604: 0)
+                  (if (= code 0) ()
+                    (if (or (= mode 17) (= mode 21)) (sess-again k kic (-% mode 8) tmp)
+                      (if (or (= mode 9) (= mode 13)) (do (set-at (. k nt) 604 0) (soon k true) (ksay k "the definitions of the session do not compile on the library of this system: (machine) says so until they do\n")) ()))))))
+      (if (= st 2)
+        (if (!= code 0) (job-end k j)
+          (if (job-run k j (job-file k j true tmp false) "a.out" 0 tmp) (jj! k j 0 3) (job-fail k j "no memory for the program")))
+      (do (if (< code 9223372036854775808) (do (job-say k j) (ksay k "= ") (knum k code) (kput k 10)) ())
+          (if (or (= (jj k j 2) 1) (= (jj k j 4) 1)) () (prompt k))
+          (job-end k j)))))))))
+
+
+
+(publish (defn ends-amp
+  :doc "Does line[0..n) end with & (blanks after it aside)? Its place, or n."
+  :rgn (g) :in ((line (& g (arr u8))) (n u64)) :out (p u64) :eff (div)
+  :body (loop ((i n)) (if (= i 0) n (let ((c (get line (- i 1)))) (if (or (= c 32) (= c 10)) (recur (- i 1)) (if (= c 38) (- i 1) n)))))))
+
+(publish (defn def-word? :doc "Is w (head-word) the head of a definition?" :in ((w u64)) :out (y bool) :eff () :total true
+  :body (or (= w 29400294205060464) (= w 1852204388) (= w 28552639593997668) (= w 121437607458917) (= w 8030590355653420388) (= w 27977556341187940) (= w 7020387676518245732) (makes-defs? w))))
+(publish (defn is-def
+  :doc "Is the form fm[0..n) a definition (publish, defn, deftype, extern, defmacro, defspec, deflemma, deflive, defkind), or a group of them (tx)?"
+  :rgn (g) :in ((fm (& g (arr u8))) (n u64)) :out (b bool) :eff (div)
+  :body (let ((w (head-word fm n))) (or (= w 30836) (def-word? w)))))
 
 (publish (defn names-sess :doc "Does the form fm[0..n) name a definition of the session (its strings aside)?" :rgn (g h) :in ((sess (& g (arr u8))) (ns u64) (fm (& h (arr u8))) (n u64)) :out (y bool) :eff (div)
   :body (loop ((i (the u64 0)) (q false)) :dec ((- n i))
@@ -3892,6 +4011,68 @@
                       ; or what is before a - . or ? of the word (person-born, made by the defkind of person)
                       (loop ((z i)) :dec ((- e z)) (if (>= z e) false
                         (if (and (or (= (gb fm z) 45) (or (= (gb fm z) 46) (= (gb fm z) 63))) (!= (sess-find sess ns fm i (-% z i)) 18446744073709551615)) true (recur (+ z 1)))))) true (recur (if (> e i) e (+ i 1)) false)))))))))))
+(publish (defn def-at :doc "Is the form at p in fm[..e) a definition, and not a group?" :rgn (f) :in ((fm (& f (arr u8))) (p u64) (e u64)) :out (y bool) :eff (div)
+  :body (def-word? (word-at fm (+% p 1) (sym-stop fm (+% p 1) e)))))
+(publish (defn group-has :doc "Which of the c definitions of the group in fm (ix: group-read) has the name b[s..s+l); c if none." :rgn (f x g) :in ((fm (& f (arr u8))) (ix (& x (arr u64))) (c u64) (b (& g (arr u8))) (s u64) (l u64)) :out (i u64) :eff (div)
+  :body (loop ((i (the u64 0))) (if (>= i c) c (let ((v (get ix (+% (*% i 4) 2)))) (if (and (= (bit-and v 4294967295) l) (same-bytes fm (shr v 32) b s l)) i (recur (+% i 1))))))))
+(publish (defn group-put :doc "Definition i of the group in fm to src at m, in (publish ...) if it is not. Where it ends." :rgn (f x h) :in ((fm (& f (arr u8))) (ix (& x (arr u64))) (i u64) (src (&! h (arr u8))) (m u64)) :out (e u64) :eff (div)
+  :body (let ((p (get ix (*% i 4))) (e (get ix (+% (*% i 4) 1))))
+    (let ((w (word-at fm (+% p 1) (sym-stop fm (+% p 1) e))))
+      (if (or (= w 29400294205060464) (makes-defs? w)) (put-sub src m fm p e) (put-str src (put-sub src (put-str src m "(publish ") fm p e) ")"))))))
+(publish (defn group-mac :doc "Is the definition that begins at p in fm, its name at s, a macro?" :rgn (f) :in ((fm (& f (arr u8))) (p u64) (s u64)) :out (y bool) :eff (div)
+  :body (loop ((i (+% p 1))) (if (>= (+% i 8) s) false (if (= (word-at fm i (+% i 8)) 8030590355653420388) true (recur (+% i 1)))))))
+(publish (defn group-new :doc "The new definitions of the group (word 3 of ix is 0) to src at m, a line for each: the macros, or all others. Where they end." :rgn (f x h) :in ((fm (& f (arr u8))) (ix (& x (arr u64))) (c u64) (macros bool) (src (&! h (arr u8))) (m u64)) :out (e u64) :eff (div)
+  :body (loop ((i (the u64 0)) (m m))
+    (if (>= i c) m
+      (let ((p (get ix (*% i 4))) (v (get ix (+% (*% i 4) 2))))
+        (recur (+% i 1) (if (and (= (get ix (+% (*% i 4) 3)) 0) (= (group-mac fm p (shr v 32)) macros)) (put-str src (group-put fm ix i src m) "\n") m)))))))
+(publish (defn group-read
+  :doc "The definitions of the group fm[0..n), (tx DEF DEF ...), into ix: four words for each, where it begins and ends, its name as def-name says it, and 0. How many; 2^64 - 1 if something in it is no definition, 2^64 - 2 if two have one name."
+  :rgn (f x) :in ((fm (& f (arr u8))) (n u64) (ix (&! x (arr u64)))) :out (c u64) :eff (div)
+  :body (loop ((p (skip-blank fm (sym-stop fm (+% (skip-blank fm 0 n) 1) n) n)) (c (the u64 0)))
+    (if (or (>= p n) (= (get fm p) 41)) c
+      (let ((e (if (= (get fm p) 40) (form-end fm p n) p)) (v (def-name fm p n)) (o (*% c 4)))
+        (if (or (= v 0) (or (<= e p) (or (>= (+% o 3) (len ix)) (not (def-at fm p e))))) 18446744073709551615
+          (if (!= (group-has fm ix c fm (shr v 32) (bit-and v 4294967295)) c) 18446744073709551614
+            (do (set-at ix o p) (set-at ix (+% o 1) e) (set-at ix (+% o 2) v) (set-at ix (+% o 3) 0)
+                (recur (skip-blank fm e n) (+% c 1))))))))))
+(publish (defn group-src
+  :doc "The session sess[0..ns) with the group in fm (ix, c: group-read) put into it, to src: each definition of a name the session has stands where that one stood; a new macro stands before the first of these (a macro stands before its uses), what else is new at the end. Where it ends."
+  :rgn (g f x h) :in ((sess (& g (arr u8))) (ns u64) (fm (& f (arr u8))) (ix (&! x (arr u64))) (c u64) (src (&! h (arr u8)))) :out (m u64) :eff (div)
+  :body (let ((first (loop ((p (skip-blank sess 0 ns)))
+                       (if (or (>= p ns) (!= (get sess p) 40)) ns
+                         (let ((v (def-name sess p ns)))
+                           (if (and (!= v 0) (< (group-has fm ix c sess (shr v 32) (bit-and v 4294967295)) c)) p (recur (skip-blank sess (form-end sess p ns) ns))))))))
+    ; which of them the session has
+    (do (loop ((p first))
+          (if (or (>= p ns) (!= (get sess p) 40)) ()
+            (let ((v (def-name sess p ns)))
+              (do (let ((i (if (= v 0) c (group-has fm ix c sess (shr v 32) (bit-and v 4294967295))))) (if (< i c) (set-at ix (+% (*% i 4) 3) 1) ()))
+                  (recur (skip-blank sess (form-end sess p ns) ns))))))
+      (let ((m0 (group-new fm ix c true src (put-sub src 0 sess 0 first))))
+        (let ((m1 (loop ((p first) (m m0))
+                    (if (or (>= p ns) (!= (get sess p) 40)) m
+                      (let ((e (form-end sess p ns)) (v (def-name sess p ns)))
+                        (let ((i (if (= v 0) c (group-has fm ix c sess (shr v 32) (bit-and v 4294967295)))))
+                          (recur (skip-blank sess e ns)
+                                 (put-str src (if (< i c) (group-put fm ix i src m) (put-sub src m sess p e)) "\n"))))))))
+          (group-new fm ix c false src m1)))))))
+(publish (defn start-group
+  :doc "Job j does (tx DEF DEF ...): the definitions are taken together or not at all. What each says of the others is checked only when all of them are in their places, so functions and what calls them may change their parameters or effects at once."
+  :rgn (r g f) :in ((k (&! r kst)) (kic u64) (j u64) (fm (& f (arr u8))) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (region h (let ((ns (get (. k g) 9)) (ix (new-arr h (+% (/ n 2) 8) (the u64 0))))
+    (let ((c (group-read fm n ix)))
+      (if (!= (get (. k g) 14) 1) (job-fail k j "tx needs the library")
+      (if (= c 18446744073709551615) (job-fail k j "tx: a group holds definitions, each with its name, and nothing else")
+      (if (= c 18446744073709551614) (job-fail k j "tx: two definitions of the group have one name")
+      (if (= c 0) (job-fail k j "tx: the group is empty")
+        (let ((sess (new-arr h (+% ns 1) (the u8 0))) (src (new-arr h (+% (+% ns (*% n 2)) 1024) (the u8 0))))
+          (do (file-arr k (get (. k nt) 674) sess ns)
+              (let ((m (group-src sess ns fm ix c src)))
+                ; nothing of it was there: only the new ones are compiled, onto the world
+                (if (loop ((i (the u64 0))) (if (>= i c) true (if (= (get ix (+% (*% i 4) 3)) 0) (recur (+% i 1)) false)))
+                  (world-job k kic j src (group-new fm ix c false src (group-new fm ix c true src 0)) 0 tmp)
+                  (world-job k kic j src m 1 tmp))))))))))))))
 (publish (defn start-form
   :doc "Job j does the form fm[0..n): a definition is checked by kic (and kept in the session if it passes), an expression made the result of main, compiled by kic and run."
   :rgn (r g f) :in ((k (&! r kst)) (kic u64) (j u64) (fm (& f (arr u8))) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
@@ -4045,6 +4226,7 @@
 (publish (defn mach-back :doc "The machine's own words as the copy has them (mach-words, in o from 16 on)." :rgn (r h) :in ((k (&! r kst)) (o (& h (arr u64)))) :out (u unit) :eff (dev div) :body ()))
 (publish (defn mach-dev :doc "The memory that programs share with devices, in pages from an address of the window: where into o[7], how many. This machine: none." :rgn (h) :in ((o (&! h (arr u64)))) :out (n u64) :eff (dev) :body 0))
 (publish (defn clock-on :doc "hw-time is t now, and the time of day stays right." :in ((t u64)) :out (u unit) :eff (dev) :body (po64 33603576 t)))      ; mtime of the CLINT
+(publish (defn dev-share :doc "The devices the kernel has together with programs: these get their part. Once the memory is as it is to be (after pause-back)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs) :body ()))
 (publish (defn devs-quiet :doc "No device writes to memory any more: the machine is to end." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs) :body ()))
 (publish (defn mach-off :doc "The power goes off, or (again) the machine starts again." :in ((again bool)) :out (u unit) :eff (dev div fs) :body (po32 1048576 (if again 30583 21845))))      ; the device "test" of virt
 (publish (defn trial? :doc "Is this system on trial (restart)?" :in () :out (y bool) :eff (dev) :body false))
@@ -4108,7 +4290,7 @@
       (do (set-at o 5 (+% (raw-first k) (+% (jn k 5) (shr from 9)))) (set-at o 6 (shr (-% top from) 9)))))))
 (publish (defn pause-room :doc "Where the copy goes, as pause-mid says it." :rgn (r h) :in ((k (&! r kst)) (o (&! h (arr u64)))) :out (u unit) :eff (dev div) :pre (>= (len o) 8) :body (pause-mid k o)))
 (publish (defn pause-ask
-  :doc "(poweroff), or (restart) without a new system (again): is there room on the disk for all that the memory holds? Then it is done as soon as the answer is on its way (pause-tick; nt 709 when, 710 1 off, 2 again). false if there is no room: nothing happens."
+  :doc "(poweroff), or (restart) without a new system (again): is there room on the disk for all that the memory holds? Then it is done as soon as the answer is on its way (pause-tick; nt 709 when, 710 1 off, 2 again, 3 to the next system: hand-do). false if there is no room: nothing happens."
   :rgn (r) :in ((k (&! r kst)) (again bool)) :out (ok bool) :eff (dev div fs heap (err oom))
   :body (region h (let ((o (new-arr h 24 (the u64 0))))
     (if (= (get (. k nt) 600) 0) (do (ksay k "no disk: the memory would be lost") false)
@@ -4121,7 +4303,7 @@
                 (ksay k "ok: ") (knum k (shr n 20)) (ksay k (if again " MiB of memory go to the disk, then the machine starts again and all goes on" " MiB of memory go to the disk, then the power goes off; at the next start all goes on")) true)))))))))) 
 (publish (defn power-off :doc "The form (poweroff)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs heap (err oom)) :body (do (if (pause-ask k false) () ()) (kput k 10))))
 (publish (defn disk-sum :doc "The sum of what tells the state of the world on the disk: where its snapshot is, the head of the journal, the 4 KiB at the sector e, the end of the log." :rgn (r) :in ((k (&! r kst)) (e u64)) :out (s u64) :eff (dev div)
-  :body (let ((buf (the u64 3272605696)) (j (jour-area (get (. k nt) 602))))
+  :body (let ((buf (the u64 3272605696)) (j (jour-place k)))
     (let ((s1 (if (raw-io k false (raw-first k) buf 512) (loop ((i (the u64 0)) (s (the u64 1))) (if (>= i 512) s (recur (+ i 8) (mix s (pk64 (+% buf i)))))) 0)))
       (let ((s2 (if (raw-io k false (+% (raw-first k) j) buf 262144) (loop ((i (the u64 0)) (s s1)) (if (>= i 262144) s (recur (+ i 8) (mix s (pk64 (+% buf i)))))) 0)))
         (if (raw-io k false e buf 4096) (loop ((i (the u64 0)) (s s2)) (if (>= i 4096) s (recur (+ i 8) (mix s (pk64 (+% buf i)))))) 0))))))
@@ -4172,12 +4354,13 @@
 (publish (defn mach-say :doc "What (machine) says: a line NAME: VALUE each of the version, the address, the traffic, the memory, how long it is up." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
   :body (let ((ip (get (. k nt) 6)))
     (do (ksay k "kios: ") (ksay k (release)) (kput k 10) (build-say k) (ksay k "address: ") (if (= (get (. k nt) 0) 0) (ksay k "no network card")
-          (do (kip k ip) (if (= (get (. k nt) 720) 0) () (do (ksay k ", ") (kip k (get (. k nt) 722))))))
+          (do (kip k ip) (if (= (get (. k nt) 720) 0) () (do (ksay k ", ") (kip k (get (. k nt) 722))))
+              (let ((c (net-spares k))) (loop ((i (the u64 0))) (if (>= i c) () (do (let ((a (net-spare k i 0))) (if (or (= a 0) (= (pk64 a) 0)) () (do (ksay k ", ") (kip k (pk64 (+% a 16)))))) (recur (+ i 1))))))))
         (ksay k "\nframes in: ") (knum k (get (. k nt) 11)) (ksay k "\nframes out: ") (knum k (get (. k nt) 12)) (ksay k "\nframes lost for want of room: ") (knum k (get (. k nt) 746))
         (ksay k "\nconnections: ") (knum k (get (. k nt) 683))
         (ksay k "\njobs: ") (knum k (loop ((j (the u64 0)) (c (the u64 0))) :dec ((- 4294967295 j)) (if (or (>= j 4294967295) (>= j (jobs k))) c (recur (+ j 1) (if (= (jj k j 0) 0) c (+% c 1))))))
         (ksay k "\nfree memory, MiB: ") (knum k (shr (deref (. k nfree)) 8)) (ksay k "\njournal, records: ") (knum k (jn k 7)) (ksay k "\njournal, MiB: ") (knum k (shr (jn k 2) 20)) (ksay k "\njournal, room on the disk, MiB: ") (knum k (shr (-% (jx k 8) (+% 262144 (jn k 2))) 20)) (ksay k "\njournal, in memory, MiB: ") (knum k (shr (jx k 17) 4)) (ksay k " of ") (knum k (shr (jx k 1) 4))
-        (ksay k "\nup, seconds: ") (knum k (/ (hw-time) 10000000)) (kput k 10)))))
+        (if (and (= (get (. k nt) 604) 0) (!= (get (. k g) 9) 0)) (ksay k "\nsession: NOT on the library of this system: its definitions do not compile there") ()) (ksay k "\nup, seconds: ") (knum k (/ (hw-time) 10000000)) (kput k 10)))))
 (publish (defn serv-do
   :doc "The form fm[0..n) about the services: (service NAME EXPR) or (service NAME :every SECONDS EXPR) puts one in /services.ki (in place of the one of that name) and starts it, (service NAME) takes it away, (services) lists them, (service-log NAME) says the last of the output of one. What it says goes where kput does (out)."
   :rgn (r g h) :in ((k (&! r kst)) (w u64) (fm (& h (arr u8))) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
@@ -4307,7 +4490,7 @@
     (if (serv-word w) (do (out-job k j) (serv-do k w fm n tmp) (set! (. k out) 4294967295) (job-end k j))
     (if (and (> n 7) (and (= (gb fm 0) 58) (and (= (gb fm 1) 102) (= (gb fm 2) 111))))      ; :forget NAME
       (let ((s (skip-blank fm 7 n))) (forget-start k kic j fm (+% (shl s 32) (-% (sym-stop fm s n) s)) tmp))
-      (let ((fv (forget-name fm n))) (if (!= fv 0) (forget-start k kic j fm fv tmp) (start-form k kic j fm n tmp)))))))))
+      (let ((fv (forget-name fm n))) (if (!= fv 0) (forget-start k kic j fm fv tmp) (if (= w 30836) (start-group k kic j fm n tmp) (start-form k kic j fm n tmp))))))))))
 
 
 (publish (defn form-in :doc "The form of job j is taken from its file and begun (form-do); a definition while another is being checked waits (word 21)." :rgn (r g) :in ((k (&! r kst)) (kic u64) (j u64) (busy bool) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
@@ -4452,7 +4635,9 @@
 (publish (defn pause-tick :doc "(poweroff) was asked for, and its answer had the time to leave (pause-ask)." :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((t (get (. k nt) 709)))
     (if (or (= t 0) (< (hw-time) t)) ()
-      (do (set-at (. k nt) 709 0) (pause-do k kic tmp (= (get (. k nt) 710) 2)))))))
+      (if (!= (get (. k nt) 710) 3) (do (set-at (. k nt) 709 0) (pause-do k kic tmp (= (get (. k nt) 710) 2)))
+        ; what is being compiled gets 10 s more
+        (if (and (jobs-build? k) (< (-% (hw-time) t) 100000000)) () (do (set-at (. k nt) 709 0) (hand-do k kic tmp))))))))
 (publish (defn nt-own? :doc "Is nt i of the machine as it is now, not of the world: the network card and its rings, the random numbers, the disk? What the card was told of the network (2) only if there is a card." :in ((i u64)) :out (w u64) :eff () :total true
   :body (if (or (<= i 4) (or (= i 28) (= i 29))) 1 (if (or (and (>= i 5) (<= i 7)) (or (= i 13) (and (>= i 15) (<= i 17)))) 2 (if (or (and (>= i 600) (<= i 602)) (or (and (>= i 610) (<= i 613)) (or (= i 701) (or (= i 702) (and (>= i 720) (<= i 749)))))) 1 0)))))
 (publish (defn off-say :doc "A form of the kernel's own: that the machine was off from t0 to t1 (seconds since 1970) goes into the journal (was-off, world.ki)." :rgn (r) :in ((k (&! r kst)) (t0 u64) (t1 u64)) :out (u unit) :eff (dev div fs heap (err oom))
@@ -4461,6 +4646,26 @@
       (region h (let ((b (new-arr h 96 (the u8 0))) (f (file-make k 1)))
         (let ((e (put-str b (put-num b (put-str b (put-num b (put-str b 0 "(was-off ") t0) " ") t1) ")")))
           (do (jj! k j 17 f) (if (file-set k f b e) () ()) (set-at (. k g) 21 1)))))))))
+(publish (defn world-nums
+  :doc "The numbers of the kernel are those of w (1144 of them, as pz-world writes them), but for what belongs to the machine (nt-own?); the card: is there one of the kernel's own? No hart runs a slot."
+  :rgn (r h) :in ((k (&! r kst)) (w (& h (arr u64)))) :out (u unit) :eff (dev div) :pre (= (len w) 1144)
+  :body (do
+    (loop ((i (the u64 0))) (if (>= i 16) () (do (set-at (. k m) i (get w i)) (recur (+ i 1)))))
+    (loop ((i (the u64 0))) (if (>= i 68) () (do (set-at (. k ctx) i (get w (+ 16 i))) (recur (+ i 1)))))
+    (loop ((i (the u64 0))) (if (>= i 32) () (do (set-at (. k g) i (get w (+ 84 i))) (recur (+ i 1)))))
+    (let ((card (!= (get (. k nt) 0) 0)))
+      (loop ((i (the u64 0))) (if (>= i 1024) () (do (let ((ow (nt-own? i))) (if (or (= ow 1) (and (= ow 2) card)) () (set-at (. k nt) i (if (or (= i 16) (= i 17)) 0 (get w (+ 116 i)))))) (recur (+ i 1))))))
+    (set! (. k cur) (get w 1140)) (set! (. k fg) (get w 1141)) (set! (. k nfree) (get w 1142)) (set! (. k last) (get w 1143)) (set! (. k nzero) 0) (set! (. k out) 4294967295)
+    (set! (. k fp) (grp-of k (get w 1140)))
+    (loop ((s (get (. k nt) 687))) (if (= s 0) () (do (pw! s 84 0) (recur (pw s 89))))))))
+; ---- the world goes from one system to the next in memory, and the disk has no part in it (restart; docs/power.md): the system that runs stops it (hand-do), the one that was started in
+; its place finds it where it lies (hand-take). Both must know the world the same way: world-form. This machine starts no other system in place of its own
+(publish (defn world-form :doc "How the world lies in memory, for the system that takes it over from this one: the number is another as soon as a table, a record or a number of the kernel (kst) changes its meaning. A system looks for these very bytes in the image of the next one." :in () :out (s (& static str)) :eff () :total true :body "kios: the world lies in form 1;"))
+(publish (defn hand-do :doc "The world, with all processors stopped, is given to the system that waits (nt 711 where its image runs, 712 its bytes), which is started: it does not come back." :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom)) :body ()))
+(publish (defn hand-take :doc "At the start: is there the world of the system before this one in memory? Then it is this one's now." :rgn (r) :in ((k (&! r kst))) :out (ok bool) :eff (dev div fs heap (err oom)) :body false))
+(publish (defn hand-end :doc "The last of it, once the disk and the files of the system are there: the clock goes on, the card of a program is the kernel's again." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs heap (err oom)) :body ()))
+(publish (defn jobs-build? :doc "Is something being compiled? The compiler sees the files of the system where they lie: it has to be done before another system puts its own there." :rgn (r) :in ((k (& r kst))) :out (y bool) :eff (dev) :total true
+  :body (loop ((j (the u64 0))) :dec ((- 4294967295 j)) (if (or (>= j 4294967295) (>= j (jobs k))) false (if (or (= (jj k j 0) 1) (= (jj k j 0) 2)) true (recur (+ j 1)))))))
 (publish (defn pause-back
   :doc "At the start: if the disk has the memory as it was when this system stopped (pause-do), all of it goes back to where it was, and the numbers of the kernel with it: the world goes on. What kic is there (its file, + 1); 0 if there is no copy, or it is not for this system, this memory, this disk: then the world comes from the disk as the files and journals are there."
   :rgn (r) :in ((k (&! r kst))) :out (kic u64) :eff (dev div fs heap (err oom))
@@ -4487,16 +4692,8 @@
                       (let ((z (pause-head k none))) ()) (devs-quiet k) (mach-off true) 0)
                   (do
                     (if (pause-head k none) () (do (say "pause: the disk does not take a write") (os-put 10)))
-                    (loop ((i (the u64 0))) (if (>= i 16) () (do (set-at (. k m) i (get w i)) (recur (+ i 1)))))
-                    (loop ((i (the u64 0))) (if (>= i 68) () (do (set-at (. k ctx) i (get w (+ 16 i))) (recur (+ i 1)))))
-                    (loop ((i (the u64 0))) (if (>= i 32) () (do (set-at (. k g) i (get w (+ 84 i))) (recur (+ i 1)))))
-                    (let ((card (!= (get (. k nt) 0) 0)))
-                      (loop ((i (the u64 0))) (if (>= i 1024) () (do (let ((ow (nt-own? i))) (if (or (= ow 1) (and (= ow 2) card)) () (set-at (. k nt) i (if (or (= i 16) (= i 17)) 0 (get w (+ 116 i)))))) (recur (+ i 1))))))
-                    (set! (. k cur) (get w 1140)) (set! (. k fg) (get w 1141)) (set! (. k nfree) (get w 1142)) (set! (. k last) (get w 1143)) (set! (. k nzero) 0) (set! (. k out) 4294967295)
-                    (set! (. k fp) (grp-of k (get w 1140)))
+                    (world-nums k w)
                     (mach-back k o)
-                    ; no hart runs a slot
-                    (loop ((s (get (. k nt) 687))) (if (= s 0) () (do (pw! s 84 0) (recur (pw s 89)))))
                     (clock-on tk)
                     (let ((off (/ (-% (rtc-ns) ns) 1000000000)))
                       (do (say "pause: the world goes on; the machine was off for ") (say-num off) (say " s") (os-put 10)
@@ -4580,11 +4777,11 @@
         (let ((e (+ b (+ 16 (* 80 i)))))
           (let ((at (+% b (pk64 (+ e 64)))) (n (min2 1048576 (pk64 (+ e 72)))))
             (do (loop ((j (the u64 0))) (if (>= j 64) () (do (s8 tmp j (if (= j 63) 0 (pk8 (+ e j)))) (recur (+ j 1)))))
-              (let ((f (let ((f (file-find k tmp 0))) (if (file? f) 0 (file-new k tmp 0)))))
+              (let ((f0 (file-find k tmp 0))) (let ((f (if (file? f0) (if (and (= (fw k f0 35) 2) (not (key-path? tmp))) f0 0) (file-new k tmp 0))))
                 (if (not (file? f)) ()
                   (if (key-path? tmp)
                     (region h (let ((a (new-arr h n (the u8 0)))) (do (loop ((j (the u64 0))) (if (>= j n) () (do (set-at a j (cast% u8 (pk8 (+% at j)))) (recur (+ j 1))))) (if (file-set k f a n) () ()))))
-                    (file-lies k f at n))))
+                    (file-lies k f at n)))))
               (recur (+ i 1))))))))))
 (publish (defn update-take :doc "What the system knows of itself: the files /version and /etc/update.der (the key the next one must be signed with). On this machine: neither." :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body ()))
@@ -4617,6 +4814,9 @@
               (say "harts: ") (say-num nh) (if (> nh 1) (do (say " (hart 0 the kernel's, ") (say-num (- nh 1)) (say " to run programs)")) ()) (os-put 10)))
         ; the free frames (from 0xC4000000 to 0xF0000000 on this machine); the shell waits for no job
         ; before them, the journal; then their list, 8 bytes each
+        ; hand: the world of the system before this one is there, and stays as it is
+        (let ((hand (hand-take k))) (do
+        (if hand () (do
         (frames-plan k)
         (let ((e (get (. k nt) 621))) (loop ((a (get (. k nt) 620))) (if (>= a e) () (do (unframe k a) (recur (+ a 4096))))))
         (let ((e (get (. k nt) 714))) (loop ((a (get (. k nt) 713))) (if (>= a e) () (do (unframe k a) (recur (+ a 4096))))))
@@ -4624,7 +4824,7 @@
         ; the roots of the tables that grow; the session, what is being typed, what was typed while the shell waited
         (let ((f (frame k))) (set-at (. k nt) 671 f))
         (let ((f (file-named k "/session.ki" tmp true))) (do (fw! k f 35 3) (set-at (. k nt) 674 f)))
-        (let ((f (file-make k 1))) (set-at (. k nt) 675 f)) (let ((f (file-make k 1))) (set-at (. k nt) 676 f))
+        (let ((f (file-make k 1))) (set-at (. k nt) 675 f)) (let ((f (file-make k 1))) (set-at (. k nt) 676 f))))
         ; a program has no limit until :limit says one: g 16 and 17 are 0
         ; kic for riscv64 was put at 0xC2000000 by qemu (-device loader): it goes into the file /bin/kic
         (let ((blob (the u64 3254779904)))
@@ -4635,7 +4835,7 @@
                   (do
                     (say "kic: ") (say-num size) (say " bytes") (os-put 10)
                     ; without a library the session starts with the calls the kernel takes
-                    (region h (let ((b (new-arr h 4096 (the u8 0)))) (let ((n (put-str b 0 "(publish (extern os-call :in ((n u64) (a u64) (b u64) (c u64) (d u64) (e u64) (f u64)) :out (r u64) :eff (fs)))\n(publish (extern os-place :rgn (b) :in ((buf (& b (arr u8))) (at u64)) :out (a u64) :eff ()))\n"))) (do (if (file-set k (get (. k nt) 674) b n) () ()) (set-at (. k g) 9 n)))))
+                    (if hand () (region h (let ((b (new-arr h 4096 (the u8 0)))) (let ((n (put-str b 0 "(publish (extern os-call :in ((n u64) (a u64) (b u64) (c u64) (d u64) (e u64) (f u64)) :out (r u64) :eff (fs)))\n(publish (extern os-place :rgn (b) :in ((buf (& b (arr u8))) (at u64)) :out (a u64) :eff ()))\n"))) (do (if (file-set k (get (. k nt) 674) b n) () ()) (set-at (. k g) 9 n))))))
                     ; the library of the sessions, put at 0xC2400000 by qemu (-device loader; build.sh made it with kic ... lib):
                     ; the file /lib.kil, which kic compiles each form against; its heads hold the calls above, so the session starts empty
                     (let ((lib (the u64 3258974208)))
@@ -4643,7 +4843,7 @@
                         (let ((n (pk64 (+ lib 8))) (lf (file-frozen k "/lib.kil" tmp lib (pk64 (+ lib 8)))))
                           (if (not (file? lf)) (do (say "no room for /lib.kil") (os-put 10))
                             (do (set-at (. k g) 14 1)
-                                (set-at (. k g) 9 0) (file-cut k (get (. k nt) 674) 0)
+                                (if hand () (do (set-at (. k g) 9 0) (file-cut k (get (. k nt) 674) 0)))
                                 (say "lib.kil: ") (say-num n) (say " bytes, ") (say-num (pk64 (+ lib 40))) (say " functions") (os-put 10))))))
                     ; the roots of trust, put at 0xC2380000 by qemu (out/roots.bin from roots.pem: "kiroots1", their length, then the
                     ; certificates in DER one after another): the file /etc/roots.der, which tls-start checks the servers' certificates against
@@ -4654,13 +4854,19 @@
                             (do (say "roots.der: ") (say-num n) (say " bytes") (os-put 10))))))
                     (first-files k tmp 3258712064)
                     (update-take k tmp)
-                    (model-take k tmp)
+                    (if hand () (model-take k tmp))
                     ; the disk (virtio-blk): the last snapshot of the world, if there is one, taken back
-                    (set-at (. k nt) 604 (lib-mark k))
+                    (let ((mark (get (. k nt) 604))) (do (set-at (. k nt) 604 (lib-mark k))
                     (let ((disk (blk-init k)))
-                    (let ((back (if disk (pause-back k) 0)))
+                    (let ((back (let ((b (if (and disk (not hand)) (pause-back k) 0))) (do (dev-share k) b))))
                     ; the world as it stood when the power went off, or what files and journals there are
-                    (if (!= back 0) (sched k (- back 1) tmp 100000)
+                    (if hand
+                      ; the definitions of the session are compiled on the library of this system; until then what was compiled before runs on
+                      (do (hand-end k) (jour-grow k)
+                          (if (or (= mark (get (. k nt) 604)) (= (get (. k g) 9) 0)) () (sess-again k f 5 tmp))
+                          (if (= (deref (. k fg)) 4294967295) (prompt k) ())
+                          (sched k f tmp 100000))
+                    (if (!= back 0) (do (jour-grow k) (sched k (- back 1) tmp 100000))
                     (let ((st (if disk (restore k tmp) 9)))
                       (do (if (= st 9) (say "disk: none (the world is not kept)")
                             (do (say "disk: ") (say-num (/ (get (. k nt) 602) 2048)) (say " MiB")
@@ -4669,15 +4875,13 @@
                                   (do (say ", snapshot ") (say-num (get (. k nt) 603)) (say " taken back: ") (say-num (get (. k g) 9)) (say " bytes of session")
                                       (if (= st 2) (say ", compiled again on this library") ()))))))
                           (os-put 10)
-                          (jour-init k tmp (get (. k nt) 715) (get (. k nt) 716))
+                          (jour-init k tmp (get (. k nt) 715) (get (. k nt) 716)) (jour-grow k)
                           (disk-model k tmp)
                           (serv-held k tmp)
                           ; the services are started by the scheduler (serv-tick)
                           (let ((sf (serv-file k tmp))) (if (= (file-len k sf) 0) () (do (set-at (. k g) 18 1) (say "services: /services.ki, ") (say-num (file-len k sf)) (say " bytes, starting") (os-put 10))))
                           (if (= st 2)
-                            (let ((j (job-new k 1 true)) (n (get (. k g) 9)))
-                              (do (set! (. k fg) j)
-                                (region h (let ((old (new-arr h (+ n 1) (the u8 0))) (src (new-arr h (+ (* n 2) 64) (the u8 0)))) (do (file-arr k (get (. k nt) 674) old n) (let ((m (eff-wide old n src))) (world-job k f j src m 1 tmp)))))))
+                            (sess-again k f 1 tmp)
                             (prompt k))
                           ; a slice of 10 ms: the timer of virt counts 10 000 000 times a second
-                          (sched k f tmp 100000)))))))))))))))))
+                          (sched k f tmp 100000))))))))))))))))))))))

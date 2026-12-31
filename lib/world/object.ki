@@ -26,7 +26,7 @@
 (publish (defn ob-find :doc "The record of the object o, 0 if there is none." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (o u64)) :out (r u64) :eff (div fs heap (err oom)) :body (region z (let ((k (new-arr z 16 (the u8 0)))) (let ((e (ob-key k 3 o 8))) (ob-get s m k e))))))
 (publish (defn ob-kind :doc "What the kind of number kn is, 0 if there is none." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (kn u64)) :out (r u64) :eff (div fs heap (err oom)) :body (region z (let ((k (new-arr z 16 (the u8 0)))) (let ((e (ob-key k 2 kn 4))) (ob-get s m k e))))))
 (publish (defn ob-kind-of :doc "The number of the kind named q[a..e), 0 if there is none." :rgn (g h a) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (q (& a (arr u8))) (a u64) (e u64)) :out (n u64) :eff (div fs heap (err oom))
-  :body (if (or (>= a e) (> (- e a) 60)) 0 (region z (let ((k (new-arr z 80 (the u8 0)))) (let ((r (let ((ke (put-arr k (put-b k 0 1) q a e))) (ob-get s m k ke)))) (st-w s m (if (= r 0) 0 (+ r 8)))))))))
+  :body (if (>= a e) 0 (region z (let ((k (new-arr z (+ 16 (- e a)) (the u8 0)))) (let ((r (let ((ke (put-arr k (put-b k 0 1) q a e))) (ob-get s m k ke)))) (st-w s m (if (= r 0) 0 (+ r 8)))))))))
 (publish (defn ob-of :doc "The object written in q[a..e) (person:17), there or not; 0 if it is none." :rgn (g h a) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (q (& a (arr u8))) (a u64) (e u64)) :out (o u64) :eff (div fs heap (err oom))
   :body (let ((c (loop ((c a)) (if (or (>= c e) (= (get q c) 58)) c (recur (+ c 1))))))
     (if (or (>= (+ c 1) e) (> (- e c) 13)) 0
@@ -294,7 +294,7 @@
       (let ((a (+ nm 1)) (e (js-end q nm n)))
         (if (not (name-ok q a e)) (do (set-at s 12 10) (say-no out "not a name (small letters, digits, - and _)" q a e))
           (region z
-            (let ((k (new-arr z 80 (the u8 0))) (had (ob-kind-of s m q a e)))
+            (let ((k (new-arr z (+ 16 (- e a)) (the u8 0))) (had (ob-kind-of s m q a e)))
               (let ((kn (if (!= had 0) had (let ((k1 (ob-key k 2 0 1)) (k2 (new-arr z 8 (the u8 0)))) (let ((ke (put-b k2 0 3)) (a0 (st-rank s m k 0 1))) (let ((a1 (st-rank s m k2 0 ke))) (+ 1 (- a1 (min2 a0 a1))))))))
                     (K (if (= had 0) 0 (ob-kind s m had))))
                 (let ((kb (st-w s m K)) (nf (st-w s m (if (= K 0) 0 (+ K 16)))))

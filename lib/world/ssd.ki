@@ -1,0 +1,380 @@
+;; ssd.ki: big files (models, tables) on a disk at NVMe, read by a program from the disk itself, at the speed of the disk. x86-64, and only in an image made with HW=1.
+;; The kernel sets the disk going and gives programs up to four queues (drivers/nvme.ki, nv-share); each is for one process at a time, q is its number, 1 to (ssd-queues).
+;;   (ssd-list)                                              what is there
+;;   (let ((l (ssd-at 1 "a.bin"))) (ssd-get 1 l 0 b 0 n))    its first n bytes into b
+;;   (service store (ssd-serve 8090))                        takes files over the network: tools/store.py
+;;   (ssd-wget "https://example.com/a.bin" "a.bin")          one from the web, straight to the disk
+;; The store is the part of the disk (GPT) that begins with "kistore1". Its first MiB holds a list of the files, from sector 8 on: 128 bytes for each: 96 of the name, the first sector in
+;; the store, the bytes, the state (0 none, 1 on its way, 2 whole, 3 here is the next list, 4 more of a name, 5 on its way from the web: ssd-wget goes on with it), and, + 1, the place in this list where the name goes on. The last of the 8160
+;; places of a list is for the next one, a MiB anywhere in the store. A file is one piece, at a multiple of 1 MiB. Who changes the lists, or uses queue 2, has the lock of ssd-hold meanwhile.
+(publish (defn ssd-mem :doc "The memory the programs share with the disk: drivers/nvme.ki, nv-share, says what is where." :in () :out (a u64) :eff (fs) :body (+% (hw-ram) 58720256)))
+(publish (defn ssd-w :doc "The word at byte i of ssd-mem." :in ((i u64)) :out (v u64) :eff (dev fs) :body (pr64 (+% (ssd-mem) i))))
+(publish (defn ssd-queues :doc "How many queues the disk has for programs; 0 if there is no disk at NVMe." :in () :out (n u64) :eff (dev fs) :body (if (= (hw-ram) 0) 0 (if (= (ssd-w 25632) 0) 0 (ssd-w 25648)))))
+(publish (defn ssd-up :doc "Is there a store?" :in () :out (ok bool) :eff (dev fs) :body (if (= (ssd-queues) 0) false (= (ssd-w 25600) 3559376903526902123))))
+(publish (defn ssd-first :doc "The first sector of the store." :in () :out (l u64) :eff (dev fs) :body (ssd-w 25608)))
+(publish (defn ssd-buf :doc "The 1 MiB of who has queue q." :in ((q u64)) :out (a u64) :eff (fs) :body (+% (ssd-mem) (*% 1048576 q))))
+(publish (defn hw-in :doc "The n bytes at the real address p into b from at on, 8 at a time." :rgn (g) :in ((b (&! g (arr u8))) (at u64) (p u64) (n u64)) :out (u unit) :eff (dev div)
+  :body (let ((w (shr n 3)))
+    (do (slice-as u64 b at w to (loop ((i (the u64 0))) (if (>= i w) () (do (set-at to i (pr64 (+% p (*% 8 i)))) (recur (+ i 1))))))
+        (loop ((i (*% 8 w))) (if (>= i n) () (do (set-at b (+ at i) (cast% u8 (pr8 (+% p i)))) (recur (+ i 1)))))))))
+(publish (defn hw-out :doc "The first n bytes of b to the real address p, 8 at a time." :rgn (g) :in ((b (& g (arr u8))) (p u64) (n u64)) :out (u unit) :eff (dev div)
+  :body (let ((w (shr n 3)))
+    (do (loop ((i (the u64 0))) (if (>= i w) () (do (pw64 (+% p (*% 8 i)) (get-u64 b (* 8 i))) (recur (+ i 1)))))
+        (loop ((i (*% 8 w))) (if (>= i n) () (do (pw8 (+% p i) (cast u64 (get b i))) (recur (+ i 1)))))))))
+(publish (defn ssd-may? :doc "May the order op be given for cnt sectors from lba? Reading (2) anywhere; writing (1) only in the store; 0: what was written is on the disk for good." :in ((op u64) (lba u64) (cnt u64)) :out (y bool) :eff (dev fs)
+  :body (or (= op 2) (if (not (ssd-up)) false (or (= op 0) (and (= op 1) (and (>= lba (ssd-first)) (<= (+% lba cnt) (ssd-w 25616)))))))))
+(publish (defn ssd-cmd
+  :doc "One order (ssd-go gives them) by queue q; waits for the answer: its status, 0 is good, 2^32 there was none in 10 s, 2^32 + 1 it may not be given. If the kernel sets the disk going anew meanwhile (an update, the machine was off), it is given again."
+  :in ((q u64) (op u64) (lba u64) (cnt u64) (p1 u64) (p2 u64)) :out (st u64) :eff (dev fs div)
+  :body (if (or (= q 0) (or (> q (ssd-queues)) (not (ssd-may? op lba cnt)))) 4294967297
+    (let ((mm (ssd-mem)))
+      (loop ()
+        (let ((new (pr64 (+% mm 25640))) (st (+% mm (+% 24576 (*% 32 q)))) (b (pr64 (+% mm 25624))) (sh (+% 2 (bit-and (pr64 (+% mm 25656)) 15))))
+          (let ((t (bit-and (pr64 st) 63)))
+            (let ((e (+% mm (+% 65536 (+% (*% 8192 q) (*% 64 t))))) (t2 (bit-and (+% t 1) 63)))
+              (do (loop ((i (the u64 0))) (if (>= i 8) () (do (pw64 (+% e (*% 8 i)) 0) (recur (+ i 1)))))
+                  (pw32 e (bit-or op (shl t 16))) (pw32 (+% e 4) 1) (pw64 (+% e 24) p1) (pw64 (+% e 32) p2)
+                  (if (= op 0) () (do (pw32 (+% e 40) (bit-and lba 4294967295)) (pw32 (+% e 44) (shr lba 32)) (pw32 (+% e 48) (bit-and (-% cnt 1) 65535))))
+                  (pw64 st t2) (pw32 (+% b (+% 4096 (shl (*% 2 q) sh))) t2)
+                  (let ((r (let ((t0 (dev-time)))
+                             ; an answer to an order before this one, that came too late, is passed over
+                             (loop ((h (bit-and (pr64 (+% st 8)) 63)) (ph (pr64 (+% st 16))))
+                               (let ((w (pr32 (+% mm (+% 69644 (+% (*% 8192 q) (*% 16 h)))))))
+                                 (if (!= (pr64 (+% mm 25640)) new) 4294967298
+                                   (if (= (bit-and (shr w 16) 1) ph)
+                                     (let ((h2 (bit-and (+% h 1) 63))) (let ((p2 (if (= h2 0) (bit-xor ph 1) ph))) (do (pw64 (+% st 8) h2) (pw64 (+% st 16) p2) (pw32 (+% b (+% 4096 (shl (+% (*% 2 q) 1) sh))) h2) (if (= (bit-and w 65535) t) (shr w 17) (recur h2 p2)))))
+                                     (if (> (-% (dev-time) t0) 100000000) 4294967296 (recur h ph)))))))))
+                    (if (= r 4294967298) (recur) r)))))))))))
+(publish (defn ssd-go :doc "Read (op 2) or write (1) cnt sectors of 512 bytes from sector lba of the disk, by queue q, to or from the real address a (memory in one piece: ssd-buf). 0 is good." :in ((q u64) (op u64) (lba u64) (cnt u64) (a u64)) :out (st u64) :eff (dev fs div)
+  :body (let ((l (+% (ssd-mem) (+% 32768 (*% 4096 q)))))
+    (loop ((k (the u64 0)))
+      (if (>= k cnt) 0
+        (let ((c (min2 256 (- cnt k))) (at (+% a (*% 512 k))))
+          (let ((p (bit-and at 18446744073709547520)))
+            (let ((np (shr (+% (+% (-% at p) (*% 512 c)) 4095) 12)))
+              (if (or (= q 0) (> q 4)) 4294967297
+                (do (loop ((i (the u64 1))) (if (>= i np) () (do (pw64 (+% l (*% 8 (- i 1))) (+% p (*% 4096 i))) (recur (+ i 1)))))
+                    (let ((st (ssd-cmd q op (+% lba k) c at (if (= np 1) 0 (if (= np 2) (+% p 4096) l))))) (if (= st 0) (recur (+ k c)) st))))))))))))
+(publish (defn ssd-sync :doc "What was written is on the disk for good. Is it?" :in ((q u64)) :out (ok bool) :eff (dev fs div) :body (= (ssd-cmd q 0 0 0 0 0) 0)))
+
+;; the lists: l is the first sector of a list in the store (0: the first), i a place in it; both in one number, l * 8192 + i; 2^64 - 1: none
+(publish (defn ssd-ent :doc "Where place i of the list in the buffer of queue q is." :in ((q u64) (i u64)) :out (a u64) :eff (fs) :body (+% (ssd-buf q) (*% 128 i))))
+(publish (defn ssd-in :doc "The list l into the buffer of queue q." :in ((q u64) (l u64)) :out (ok bool) :eff (dev fs div) :body (= (ssd-go q 2 (+% (ssd-first) (+% l 8)) 2040 (ssd-buf q)) 0)))
+(publish (defn ssd-out :doc "The sector with place i of the list l goes from the buffer to the disk." :in ((q u64) (l u64) (i u64)) :out (ok bool) :eff (dev fs div) :body (= (ssd-go q 1 (+% (ssd-first) (+% (+% l 8) (/ i 4))) 1 (+% (ssd-buf q) (*% 512 (/ i 4)))) 0)))
+(publish (defn ssd-next :doc "The list after the one in the buffer, 0 if there is none." :in ((q u64)) :out (l u64) :eff (dev fs) :body (let ((x (ssd-ent q 8159))) (if (= (pr64 (+% x 112)) 3) (pr64 (+% x 96)) 0))))
+(publish (defn ssd-part :doc "Is part k (96 bytes) of the name nm what place x holds, and is there more of it if there is to be?" :rgn (a) :in ((x u64) (nm (& a str)) (k u64)) :out (y bool) :eff (dev div)
+  :body (if (!= (= (pr64 (+% x 120)) 0) (<= (len nm) (+% (*% 96 k) 96))) false
+    (loop ((j (the u64 0))) (if (>= j 96) true (let ((i (+% (*% 96 k) j))) (if (= (pr8 (+% x j)) (if (< i (len nm)) (cast u64 (get nm i)) 0)) (recur (+ j 1)) false)))))))
+(publish (defn ssd-name? :doc "Has the file at place i of the list in the buffer the name nm?" :rgn (a) :in ((q u64) (i u64) (nm (& a str))) :out (y bool) :eff (dev fs div)
+  :body (loop ((i i) (k (the u64 0)))
+    (if (or (>= i 8159) (not (ssd-part (ssd-ent q i) nm k))) false
+      (let ((z (pr64 (+% (ssd-ent q i) 120)))) (if (= z 0) true (if (> k 8160) false (recur (-% z 1) (+ k 1)))))))))
+(publish (defn ssd-hold :doc "The lock of the store: who has it alone changes the lists and uses queue 2. Until (os-close g), g what this gives, or until the program ends. It is had for a moment only, never while something is waited for." :in () :out (g u64) :eff (fs div)
+  :body (let ((g (os-open (arr-of u8 47 115 115 100 46 108 111 99 107 0) 66 420))) (loop () (if (or (> g 1000000) (= (os-lock g) 0)) g (let ((z (os-nap 0 200000))) (recur)))))))
+(publish (defn ssd-find :doc "The place of the file nm (whole: only if all of it is there), 2^64 - 1 if it is not there; the list it is in is in the buffer of queue q then." :rgn (a) :in ((q u64) (nm (& a str)) (whole bool)) :out (id u64) :eff (dev fs div)
+  :body (if whole (ssd-seek q nm 2 2 2) (ssd-seek q nm 2 1 5))))
+(publish (defn ssd-seek :doc "ssd-find for a file in one of the states s1, s2, s3." :rgn (a) :in ((q u64) (nm (& a str)) (s1 u64) (s2 u64) (s3 u64)) :out (id u64) :eff (dev fs div)
+  :body (if (or (= (len nm) 0) (not (ssd-up))) 18446744073709551615
+    (loop ((l (the u64 0)))
+      (if (not (ssd-in q l)) 18446744073709551615
+        (let ((i (loop ((i (the u64 0))) (if (>= i 8159) i (let ((s (pr64 (+% (ssd-ent q i) 112)))) (if (and (or (= s s1) (or (= s s2) (= s s3))) (ssd-name? q i nm)) i (recur (+ i 1))))))))
+          (if (< i 8159) (+% (*% l 8192) i)
+            (let ((n (ssd-next q))) (if (= n 0) 18446744073709551615 (recur n))))))))))
+(publish (defn ssd-at :doc "Where the file nm begins on the disk, its first sector for ssd-go; 0 if it is not there whole." :rgn (a) :in ((q u64) (nm (& a str))) :out (l u64) :eff (dev fs div)
+  :body (let ((d (ssd-find q nm true))) (if (= d 18446744073709551615) 0 (+% (ssd-first) (pr64 (+% (ssd-ent q (mod d 8192)) 96)))))))
+(publish (defn ssd-len :doc "The bytes of the file nm, 0 if it is not there whole." :rgn (a) :in ((q u64) (nm (& a str))) :out (n u64) :eff (dev fs div)
+  :body (let ((d (ssd-find q nm true))) (if (= d 18446744073709551615) 0 (pr64 (+% (ssd-ent q (mod d 8192)) 104))))))
+(publish (defn ssd-get :doc "n bytes from byte off of the file that begins at sector l (ssd-at) into b from bat, by queue q: did they come? What lies behind the file is not looked at: off + n is not to be more than ssd-len." :rgn (g) :in ((q u64) (l u64) (off u64) (b (&! g (arr u8))) (bat u64) (n u64)) :out (ok bool) :eff (dev fs div)
+  :body (if (or (> bat (len b)) (> n (-% (len b) bat))) false
+    (loop ((k (the u64 0)))
+      (if (>= k n) true
+        (let ((o (+% off k)) (bf (ssd-buf q)))
+          (let ((s (mod o 512)))
+            (let ((m (min2 (-% 1048576 s) (- n k))))
+              (if (!= (ssd-go q 2 (+% l (/ o 512)) (/ (+% (+% s m) 511) 512) bf) 0) false
+                (do (hw-in b (+ bat k) (+% bf s) m)
+                    (recur (+ k m))))))))))))
+(publish (defn ssd-mib :doc "How many MiB of the store n bytes take." :in ((n u64)) :out (m u64) :eff () :body (shr (+% n 1048575) 20)))
+(publish (defn ssd-room :doc "The first multiple of 2048 sectors of the store from which n bytes are free; 0 if there is none." :in ((q u64) (n u64)) :out (l u64) :eff (dev fs div)
+  :body (let ((ns (*% 2048 (ssd-mib n))) (all (-% (ssd-w 25616) (ssd-first))))
+    ; every list is looked at; if something in one lay in the way, all of them once more from behind it
+    (loop ((at (the u64 2048)) (l (the u64 0)) (moved false))
+      (if (or (> ns all) (> at (-% all ns))) 0
+        (if (not (ssd-in q l)) 0
+          (let ((to (loop ((i (the u64 0)) (at at))
+                      (if (>= i 8160) at
+                        (let ((x (ssd-ent q i)))
+                          (let ((s (pr64 (+% x 96))) (st (pr64 (+% x 112))))
+                            (let ((z (+% s (*% 2048 (ssd-mib (pr64 (+% x 104)))))))
+                              (if (and (and (> st 0) (!= st 4)) (and (< s (+% at ns)) (< at z))) (recur 0 z) (recur (+ i 1) at)))))))) 
+                (nx (ssd-next q)))
+            (let ((m (or moved (!= to at)))) (if (!= nx 0) (recur to nx m) (if m (recur to 0 false) to))))))))))
+(publish (defn ssd-new-list :doc "The list l, the last, in the buffer, gets one after it: its first sector, 0 if there is no room." :in ((q u64) (l u64)) :out (n u64) :eff (dev fs div)
+  :body (let ((at (ssd-room q 1048576)) (b (ssd-buf q)))
+    (if (= at 0) 0 (do
+      (loop ((i (the u64 0))) (if (>= i 1048576) () (do (pw64 (+% b i) 0) (recur (+ i 8)))))
+      (if (or (!= (ssd-go q 1 (+% (ssd-first) at) 2048 b) 0) (not (ssd-sync q))) 0
+        (if (not (ssd-in q l)) 0
+          (let ((x (ssd-ent q 8159)))
+            (if (!= (pr64 (+% x 112)) 0) 0 (do
+              (pw64 (+% x 96) at) (pw64 (+% x 104) 1048576) (pw64 (+% x 112) 3) (pw64 (+% x 120) 0)
+              (if (and (ssd-out q l 8159) (ssd-sync q)) at 0)))))))))))
+(publish (defn ssd-parts :doc "How many places a name of n bytes takes." :in ((n u64)) :out (p u64) :eff (div) :body (if (< n 97) 1 (/ (+% n 95) 96))))
+(publish (defn ssd-list-for :doc "A list with p free places, in the buffer then; a new one is made if there is none. 2^64 - 1: there is no room." :in ((q u64) (p u64)) :out (l u64) :eff (dev fs div)
+  :body (if (> p 8159) 18446744073709551615
+    (loop ((l (the u64 0)))
+      (if (not (ssd-in q l)) 18446744073709551615
+        (let ((c (loop ((i (the u64 0)) (c (the u64 0))) (if (or (>= i 8159) (>= c p)) c (recur (+ i 1) (if (= (pr64 (+% (ssd-ent q i) 112)) 0) (+ c 1) c))))) (nx (ssd-next q)))
+          (if (>= c p) l
+            (if (!= nx 0) (recur nx)
+              (let ((n (ssd-new-list q l))) (if (= n 0) 18446744073709551615 (recur n)))))))))))
+(publish (defn ssd-add :doc "The file nm, n bytes from sector at of the store, is on its way: its place, 2^64 - 1 if there is none. The parts of its name are written before the first of them. Before at is looked for (ssd-room) there must be a list with places for it (ssd-list-for): a new list takes room too." :rgn (a) :in ((q u64) (nm (& a str)) (at u64) (n u64)) :out (id u64) :eff (dev fs div)
+  :body (let ((p (ssd-parts (len nm)))) (let ((l (ssd-list-for q p)))
+    (if (= l 18446744073709551615) l
+      (loop ((k p) (i (the u64 0)) (z (the u64 0)))
+        ; part k - 1 goes to the next free place from i on; z: where the one after it is, + 1
+        (if (= k 0) (if (ssd-sync q) (+% (*% l 8192) (-% z 1)) 18446744073709551615)
+          (if (>= i 8159) 18446744073709551615
+            (let ((x (ssd-ent q i)) (f (= k 1)))
+              (if (!= (pr64 (+% x 112)) 0) (recur k (+ i 1) z)
+                (do (loop ((j (the u64 0))) (if (>= j 96) () (let ((o (+% (*% 96 (-% k 1)) j))) (do (pw8 (+% x j) (if (< o (len nm)) (cast u64 (get nm o)) 0)) (recur (+ j 1))))))
+                    (pw64 (+% x 96) (if f at 0)) (pw64 (+% x 104) (if f n 0)) (pw64 (+% x 112) (if f 1 4)) (pw64 (+% x 120) z)
+                    (if (and f (> p 1)) (let ((s (ssd-sync q))) ()) ())
+                    (if (ssd-out q l i) (recur (-% k 1) (+ i 1) (+% i 1)) 18446744073709551615))))))))))))
+(publish (defn ssd-free :doc "The file at place i of the list l, in the buffer, is no more: its place first, then those with more of its name." :in ((q u64) (l u64) (i u64)) :out (ok bool) :eff (dev fs div)
+  :body (loop ((i i) (left (the u64 8160)))
+    (if (or (>= i 8159) (= left 0)) false
+      (let ((x (ssd-ent q i))) (let ((z (pr64 (+% x 120))))
+        (do (pw64 (+% x 112) 0) (pw64 (+% x 120) 0)
+            (if (not (ssd-out q l i)) false (if (= z 0) (ssd-sync q) (recur (-% z 1) (- left 1)))))))))))
+(publish (defn ssd-rm :doc "The file nm is no more in the store. Was it there?" :rgn (a) :in ((q u64) (nm (& a str))) :out (y bool) :eff (dev fs div)
+  :body (let ((g (ssd-hold))) (let ((y (let ((d (ssd-find q nm false))) (if (= d 18446744073709551615) false (ssd-free q (/ d 8192) (mod d 8192)))))) (do (os-close g) y)))))
+(publish (defn ssd-done :doc "The file nm at place d, on its way until now, is there whole, n bytes; then the one of that name before it is let go. By queue 2, under ssd-hold." :rgn (a) :in ((nm (& a str)) (d u64) (n u64)) :out (ok bool) :eff (dev fs div)
+  :body (let ((was (ssd-find 2 nm true)) (l (/ d 8192)) (i (mod d 8192)))
+    (if (or (not (ssd-sync 2)) (not (ssd-in 2 l))) false
+      (let ((x (ssd-ent 2 i)))
+        (if (and (!= (pr64 (+% x 112)) 1) (!= (pr64 (+% x 112)) 5)) false
+          (do (pw64 (+% x 104) n) (pw64 (+% x 112) 2)
+              (if (not (and (ssd-out 2 l i) (ssd-sync 2))) false
+                (if (= was 18446744073709551615) true (if (ssd-in 2 (/ was 8192)) (ssd-free 2 (/ was 8192) (mod was 8192)) false))))))))))
+(publish (defn ssd-tidy :doc "What came only in part is let go: its room is free again, and so is the place of a name whose file is gone. Only who takes files for the store does this, between two of them." :in ((q u64)) :out (u unit) :eff (dev fs div)
+  :body (loop ((l (the u64 0)))
+    (if (not (ssd-in q l)) ()
+      (do (loop ((i (the u64 0))) (if (>= i 8159) () (do (if (= (pr64 (+% (ssd-ent q i) 112)) 1) (let ((z (ssd-free q l i))) ()) ()) (recur (+ i 1)))))
+          (loop ((i (the u64 0))) (if (>= i 8159) () (do
+            (if (and (= (pr64 (+% (ssd-ent q i) 112)) 4)
+                     (loop ((j (the u64 0))) (if (>= j 8159) true (if (and (!= (pr64 (+% (ssd-ent q j) 112)) 0) (= (pr64 (+% (ssd-ent q j) 120)) (+ i 1))) false (recur (+ j 1))))))
+                (let ((z (ssd-free q l i))) ()) ())
+            (recur (+ i 1)))))
+          (let ((n (ssd-next q))) (if (= n 0) () (recur n))))))))
+(publish (defn ssd-list :doc "Say what is in the store: each file and its bytes, then how much is free." :in () :out (r u64) :eff (io dev fs div)
+  :body (if (not (ssd-up)) (do (say "no store") (os-put 10) 1)
+    (loop ((l (the u64 0)) (used (the u64 1)))
+      (if (not (ssd-in 1 l)) (do (say "the disk failed") (os-put 10) 2)
+        (let ((u (loop ((i (the u64 0)) (used used))
+                   (if (>= i 8160) used
+                     (let ((x (ssd-ent 1 i))) (let ((s (pr64 (+% x 112))) (n (pr64 (+% x 104))))
+                       (if (or (= s 0) (= s 4)) (recur (+ i 1) used)
+                         (do (if (= s 3) ()
+                               (do (loop ((i i) (left (the u64 8160)))
+                                     (let ((x (ssd-ent 1 i)))
+                                       (do (loop ((j (the u64 0))) (if (>= j 96) () (let ((c (pr8 (+% x j)))) (if (= c 0) () (do (os-put c) (recur (+ j 1)))))))
+                                           (let ((z (pr64 (+% x 120)))) (if (or (= z 0) (or (> z 8159) (= left 0))) () (recur (-% z 1) (- left 1)))))))
+                                   (say "  ") (say-num n) (say " bytes") (if (= s 2) () (say (if (= s 5) " set aside, not whole: the same (ssd-wget ...) goes on with it" ", not whole"))) (os-put 10)))
+                             (recur (+ i 1) (+% used (ssd-mib n))))))))) )
+              (n (ssd-next 1)))
+          (if (!= n 0) (recur n u)
+            (let ((all (/ (-% (ssd-w 25616) (ssd-first)) 2048))) (do (say "free, MiB: ") (say-num (-% all (min2 u all))) (os-put 10) 0)))))))))
+(publish (defn ssd-take
+  :doc "One file from the connection c (ssd-serve), by queue 2: 512 bytes first: the token of the owner (0-ended), at 200 the name (96, 0-ended), at 296 how many bytes, at 304 how long the name is if it is longer than 95 bytes: then it comes next; then the bytes. The answer is a line: ok, or why not. One of that name that is there stays until the new one is whole."
+  :rgn (g) :in ((c u64) (b (&! g (arr u8)))) :out (u unit) :eff (io dev div fs heap (err oom))
+  :body (region r
+    (let ((o (new-arr r (much) (the u8 0))) (say-c (new-arr r 128 (the u8 0))))
+      (let ((h (ssd-read c b 512)))
+        (let ((tn (loop ((i (the u64 0))) (if (or (>= i 200) (= (get b i) 0)) i (recur (+ i 1)))))
+              (nn (loop ((i (the u64 0))) (if (or (>= i 95) (= (get b (+ 200 i)) 0)) i (recur (+ i 1)))))
+              (n (le64 b 296)) (long (le64 b 304)))
+          (let ((why (if (< h 512) (the u64 6)
+                       (if (let ((m (door-who b 0 tn o))) (or (= m 0) (!= (door-star o m) 2))) 2
+                         (if (or (= n 0) (or (> long 783264) (not (ssd-up)))) 3
+                           (let ((big (new-arr r (+ (if (= long 0) nn long) 1) (the u8 0))))
+                             (if (if (= long 0) (do (loop ((i (the u64 0))) (if (>= i nn) () (do (set-at big i (get b (+ 200 i))) (recur (+ i 1))))) (= nn 0)) (< (ssd-read c big long) long)) 3
+                               (let ((name (text-part r big 0 (if (= long 0) nn long))))
+                                 (let ((g (ssd-hold)))
+                                     (let ((l (do (ssd-tidy 2) (if (= (ssd-list-for 2 (ssd-parts (len name))) 18446744073709551615) 0 (ssd-room 2 n)))))      ; the list first: a new one takes room too
+                                       (let ((d (let ((d (if (= l 0) 18446744073709551615 (ssd-add 2 name l n)))) (do (os-close g) d))))
+                                         (if (= d 18446744073709551615) 4
+                                           (if (< (ssd-fill c b (+% (ssd-first) l) n) n) 6
+                                             (let ((g (ssd-hold))) (let ((ok (ssd-done name d n))) (do (os-close g) (the u64 (if ok 0 5))))))))))))))))))
+            (let ((e (put-s say-c 0 (if (= why 0) "ok\n" (if (= why 2) "the token is not the owner's\n" (if (= why 3) "no name, no bytes, or no store\n" (if (= why 4) "no room in the store\n" (if (= why 5) "the disk failed\n" "it did not come whole\n"))))))))
+              (let ((z (write-all c say-c e))) ())))))))))
+(publish (defn ssd-read :doc "n bytes from the connection c into b: how many came." :rgn (g) :in ((c u64) (b (&! g (arr u8))) (n u64)) :out (k u64) :eff (fs div)
+  :body (loop ((k (the u64 0))) (if (>= k n) k (let ((m (os-read c b k (- n k)))) (if (or (= m 0) (> m n)) k (recur (+ k m))))))))
+(publish (defn ssd-fill :doc "n bytes from the connection c to the disk from sector at on, by queue 2: how many got there." :rgn (g) :in ((c u64) (b (&! g (arr u8))) (at u64) (n u64)) :out (k u64) :eff (dev fs div)
+  :body (let ((bf (ssd-buf 2)))
+    (loop ((k (the u64 0)))
+      (if (>= k n) k
+        (let ((want (min2 (min2 1048576 (len b)) (- n k))))
+          (if (or (= want 0) (< (ssd-read c b want) want)) k
+            (let ((g (ssd-hold))) (do (hw-out b bf want)
+                (let ((ok (= (ssd-go 2 1 (+% at (/ k 512)) (/ (+% want 511) 512) bf) 0))) (do (os-close g) (if ok (recur (+ k want)) k))))))))))))
+(publish (defn ssd-serve :doc "The service that takes files for the store at port." :in ((port u64)) :out (r u64) :eff (io dev div fs heap (err oom))
+  :body (region r (let ((b (new-arr r 1048576 (the u8 0))) (p (new-arr r 64 (the u8 0))))
+    (do (let ((ls (let ((e (put-n p (put-s p 0 "/net/listen/") port))) (os-open p 0 0)))) ())
+      (loop () (let ((c (http-accept port))) (if (> c 1000000) 1 (do (ssd-take c b) (os-close c) (recur))))))))))
+
+; ---- from the web to the store: (ssd-wget URL NAME)
+; What came only in part has the state 5 and a MiB more behind it, that says how far it is: 0 "kipart01", 8 all the bytes, 16 how many of them are on the disk for good, 24 who fetches it (a number of its own: who comes later has it,
+; the one before sees that and ends), 32 what the server knows this very file by (1 its ETag, 2 its date, 0 nothing), 40 how long that is, from 64 on that.
+; st: 0 the place in the lists (2^64 - 1 none), 1 the first sector in the store, 2 all the bytes, 3 how many are there, 4 who, 5 what v is (32 above), 6 how long v is
+
+(publish (defn ssd-note :doc "The sector of the store with what is known of a file of n bytes at sector at that is on its way." :in ((at u64) (n u64)) :out (l u64) :eff (dev fs) :body (+% (ssd-first) (+% at (*% 2048 (ssd-mib n))))))
+(publish (defn ssd-ours :doc "Is the file of st still there, on its way, and ours? Its note (the first sector) is in the buffer of queue 2 then. Under ssd-hold." :rgn (s) :in ((st (& s (arr u64)))) :out (y bool) :eff (dev fs div) :pre (>= (len st) 8)
+  :body (let ((d (get st 0)) (b (ssd-buf 2)))
+    (if (= d 18446744073709551615) false
+      (let ((i (mod d 8192)))
+        (if (!= (ssd-go 2 2 (+% (ssd-first) (+% (+% (/ d 8192) 8) (/ i 4))) 1 b) 0) false
+          (let ((x (+% b (*% 128 (mod i 4)))))
+            (if (or (!= (pr64 (+% x 112)) 5) (!= (pr64 (+% x 96)) (get st 1))) false
+              (if (!= (ssd-go 2 2 (ssd-note (get st 1) (get st 2)) 1 b) 0) false
+                (and (= (pr64 b) 3544460941350431083) (= (pr64 (+% b 24)) (get st 4))))))))))))
+(publish (defn ssd-far :doc "What came until now is on the disk for good, and the note says so. Did it go? Under ssd-hold, after ssd-ours." :rgn (s) :in ((st (& s (arr u64)))) :out (ok bool) :eff (dev fs div) :pre (>= (len st) 8)
+  :body (if (not (ssd-sync 2)) false (do (pw64 (+% (ssd-buf 2) 16) (get st 3)) (= (ssd-go 2 1 (ssd-note (get st 1) (get st 2)) 1 (ssd-buf 2)) 0)))))
+(publish (defn ssd-more :doc "The next k bytes of the file of st, b[0..k), to the disk (k is 1 MiB but at the end); 0: only what is there is noted. 0 is good, 5 the disk failed, 7 the file is not ours any more." :rgn (s b) :in ((st (&! s (arr u64))) (b (& b (arr u8))) (k u64)) :out (why u64) :eff (dev fs div) :pre (>= (len st) 8)
+  :body (let ((g (ssd-hold)) (bf (ssd-buf 2)) (at (get st 3)))
+    (let ((why (if (not (ssd-ours st)) (the u64 7)
+                 ; every 64 MiB, and when the connection was lost
+                 (if (if (or (= k 0) (= (mod at 67108864) 0)) (not (ssd-far st)) false) 5
+                   (if (or (= k 0) (or (> k 1048576) (> k (len b)))) 0
+                     (do (hw-out b bf k)
+                         (if (!= (ssd-go 2 1 (+% (ssd-first) (+% (get st 1) (/ at 512))) (/ (+% k 511) 512) bf) 0) 5 (do (set-at st 3 (+% at k)) 0))))))))
+      (do (os-close g) why)))))
+(publish (defn ssd-part-of :doc "What there is of the file nm from a time before into st, and v; it is ours now. Nothing: st 0 is 2^64 - 1, st 3 is 0." :rgn (a s v) :in ((nm (& a str)) (st (&! s (arr u64))) (v (&! v (arr u8)))) :out (u unit) :eff (dev fs div) :pre (>= (len st) 8)
+  :body (let ((g (ssd-hold)) (b (ssd-buf 2)))
+    (do
+      (set-at st 0 18446744073709551615) (set-at st 3 0) (set-at st 5 0) (set-at st 6 0)
+      (let ((d (ssd-seek 2 nm 5 5 5)))
+        (if (= d 18446744073709551615) ()
+          (let ((x (ssd-ent 2 (mod d 8192))))
+            (let ((at (pr64 (+% x 96))) (z (shr (pr64 (+% x 104)) 9)))
+              (if (or (< z 2048) (!= (ssd-go 2 2 (+% (ssd-first) (+% at (-% z 2048))) 2048 b) 0)) ()
+                (let ((n (pr64 (+% b 8))) (l (pr64 (+% b 40))))
+                  (if (or (!= (pr64 b) 3544460941350431083) (or (!= (*% 2048 (+% (ssd-mib n) 1)) z) (or (> (pr64 (+% b 16)) n) (or (> l 1048512) (> l (len v)))))) ()
+                    (do (pw64 (+% b 24) (get st 4))
+                        (if (!= (ssd-go 2 1 (+% (ssd-first) (+% at (-% z 2048))) 1 b) 0) ()
+                          (do (set-at st 0 d) (set-at st 1 at) (set-at st 2 n) (set-at st 3 (*% 1048576 (shr (pr64 (+% b 16)) 20))) (set-at st 5 (pr64 (+% b 32))) (set-at st 6 l)
+                              (loop ((i (the u64 0))) (if (or (>= i l) (>= i (len v))) () (do (set-at v i (cast% u8 (pr8 (+% (+% b 64) i)))) (recur (+ i 1)))))))))))))))
+      (os-close g) ()))))
+(publish (defn ssd-begin :doc "Room for the file nm of st 2 bytes, on its way, ours, nothing of it there yet; what there was of it (st 0) is let go. 0 is good, 4 there is no room, 5 the disk failed." :rgn (a s v) :in ((nm (& a str)) (st (&! s (arr u64))) (v (& v (arr u8)))) :out (why u64) :eff (dev fs div) :pre (>= (len st) 8)
+  :body (let ((g (ssd-hold)) (b (ssd-buf 2)) (n (get st 2)) (all (*% 1048576 (+% (ssd-mib (get st 2)) 1))))
+    (let ((why (do
+        (loop () (let ((d (ssd-seek 2 nm 5 5 5))) (if (= d 18446744073709551615) () (if (ssd-free 2 (/ d 8192) (mod d 8192)) (recur) ()))))
+        (set-at st 0 18446744073709551615) (set-at st 3 0)
+        (let ((at (if (= (ssd-list-for 2 (ssd-parts (len nm))) 18446744073709551615) 0 (ssd-room 2 all))))
+          (if (= at 0) (the u64 4)
+            (let ((d (ssd-add 2 nm at all)))
+              (if (= d 18446744073709551615) 5
+                (do
+                  (loop ((i (the u64 0))) (if (>= i 1048576) () (do (pw64 (+% b i) 0) (recur (+ i 8)))))
+                  (pw64 b 3544460941350431083) (pw64 (+% b 8) n) (pw64 (+% b 24) (get st 4))
+                  (if (or (> (get st 6) 1048512) (> (get st 6) (len v))) ()
+                    (do (pw64 (+% b 32) (get st 5)) (pw64 (+% b 40) (get st 6))
+                        (loop ((i (the u64 0))) (if (or (>= i (get st 6)) (>= i (len v))) () (do (pw8 (+% (+% b 64) i) (cast u64 (get v i))) (recur (+ i 1)))))))
+                  (if (or (!= (ssd-go 2 1 (ssd-note at n) 2048 b) 0) (not (ssd-sync 2))) 5
+                    (if (not (ssd-in 2 (/ d 8192))) 5
+                      (do (pw64 (+% (ssd-ent 2 (mod d 8192)) 112) 5)
+                          (if (and (ssd-out 2 (/ d 8192) (mod d 8192)) (ssd-sync 2)) (do (set-at st 0 d) (set-at st 1 at) 0) 5)))))))))))) 
+      (do (os-close g) why)))))
+(publish (defn ssd-known :doc "What the server knows this file by, from the head hd of its answer, into v and st 5, 6: an ETag, if it is a strong one, else the date." :rgn (h s v) :in ((hd (& h str)) (st (&! s (arr u64))) (v (&! v (arr u8)))) :out (u unit) :eff (div) :pre (>= (len st) 8)
+  :body (let ((e0 (http-header hd (len hd) "etag")))
+    (let ((e (if (= e0 0) 0 (if (text-is-at hd e0 "\"") e0 0))))
+      (let ((a (if (= e 0) (http-header hd (len hd) "last-modified") e)))
+        (let ((l (if (= a 0) 0 (let ((z (http-value-end hd a (len hd)))) (if (> z a) (- z a) 0)))))
+          (if (or (= l 0) (or (> l 1048512) (> l (len v)))) (do (set-at st 5 0) (set-at st 6 0))
+            (do (loop ((i (the u64 0))) (if (or (>= i l) (or (>= i (len v)) (>= (+ a i) (len hd)))) () (do (set-at v i (get hd (+ a i))) (recur (+ i 1)))))
+                (set-at st 5 (if (= e 0) 2 1)) (set-at st 6 l)))))))))
+(publish (defn ssd-ask
+  :doc "Ask url once for what is not there yet of the file nm (st, v) and take what comes, by way of b (1 MiB). 0 all of it is there, 1 the connection was lost or the server is not well: to be asked again, 2 no such file, or its length is not told, 4 no room, 5 the disk failed, 7 another fetches it now. Raises https-fail."
+  :rgn (u a s v b) :in ((url (& u str)) (nm (& a str)) (st (&! s (arr u64))) (v (&! v (arr u8))) (b (&! b (arr u8)))) :out (why u64) :eff (io dev fs div heap (err oom) (err https-fail)) :pre (>= (len st) 8)
+  :body
+  (region r
+    (let on (and (!= (get st 0) 18446744073709551615) (and (> (get st 3) 0) (!= (get st 5) 0))))
+    (let ask (if (not on) ""
+      (do (let q (text-new r)) (text-add q "Range: bytes=") (text-add-u64 q (get st 3)) (text-add q "-\r\nIf-Range: ") (text-add q (text-part r v 0 (min2 (get st 6) (len v)))) (text-add q "\r\n") (text-done r q))))
+    (loop ((u (https-parse r url)) (hops (the u64 0)))
+      (let t (https-start r 0 120 "" (fetch-roots r) "GET" u ask ""))
+      (let a (try (https-head r t false) (catch (x https-fail) (do (tls-close t) (raise x)))))
+      (let code (deref (. a status)))
+      (let hd (deref (. a head)))
+      (let to (http-header hd (len hd) "location"))
+      (if (and (>= code 300) (< code 400) (!= to 0) (< hops 10))
+        (do
+          (tls-close t)
+          (let next (https-parse r (https-join r u (text-part r hd to (http-value-end hd to (len hd))))))
+          (when (and (deref (. u secure)) (not (deref (. next secure)))) (raise (https-fail 6 0)))
+          (recur next (+ hops 1)))
+        (do
+          (let n (if (= (deref (. a kind)) 0) (deref (. a left)) 0))
+          (let why (cond
+            ((or (>= code 500) (= code 429)) (the u64 1))
+            ; the rest of the very file whose beginning is there
+            ((and on (= code 206))
+              (do (let w (text-new r)) (text-add w "bytes ") (text-add-u64 w (get st 3)) (text-add w "-")
+                  (let c (http-header hd (len hd) "content-range"))
+                  (if (and (!= c 0) (and (text-is-at hd c (text-done r w)) (= n (-% (get st 2) (get st 3))))) (the u64 0) (do (set-at st 5 0) 1))))
+            ; the server does not like where we want to go on: from the beginning then
+            ((and on (= code 416)) (do (set-at st 5 0) (the u64 1)))
+            ((or (!= code 200) (= n 0)) (do (out-s "no file there, or its length is not told: status ") (out-n code) (os-put 10) (the u64 2)))
+            (else (do (set-at st 2 n) (ssd-known hd st v) (ssd-begin nm st v)))))
+          (let all (get st 2))
+          (let end (if (!= why 0) why
+            (loop ()
+              (let left (-% all (get st 3)))
+              (if (or (= left 0) (> left all)) 0
+                (do
+                  (let want (min2 left (min2 1048576 (len b))))
+                  (let k (loop ((k (the u64 0))) (if (>= k want) k (do (let m (try (https-read t a b k (- want k)) (catch (e https-fail) 0))) (if (= m 0) k (recur (+ k m)))))))
+                  (if (< k want) (do (let z (ssd-more st b 0)) (if (= z 0) 1 z))
+                    (do
+                      (let was (get st 3))
+                      (let z (ssd-more st b k))
+                      (if (!= z 0) z
+                        (do
+                          (let q (max2 1 (shr all 3)))
+                          (if (= (/ was q) (/ (get st 3) q)) () (do (out-n (shr (get st 3) 20)) (out-s " of ") (out-n (shr all 20)) (out-s " MiB\n")))
+                          (recur))))))))))
+          (tls-close t)
+          end))))))
+(publish (defn ssd-wget
+  :doc "The file at the URL url (http:// or https://, the server's certificate checked, redirects followed) into the store as name, straight to the disk: memory holds a MiB of it. If the connection is lost it goes on from there; the same command later goes on too, if the server can do that (else from the beginning). One of that name that is there stays until the new one is whole. 0 done, 1 no reply, or the connection was lost again and again, 2 no such file, or its length is not told, 3 no store, or no name, 4 no room, 5 the disk failed, 7 another fetches it now. (ssd-wget \"https://example.com/a.bin\" \"a.bin\")"
+  :rgn (a b) :in ((url (& a str)) (name (& b str))) :out (why u64) :eff (io dev fs div heap (err oom))
+  :body
+  (if (or (= (len name) 0) (or (not (ssd-up)) (< (ssd-queues) 2))) (do (out-s "no store, or no name\n") 3)
+    (region r
+      (let st (new-arr r 8 (the u64 0)))
+      (let v (new-arr r 1048576 (the u8 0)))
+      (let b (new-arr r 1048576 (the u8 0)))
+      (let t0 (os-clock))
+      (set-at st 4 (+% t0 1))
+      (ssd-part-of name st v)
+      (let had (get st 3))
+      (if (= had 0) () (do (out-s "goes on from ") (out-n (shr had 20)) (out-s " MiB\n")))
+      ; five times in a row without a byte more, and it ends
+      (let why (loop ((tries (the u64 0)))
+        (let was (get st 3))
+        (let w (try (ssd-ask url name st v b)
+          (catch (e https-fail) (match e ((https-fail why more) (if (or (= why 1) (or (= why 6) (or (= why 7) (and (= why 4) (>= more 500))))) (do (out-s "no reply: ") (out-n (+ (* 1000 why) more)) (os-put 10) (the u64 9)) 1))))))
+        (if (!= w 1) (if (= w 9) 1 w)
+          (do
+            (let n (if (> (get st 3) was) (the u64 0) (+ tries 1)))
+            (if (>= n 5) (do (out-s "the connection was lost, or nobody answers; what came stays, the same command goes on with it\n") 1)
+              (do (sleep-ms (shl (the u64 1000) n)) (recur n)))))))
+      (if (!= why 0) (do (out-s (if (= why 4) "no room in the store\n" (if (= why 5) "the disk failed\n" (if (= why 7) "another fetches it now, or it was let go\n" "")))) why)
+        (do
+          (let g (ssd-hold))
+          (let ok (if (ssd-ours st) (ssd-done name (get st 0) (get st 2)) false))
+          (os-close g)
+          (if (not ok) (do (out-s "the disk failed\n") 5)
+            (do
+              (out-n (get st 2)) (out-s " bytes, ") (out-n (/ (-% (get st 2) (min2 had (get st 2))) (+ 1 (* 1048 (/ (- (os-clock) t0) 1000000))))) (out-s " MiB a second\n")
+              0))))))))

@@ -74,6 +74,15 @@
                         (let ((y (if (and (not two) (if (and abc (!= (bit-and m0 8) 0)) (not sh) sh)) (kbd-key (+ i 128)) x)))
                           (do (kword! 15 m0)
                               (if (= y 0) (recur (- n 1)) (if (= y 10) 13 (if (and abc (!= (bit-and m0 4) 0)) (bit-and x 31) y))))))))))))))))))))))
+; ---- the world of the system before this one, given in memory (restart; hand-do below). Word 47 of what the loader tells is where it says so, a real address: "kihand01", 1 the sum of
+; the rest (hand-sum), 2 kd, 3 to 5 kword 12 to 14, 6 the memory for devices, 7 the time of the kernel, 8 the time of day, 9 the card of a program; from word 64 on the 1144 numbers of the kernel (world-nums)
+(publish (defn hand-sum :in ((h u64)) :out (s u64) :eff (dev) :total true
+  :body (loop ((i (the u64 2)) (s (the u64 1))) :dec ((- 1208 i)) (if (>= i 1208) s (recur (+ i 1) (let ((x (*% (bit-xor s (pr64 (+% h (*% 8 i)))) 11400714819323198485))) (bit-xor x (shr x 29))))))))
+(publish (defn hand-ok? :doc "Is a world given to a system whose window is at the real address r?" :in ((r u64)) :out (y bool) :eff (dev) :total true
+  :body (let ((h (info 47))) (if (= h 0) false (and (= (pr64 h) 3544443331983993195) (and (= (pr64 (+% h 8)) (hand-sum h)) (= (pr64 (+% h 16)) (-% r 3221225472))))))))
+(publish (defn info! :doc "Write word i of what the loader tells (40 to 47: x86/boot.py)." :in ((i u64) (v u64)) :out (u unit) :eff (dev) :total true :body (device d (u u64 (+% 1107300352 (*% 8 i))) (mmio-store u v))))
+(publish (defn masters-off :doc "No video card, nor one of Wi-Fi, that a program is the driver of reaches memory any more." :in () :out (u unit) :eff (dev div)
+  :body (loop ((i (the u64 0))) (if (>= i 24) () (let ((r (pci-find (if (< i 8) 768 (if (< i 16) 770 640)) 0 (mod i 8)))) (do (if (= r 0) () (pw16 (+% r 4) (bit-and (pr16 (+% r 4)) 65531))) (recur (+ i 1)))))))) 
 (publish (defn uart-init
   :doc "The window over the largest free piece of memory, on 1 GiB, all zero up to what the frames end at; into it what the loader brought (pack: \"kipack01\", how many, then of each where it goes, where it is in the pack, its bytes); the time."
   :in () :out (r unit) :eff (dev fs div heap (err oom))
@@ -82,12 +91,13 @@
       (let ((all (ram-free o)))
         (let ((r (* 1073741824 (/ (+ (get o 0) 1073741823) 1073741824))) (end (+ (get o 0) (get o 1))))
           (if (< end (+ r 805306368)) (halt "kios: no piece of memory large enough")
-            (let ((gib (min2 500 (/ (+ (- end r) 1073741823) 1073741824))) (rt (info 12)))
+            (let ((gib (min2 500 (/ (+ (- end r) 1073741823) 1073741824))) (rt (info 12)) (hand (hand-ok? r)))
               (do
+                (if (or hand (= (info 47) 0)) () (do (info! 47 0) (masters-off)))
                 (kword! 20 (-% r 3221225472))
                 ; a model that the system before this one had in memory is there still (restart)
                 (if (= (info 19) r) (loop ((i (the u64 0))) :dec ((- 8 i)) (if (>= i 8) () (do (set-at o (+ 2 i) (pr64 (+ (+ r 67104768) (* 8 i)))) (recur (+ i 1))))) ())
-                (loop ((i (the u64 0))) :dec ((- 805306368 i)) (if (>= i 805306368) () (do (pw64 (+% r i) 0) (recur (+ i 8)))))
+                (let ((z (the u64 (if hand 67108864 805306368)))) (loop ((i (the u64 0))) (if (>= i z) () (do (pw64 (+% r i) 0) (recur (+ i 8))))))      ; what lies behind the first 64 MiB is the world
                 (loop ((i (the u64 0))) (if (>= i gib) () (do (pw64 (+ r (* 8 (+ i 3))) (+ (+ r (* 1073741824 i)) 131)) (recur (+ i 1)))))
                 (pw64 (+ rt 16) (+ r 3))
                 (let ((p (info 10)))
@@ -103,14 +113,15 @@
                 (kword! 22 (-% (* 1000000000 (efi-time)) (* 100 (/ (info 13) (/ (info 5) 10000000)))))
                 ; an image made for drivers (HW, x86/pack.sh) has 66 MiB for them: 2 with what the loader tells, then 64 to be shared with a device. They are below
                 ; 4 GiB, where every device can reach, at the end of the largest free piece there; at the end of this one if there is none
-                (let ((end (if (= (pk64 3271032856) 0) end (let ((low (hw-low r))) (let ((p (if (!= low 0) low (* 2097152 (/ (- end 69206016) 2097152))))) (do
+                (let ((end (if hand end (if (= (pk64 3271032856) 0) end (let ((low (hw-low r))) (let ((p (if (!= low 0) low (* 2097152 (/ (- end 69206016) 2097152))))) (do
                        (loop ((i (the u64 0))) (if (>= i 69206016) () (do (pw64 (+ p i) 0) (recur (+ i 8)))))
-                       (dev-told p 0) (kword! 31 p) (if (!= low 0) end p)))))))
+                       (dev-told p 0) (kword! 31 p) (if (!= low 0) end p))))))))
                 ; the frames of programs are 0xC4000000 to 0xF0000000, or, if there is 512 MiB more than that and the model (which lies from 0x100000000 on), all that there is
                 ; (frames-plan), but for 128 MiB at the end for the system that is to start in place of this one (next-place)
                 (let ((left (if (> end (+ r 1207959552)) (- end (+ r 1207959552)) 0)) (ms (if (= (pk64 3288330240) 3561332887383796075) (pk64 3288330248) 0)))
                   (if (< left (+% ms 536870912)) (do (kword! 12 left) (kword! 13 3288334336) (kword! 14 4026531840))
                     (do (kword! 13 4294967296) (kword! 14 (* 4096 (/ (-% (- end 134217728) (kd)) 4096))))))
+                (if hand (let ((h (info 47))) (let ((p (pr64 (+% h 48)))) (do (kword! 12 (pr64 (+% h 24))) (kword! 13 (pr64 (+% h 32))) (kword! 14 (pr64 (+% h 40))) (kword! 31 p) (if (= p 0) () (dev-told p (pr64 (+% p 3208))))))) ())
                 (kbd-on) (kword! 18 0) (kword! 19 0) (kword! 24 0) (kword! 28 0) (kword! 23 (if (= (hw-call 0 765 0) 255) 0 1))))))))))))
 (publish (defn plic-done :in () :out (r unit) :eff (dev) :total true :body ()))
 (publish (defn uart-poll
@@ -180,31 +191,51 @@
         (let ((a (the u64 (if (>= i 9) (+ i 11) (if (= i 0) 0 (if (<= i 3) (+ i 4) (+ i 9))))))) (let ((x (get (. k nt) a))) (do (set-at (. k nt) a (get (. k nt) (+ 720 i))) (set-at (. k nt) (+ 720 i) x) (recur (+ i 1)))))))))))
 (publish (defn net-aside? :rgn (r) :in ((k (& r kst))) :out (y bool) :eff (dev) :total true :body (let ((c (get (. k nt) 720))) (if (= c 0) false (!= (cw c 7) (cw c 6))))))
 (publish (defn card-take
-  :doc "The card at c is the kernel's from now on: 0. Beside one of the kernel's own it is the other one (net-swap). -16 if there is another of a program, -22 if c is not in the memory for devices."
+  :doc "The card at c is the kernel's from now on: 0. Beside one that is there it is the other one (net-swap); the other there was goes into the table of the rest (net-turn). -22 if c is not in the memory for devices, -12 if the memory is full."
   :rgn (r) :in ((k (&! r kst)) (c u64)) :out (v u64) :eff (dev) :total true
-  :body (let ((ram (+% (kword 31) 2097152)) (b (get (. k nt) 0)) (o (get (. k nt) 720)))
+  :body (let ((ram (+% (kword 31) 2097152)) (b (get (. k nt) 0)) (n (net-spares k)))
     (if (or (!= (bit-and c 4095) 0) (or (< c ram) (> c (+% ram 66056192)))) (-% 0 22)
-      (if (if (or (= b 0) (= b c)) (and (!= o 0) (!= o c)) (or (= (kword 30) 5) (and (!= o 0) (!= o c)))) (-% 0 16)
-        (let ((side (and (!= b 0) (!= b c))))
-          (do (cw! c 0 1) (cw! c 7 (cw c 6)) (if side (net-swap k) (kword! 21 0)) (kword! 30 5)
-            (loop ((i (the u64 13))) :dec ((- 28 i)) (if (>= i 28) () (do (if (or (<= i 17) (>= i 20)) (set-at (. k nt) i 0) ()) (recur (+ i 1)))))
-            (set-at (. k nt) 5 (cw c 1)) (set-at (. k nt) 6 (cw c 2)) (set-at (. k nt) 7 (cw c 3)) (set-at (. k nt) 13 (cw c 4)) (set-at (. k nt) 15 (cw c 5))
-            (set-at (. k nt) 0 c) (if side (net-swap k) (set-at (. k nt) 10 (shr (hw-time) 12))) 0)))))))
+      (do
+        ; it was there before: its place is free
+        (loop ((i (the u64 0))) :dec ((- n i)) (if (>= i n) () (do (let ((a (net-spare k i 0))) (if (and (!= a 0) (= (pk64 a) c)) (po64 a 0) ())) (recur (+ i 1)))))
+        (let ((o (get (. k nt) 720)))
+          (let ((p (if (or (= o 0) (or (= o c) (= b c))) 0 (+% 1 (net-hole k)))))
+            (if (> p 4294967296) (-% 0 12)
+              (let ((side (and (!= b 0) (!= b c))))
+                (do (if (= p 0) () (net-turn k (-% p 1)))
+                  (cw! c 0 1) (cw! c 7 (cw c 6)) (if side (net-swap k) (kword! 21 0)) (kword! 30 5)
+                  (loop ((i (the u64 13))) :dec ((- 28 i)) (if (>= i 28) () (do (if (or (<= i 17) (>= i 20)) (set-at (. k nt) i 0) ()) (recur (+ i 1)))))
+                  (set-at (. k nt) 5 (cw c 1)) (set-at (. k nt) 6 (cw c 2)) (set-at (. k nt) 7 (cw c 3)) (set-at (. k nt) 13 (cw c 4)) (set-at (. k nt) 15 (cw c 5))
+                  (set-at (. k nt) 0 c) (if side (net-swap k) (set-at (. k nt) 10 (shr (hw-time) 12))) 0))))))))))
 (publish (defn card-next :doc "The next frame that came, its bytes in word 10; 0 if there is none." :in ((c u64)) :out (a u64) :eff (dev) :total true
   :body (let ((i (cw c 7))) (if (= i (cw c 6)) 0 (let ((p (+% (+% c 4096) (*% 2048 (bit-and i 255))))) (do (cw! c 10 (pr64 p)) (cw! c 7 (+% i 1)) (+% p 16)))))))
+(publish (defn any-at? :in () :out (y bool) :eff () :total true :body true))
 (publish (defn from-card :doc "from-phys for the memory for devices, which need not lie in the kernel's window." :rgn (g) :in ((a (&! g (arr u8))) (pa u64) (n u64)) :out (u unit) :eff (dev) :total true :pre (<= n 2048)
-  :body (loop ((i (the u64 0))) :dec ((- n i)) (if (>= i n) () (let ((w (pr32 (+% pa i)))) (do (s8 a i w) (s8 a (+ i 1) (shr w 8)) (s8 a (+ i 2) (shr w 16)) (s8 a (+ i 3) (shr w 24)) (recur (+ i 4)))))))) 
+  :body (let ((v (arr-words a 0 pa n)))
+    (loop ((left n)) :dec (left)
+      (if (< left 1) ()
+        (let ((i (-% n left)))
+          (if (and (!= v 0) (>= left 8)) (do (k64! (+% v i) (pr64 (+% pa i))) (recur (- left 8)))
+            (do (s8 a i (pr8 (+% pa i))) (recur (- left 1))))))))))
+(publish (defn to-card :doc "The n bytes of a to the memory for devices at pa." :rgn (g) :in ((a (& g (arr u8))) (pa u64) (n u64)) :out (u unit) :eff (dev) :total true :pre (<= n 2048)
+  :body (let ((v (arr-words a 0 pa n)))
+    (loop ((left n)) :dec (left)
+      (if (< left 1) ()
+        (let ((i (-% n left)))
+          (if (and (!= v 0) (>= left 8)) (do (pw64 (+% pa i) (k64 (+% v i))) (recur (- left 8)))
+            (do (pw8 (+% pa i) (gb a i)) (recur (- left 1))))))))))
 (publish (defn card-place :doc "Where the next frame to be sent is written; 0 if there is no room." :in ((c u64)) :out (a u64) :eff (dev) :total true
   :body (let ((i (cw c 8))) (if (> (-% i (cw c 9)) 250) 0 (+% (+% c 528400) (*% 2048 (bit-and i 255)))))))
 (publish (defn card-go :doc "The frame of n bytes at card-place is to be sent." :in ((c u64) (n u64)) :out (u unit) :eff (dev) :total true
   :body (let ((i (cw c 8))) (do (pw64 (+% (+% c 528384) (*% 2048 (bit-and i 255))) n) (cw! c 8 (+% i 1))))))
+(publish (defn hw-real :in ((pa u64)) :out (a u64) :eff (dev) :total true :body (if (= (kword 31) 0) 0 (+% pa (kd)))))
 (publish (defn hw-open :rgn (r) :in ((k (&! r kst)) (pa u64) (n u64)) :out (v u64) :eff (dev) :total true
   :body (if (= (kword 31) 0) (-% 0 19)
     (do (pw! (grp k) 88 1)
     (if (= n 0) (+% (kword 31) 2097152)
     (if (= n 1) (card-take k pa)
       ; the n bytes at pa, of a device: writes to them are put together from now on (write-combining), for this program
-      (if (or (!= (bit-and pa 4095) 0) (> pa 549754765312) (> n 17179869184) (> (+% pa n) 549754765312)) (-% 0 22)
+      (if (or (!= (bit-and pa 4095) 0) (> pa 549754765312) (> n 549754765312) (> (+% pa n) 549754765312)) (-% 0 22)
         (loop ((i (the u64 0))) :dec ((- n i))
           (if (>= i n) 0
             (let ((e (if (= (hw-kind (+% pa i)) 2) (walk k (+% 18141941858304 (+% pa i)) true) 0)))
@@ -269,17 +300,11 @@
     (if (>= (kword 30) 4)
       (let ((p (if (= b 0) 0 (if (= (kword 30) 5) (card-place b) (net-place b n)))))
         (if (= p 0) (set-at (. k nt) 746 (+% (get (. k nt) 746) 1))
-          (do (loop ((j (the u64 0))) :dec ((- n j))
-                (if (>= j n) ()
-                  (let ((w (bit-or (gb (. k po) j) (bit-or (shl (gb (. k po) (+ j 1)) 8) (bit-or (shl (gb (. k po) (+ j 2)) 16) (shl (gb (. k po) (+ j 3)) 24))))))
-                    (do (pw32 (+% p j) w) (recur (+ j 4))))))
+          (do (to-card (. k po) p n)
               (if (= (kword 30) 5) (card-go b n) (net-go b n)) (set-at (. k nt) 12 (+% (get (. k nt) 12) 1)))))
     (let ((d (+ 3222278144 (* 16 i))) (buf (+ 3222863872 (* 2048 i))))
       (if (or (= b 0) (if (= (kword 30) 0) (= (bit-and (pk32 (+ d 12)) 1) 0) (!= (bit-and (pk32 d) 2147483648) 0))) (if (= b 0) () (set-at (. k nt) 746 (+% (get (. k nt) 746) 1)))
-        (do (loop ((j (the u64 0))) :dec ((- n j))
-              (if (>= j n) ()
-                (let ((w (bit-or (gb (. k po) j) (bit-or (shl (gb (. k po) (+ j 1)) 8) (bit-or (shl (gb (. k po) (+ j 2)) 16) (shl (gb (. k po) (+ j 3)) 24))))))
-                  (do (po32 (+ buf j) w) (recur (+ j 4))))))
+        (do (arr-out (. k po) 0 buf n)
             (let ((nx (if (= (kword 30) 2) (mod (+ i 1) 64) (mod (+ i 1) 256))))
               (do (set-at (. k nt) 702 nx)
                 (if (= (kword 30) 0) (do (po64 d (+% buf (kd))) (po32 (+ d 12) (shl n 14)) (po32 (+ d 8) (bit-or n 724566016)) (pw32 (+% b 57368) nx))
@@ -305,7 +330,7 @@
 (publish (defn net-room? :rgn (r) :in ((k (& r kst)) (me u64)) :out (y bool) :eff (dev) :total true
   :body (let ((b (get (. k nt) 0)) (o (get (. k nt) 720)) (kind (kword 30)))
     (if (= me 0) true
-      (if (!= me (get (. k nt) 6)) (or (= o 0) (< (-% (cw o 8) (cw o 9)) 180))
+      (if (!= me (get (. k nt) 6)) (if (and (!= o 0) (= me (get (. k nt) 722))) (< (-% (cw o 8) (cw o 9)) 180) (let ((w (net-which k me))) (let ((a (if (= w 0) 0 (net-spare k (-% w 1) 0)))) (let ((c (if (= a 0) 0 (pk64 a)))) (or (= c 0) (< (-% (cw c 8) (cw c 9)) 180))))))
         (if (or (= b 0) (= kind 4)) true (if (= kind 5) (< (-% (cw b 8) (cw b 9)) 180)
           (let ((i (mod (get (. k nt) 702) 256))) (let ((j (if (= kind 2) (mod (+ i 40) 64) (mod (+ i 64) 256)))) (let ((d (+ 3222278144 (* 16 j))))
             (if (= kind 0) (= (bit-and (pk32 (+ d 12)) 1) 1) (= (bit-and (pk32 d) 2147483648) 0))))))))))))
@@ -327,7 +352,7 @@
           (let ((f (if (or (= q 0) (>= c 64)) 0 (pk64 q))))
             (if (!= f 0)
               (let ((ln (min2 (pk64 (+% f 8)) 2036)))
-                (do (loop ((j (the u64 0))) :dec ((- ln j)) (if (>= j ln) () (do (s8 (. k pi) j (pk8 (+% f (+% 16 j)))) (recur (+ j 1)))))
+                (do (arr-in (. k pi) 0 (+% f 16) ln)
                     (q-drop k q) (set-at (. k nt) 747 (-% (get (. k nt) 747) 1)) (net-in k ln) (recur (+ c 1))))
         ; no memory for them: straight from the ring
         (let ((i (mod (get (. k nt) 701) 256)) (nx (let ((j (+ (mod (get (. k nt) 701) 256) 1))) (if (= kind 2) (mod j 64) (mod j 256)))))
@@ -385,6 +410,10 @@
   :body (let ((u (usb-mem)))
     (if (< (hw-time) (nw u 17)) () (do (nw! u 17 (+% (hw-time) 10000000))
       (let ((c (get (. k nt) 720))) (if (= c 0) () (do (if (= (cw c 0) 0) (do (say "net: the driver of the other card is gone\n") (set-at (. k nt) 720 0)) ()) (cw! c 0 0))))
+      ; the rest of them; one takes the place of the other card if there is none
+      (let ((n (net-spares k))) (loop ((i (the u64 0))) (if (>= i n) () (do
+        (let ((a (net-spare k i 0))) (let ((c (if (= a 0) 0 (pk64 a)))) (if (= c 0) () (do (if (= (cw c 0) 0) (do (say "net: the driver of a card is gone\n") (po64 a 0)) ()) (cw! c 0 0) (if (and (= (get (. k nt) 720) 0) (!= (pk64 a) 0)) (net-turn k i) ())))))
+        (recur (+ i 1))))))
       (net-lan k)
       (let ((b (get (. k nt) 0)))
         (if (and (!= b 0) (< (kword 30) 4)) ()
@@ -461,9 +490,13 @@
 ; ---- a disk on USB (usb.ki): the driver's memory is at 0xC3200000 of the window; for what is above the disk its port (nt 600) is 1
 
 (publish (defn usb-mem :doc "The real address of the memory of the driver of USB." :in () :out (u u64) :eff (dev) :total true :body (+% 3273654272 (kd))))
-(publish (defn disk-cmd :doc "ahci-cmd for the disk at p, or the same of the one on USB (p 1); of its errors kword 25 keeps the command alone." :in ((p u64) (cmd u64) (lba u64) (cnt u64) (a u64) (n u64) (write bool)) :out (ok bool) :eff (dev div)
-  :body (if (!= p 1) (ahci-cmd p cmd lba cnt a n write)
-    (if (usb-disk (usb-mem) cmd lba cnt (+% a (kd))) true (do (kword! 24 (+% (kword 24) 1)) (kword! 25 (shl cmd 16)) (kword! 26 lba) (kword! 27 0) false)))))
+; ---- a disk at NVMe (nvme.ki): the memory of the driver is at 0xC3080000 of the window; its port (nt 600) is 2
+(publish (defn nv-mem :doc "The real address of the memory of the driver of NVMe." :in () :out (m u64) :eff (dev) :total true :body (+% 3272081408 (kd))))
+(publish (defn nv-dev :doc "Where the programs have their queues of the disk at NVMe: 56 MiB behind (hw-ram); 0 if they have no memory for devices." :in () :out (h u64) :eff (dev) :total true :body (if (= (kword 31) 0) 0 (+% (kword 31) 60817408))))
+(publish (defn nv-times :doc "How often the world came back (info 401 of a driver)." :in () :out (n u64) :eff (dev) :total true :body (if (= (kword 31) 0) 0 (pr64 (+% (kword 31) 3208)))))
+(publish (defn disk-cmd :doc "ahci-cmd for the disk at p, or the same of the one on USB (p 1) or at NVMe (2); of their errors kword 25 keeps the command alone." :in ((p u64) (cmd u64) (lba u64) (cnt u64) (a u64) (n u64) (write bool)) :out (ok bool) :eff (dev div)
+  :body (if (> p 2) (ahci-cmd p cmd lba cnt a n write)
+    (if (if (= p 2) (nv-disk (nv-mem) cmd lba cnt (+% a (kd)) (nv-dev) (nv-times)) (usb-disk (usb-mem) cmd lba cnt (+% a (kd)))) true (do (kword! 24 (+% (kword 24) 1)) (kword! 25 (shl cmd 16)) (kword! 26 lba) (kword! 27 0) false)))))
 (publish (defn ours :doc "Does sector lba of the disk at p begin with kidisk0?" :in ((p u64) (lba u64)) :out (y bool) :eff (dev div)
   :body (if (disk-cmd p 37 lba 1 3271823360 512 false) (= (bit-and (pk64 3271823360) 72057594037927935) (bit-and 3544451050174179691 72057594037927935)) false)))
 (publish (defn take-disk :rgn (r) :in ((k (&! r kst)) (p u64) (lba u64) (n u64)) :out (ok bool) :eff ()
@@ -475,10 +508,12 @@
     (let ((m (* 8 (/ (- n (/ n 4)) 8))))
       (let ((l (min2 16777224 (* 8 (/ (- (- n m) 8) 16)))))
         (do (set-at (. k nt) 611 (+ at m)) (set-at (. k nt) 612 l) (set-at (. k nt) 613 (/ (- (- n m) 8) l)) m))))))
+(publish (defn disk-parts :doc "How many of the n sectors from at on the disk at port p are for the copy of the world: all of them at NVMe, where big files have a part of the disk of their own (ssd.ki); else models-area." :rgn (r) :in ((k (&! r kst)) (p u64) (at u64) (n u64)) :out (m u64) :eff ()
+  :body (if (!= p 2) (models-area k at n) (do (set-at (. k nt) 611 0) (set-at (. k nt) 612 0) (set-at (. k nt) 613 0) n))))
 (publish (defn disk-take
   :doc "The disk at p, of n sectors, or its first partition that begins with kidisk0 becomes the kernel's. Is there one?"
   :rgn (r) :in ((k (&! r kst)) (p u64) (n u64)) :out (ok bool) :eff (dev div)
-  :body (if (ours p 0) (take-disk k p 0 (models-area k 0 n))
+  :body (if (ours p 0) (take-disk k p 0 (disk-parts k p 0 n))
     ; its partitions: the entries of 128 bytes from sector 2 (GPT), 4 a sector
     (let ((at (if (and (disk-cmd p 37 1 1 3271823360 512 false) (= (pk64 3271823360) 6075990659671082565))
                 (loop ((e (the u64 0)))
@@ -489,7 +524,7 @@
                           (if (or (= ty 0) (< z a)) (recur (+ e 1))
                             (if (ours p a) (do (set-at (. k nt) 602 (+ (- z a) 1)) a) (recur (+ e 1)))))))))
                 0)))
-      (if (= at 0) false (let ((n (get (. k nt) 602))) (take-disk k p at (models-area k at n))))))))
+      (if (= at 0) false (let ((n (get (. k nt) 602))) (take-disk k p at (disk-parts k p at n))))))))
 (publish (defn usb-init
   :doc "A stick or a disk on USB that kios may write to, at any controller; none if the network is on USB (one controller is used); what is not one is let go. Each port is looked at once something is in it, for 1.5 s."
   :rgn (r) :in ((k (&! r kst))) :out (ok bool) :eff (dev div)
@@ -523,10 +558,16 @@
                       (let ((n (if (= (bit-and (shr (pr32 (+ h 12)) i) 1) 0) 0 (ahci-on p))))
                         (if (if (= n 0) false (disk-take k p n)) true (recur (+ i 1))))))) true
               (recur (+ c 1)))))))))) 
+(publish (defn nv-find :doc "The first disk at NVMe that goes is set going, whoever it is for: its sectors, 0 if there is none." :in () :out (n u64) :eff (dev div)
+  :body (loop ((c (the u64 0))) (let ((r (pci-find 264 0 c))) (if (= r 0) (do (nv-w! (nv-mem) 3 0) 0) (let ((n (nv-on (nv-mem) r))) (if (= n 0) (recur (+ c 1)) n)))))))
+(publish (defn dev-share :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
+  :body (if (or (= (nv-dev) 0) (= (nv-w (nv-mem) 3) 0)) ()
+    (do (say "nvme: ") (say-num (/ (nv-w (nv-mem) 3) 2048)) (say " MiB")
+        (if (nv-share (nv-mem) (nv-dev) (nv-times)) (do (say ", queues for programs: ") (say-num (pr64 (+% (nv-dev) 25648))) (say (if (= (pr64 (+% (nv-dev) 25600)) 3559376903526902123) ", a store" ", no store"))) (say ", none for programs")) (os-put 10)))))
 (publish (defn blk-init
-  :doc "The disk of the kernel: one on USB, if there is one of ours (it was put in to be used), or one at SATA."
+  :doc "The disk of the kernel: one on USB, if there is one of ours (it was put in to be used), or one at SATA, or at NVMe. The one at NVMe is set going in any case, for programs."
   :rgn (r) :in ((k (&! r kst))) :out (ok bool) :eff (dev div)
-  :body (if (usb-init k) true (ahci-init k))))
+  :body (let ((n (nv-find))) (if (usb-init k) true (if (ahci-init k) true (if (= n 0) false (disk-take k 2 n)))))))
 (publish (defn blk-io
   :rgn (r) :in ((k (&! r kst)) (write bool) (sec u64) (a u64) (n u64)) :out (ok bool) :eff (dev div)
   :body (let ((p (get (. k nt) 600)))
@@ -648,13 +689,13 @@
               (if (not (and (if (< old c) (slot-free k old) true) (and (slot-free k s) (and (slot-io p true (+ (slot-at k s) 8) n) (disk-cmd p 234 0 0 0 0 false))))) 3
                 (do (loop ((i (the u64 0))) (if (>= i 512) () (do (po64 (+ 3271823360 i) (if (< i 80) (pk64 (+ 3288330240 i)) 0)) (recur (+ i 8)))))
                     (if (and (esp-sec p true (slot-at k s)) (slot-last k s)) 0 3))))))))))))
-(publish (defn mach-word :doc "(models), (model NAME), (model-new NAME BYTES), (model-keep), (model-rm NAME)." :in ((w u64)) :out (y bool) :eff () :total true :body (or (= w 126909394743149) (= w 465557548909) (= w 7308829188849692525) (= w 7307984763919560557) (= w 7886415841059958637))))
+(publish (defn mach-word :doc "(models), (model NAME), (model-new NAME BYTES), (model-keep), (model-rm NAME), (copy-to-ssd)." :in ((w u64)) :out (y bool) :eff () :total true :body (or (= w 126909394743149) (= w 465557548909) (= w 7308829188849692525) (= w 7307984763919560557) (or (= w 7886415841059958637) (= w 3273963192781401955)))))
 (publish (defn machine-do
-  :doc "The models: (models) lists those on the disk; (model \"NAME\") makes one that in memory; (model-rm \"NAME\") takes one from the disk; (model-new \"NAME\" BYTES) makes room for one that comes: its bytes are written to /dev/model, then (model-keep) makes it the one in memory and puts it on the disk (model-get does all this)."
+  :doc "The models: (models) lists those on the disk; (model \"NAME\") makes one that in memory; (model-rm \"NAME\") takes one from the disk; (model-new \"NAME\" BYTES) makes room for one that comes: its bytes are written to /dev/model, then (model-keep) makes it the one in memory and puts it on the disk (model-get does all this). (copy-to-ssd): see there."
   :rgn (r h g) :in ((k (&! r kst)) (w u64) (fm (& h (arr u8))) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((a (loop ((i (the u64 0))) (if (>= i n) n (if (= (get fm i) 34) (+ i 1) (recur (+ i 1)))))))
     (let ((e (loop ((i a)) (if (>= i n) n (if (= (get fm i) 34) i (recur (+ i 1)))))))
-      (do
+      (if (= w 3273963192781401955) (copy-to-ssd k) (do
         (if (= w 126909394743149)
           (let ((c (loop ((s (the u64 0)) (c (the u64 0)))                                            ; c: the places taken
                      (if (>= s (get (. k nt) 613)) c
@@ -680,7 +721,7 @@
               (if (= w 7886415841059958637)
                 (ksay k (if (slot-free k s) "ok, taken away" "the disk failed"))
                 (if (slot-load k s tmp) (do (let ((z (slot-last k s))) ()) (ksay k "ok")) (ksay k "it was not read: the disk failed, or it is larger than the memory for it")))))))))
-        (kput k 10))))))
+        (kput k 10)))))))
 (publish (defn disk-model
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs)
   :body (if (or (= (get (. k nt) 613) 0) (!= (model-size) 0) (not (esp-sec (get (. k nt) 600) false (get (. k nt) 611)))) ()
@@ -703,7 +744,7 @@
     (do (ksay k "build: ") (loop ((i (the u64 0))) :dec ((- 32 i)) (if (or (>= i 32) (>= i (pk64 (+ b 8)))) () (do (kput k (pk8 (+ b (+ 32 i)))) (recur (+ i 1))))) (kput k 10))))))
 (publish (defn update-take
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
-  :body (let ((b (the u64 3271032832)) (z (first-services k tmp)) (z2 (first-files k tmp 3268411392)) (h (+% (info 16) (* 4096 (/ (+ (info 17) 4095) 4096)))))      ; "kiupdat1", the length of the version, that of the key, 0, the version (at 32), the key (at 64)
+  :body (let ((b (the u64 3271032832)) (z (if (= (info 47) 0) (first-services k tmp) ())) (z2 (first-files k tmp 3268411392)) (h (+% (info 16) (* 4096 (/ (+ (info 17) 4095) 4096)))))      ; "kiupdat1", the length of the version, that of the key, 0, the version (at 32), the key (at 64)
     (if (!= (pk64 b) 3563580289168271723) ()
       (let ((v (file-frozen k "/version" tmp (+ b 32) (min2 32 (pk64 (+ b 8))))) (f (file-frozen k "/etc/update.der" tmp (+ b 64) (min2 4032 (pk64 (+ b 16))))))
         (do (if (or (= (info 16) 0) (!= (pr64 h) 7959113338199239019) (!= (pr64 (+% h 8)) (info 17))) ()
@@ -742,7 +783,6 @@
           (let ((p (* 4096 (/ (-% e n) 4096))) (im (info 16)))
             (if (or (= im 0) (>= im e) (<= (+% im (+ 4096 (* 8192 (/ (+ (info 17) 4095) 4096)))) p)) p
               (if (< im need) 0 (* 4096 (/ (-% im n) 4096)))))))))))
-(publish (defn info! :doc "Write word i of what the loader tells (40 to 46: x86/boot.py)." :in ((i u64) (v u64)) :out (u unit) :eff (dev) :total true :body (device d (u u64 (+% 1107300352 (*% 8 i))) (mmio-store u v))))
 (publish (defn boot-mark
   :doc "Sector 1 of the disk of an image made for drivers: \"kiboot01\" from the start of the services until the machine has lived a minute, or is started again in order. Was it there? Then the machine hung or was cut off soon after its start."
   :rgn (r) :in ((k (&! r kst)) (on bool)) :out (was bool) :eff (dev div)
@@ -815,7 +855,7 @@
   :body (if (or (< (len o) 8) (= (kword 31) 0)) 0 (do (set-at o 7 (-% (+% (kword 31) 2097152) (kd))) 16384))))
 (publish (defn clock-on :in ((t u64)) :out (u unit) :eff (dev) :body (let ((ns (rtc-ns)) (z (hw-call 11 t 0))) (kword! 22 (-% ns (*% 100 t))))))
 (publish (defn trial? :in () :out (y bool) :eff (dev) :body (!= (hw-call 10 0 0) 0)))
-(publish (defn devs-quiet :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
+(publish (defn own-quiet :doc "The devices of the kernel write to memory no more." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
   :body (do (let ((z (boot-mark k false))) ())
               ; the network card writes to memory no more (IMC, then CTRL: reset; 10 ms)
               (let ((nic (kword 21)) (t (hw-time)))
@@ -823,9 +863,8 @@
                   (do (pw32 (+% nic 5388) 4294967295) (pw32 nic (bit-or (pr32 nic) 67108864))
                       (loop () (if (< (-% (hw-time) t) 100000) (recur) ()))))))
               (if (= (kword 19) 0) () (rtl-off (rtl-bar (kword 19)) (rtl-kind (kword 19))))
-              (usb-off (usb-mem))
-              ; a video card, or one of Wi-Fi, that a program was the driver of reaches memory no more
-              (if (= (kword 31) 0) () (loop ((i (the u64 0))) (if (>= i 24) () (let ((r (pci-find (if (< i 8) 768 (if (< i 16) 770 640)) 0 (mod i 8)))) (do (if (= r 0) () (pw16 (+% r 4) (bit-and (pr16 (+% r 4)) 65531))) (recur (+ i 1))))))))))
+              (usb-off (usb-mem)))))
+(publish (defn devs-quiet :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs) :body (do (own-quiet k) (nv-bye (nv-mem)) (if (= (kword 31) 0) () (masters-off)))))
 (publish (defn port-w :doc "The word at the port p." :in ((p u64)) :out (v u64) :eff (dev) :body (bit-or (bit-and (hw-call 0 p 0) 255) (shl (bit-and (hw-call 0 (+% p 1) 0) 255) 8))))
 (publish (defn s5-type :doc "What the registers of ACPI take for the state S5 (off): the package _S5_ in the DSDT, its first number + its second * 8; 64 if it is not there." :in ((f u64)) :out (v u64) :eff (dev div)
   :body (let ((d (pr32 (+% f 40))))
@@ -867,6 +906,69 @@
                 (let ((ty (pk64 x)) (a (pk64 (+ x 32))) (z (pk64 (+ x 40))))
                   (if (or (= ty 0) (< z (+% a 16))) (recur (+ e 1))
                     (if (and (raw-io k false a b 512) (= (pk64 b) 3487320434451442027)) (do (set-at o 5 (+% a 8)) (set-at o 6 (-% z (+% a 8))) true) (recur (+ e 1))))))))) () (pause-mid k o)))))
+(publish (defn form-in? :doc "Does the image of n bytes at the real address p know the world as this system does (world-form)?" :in ((p u64) (n u64)) :out (y bool) :eff (dev div)
+  :body (let ((s (world-form)))
+    (let ((c (cast u64 (get s 0))) (m (min2 n 67108864)))
+      (loop ((i (the u64 0)))
+        (if (>= (+ i (len s)) m) false
+          (if (if (= (pr8 (+% p i)) c) (loop ((j (the u64 1))) (if (>= j (len s)) true (if (= (pr8 (+% p (+ i j))) (cast u64 (get s j))) (recur (+ j 1)) false))) false) true (recur (+ i 1)))))))))
+(publish (defn pages-own
+  :doc "The pages of the table at t, of level lvl (3 the root), that programs see of the files of the system where they lie (0xC2000000 to 0xC3000000) become their own: another system puts its files there."
+  :rgn (r) :in ((k (&! r kst)) (t u64) (lvl u64)) :out (u unit) :eff (dev) :total true :dec (lvl)
+  :body (loop ((i (the u64 0))) :dec ((- 512 i))
+    (if (>= i 512) ()
+      (let ((v (pk64 (+% t (* 8 i)))))
+        (do (if (= (bit-and v 1) 0) ()
+              (let ((a (pte-pa v)))
+                (if (> lvl 0) (pages-own k a (- lvl 1))
+                  (if (or (< a 3254779904) (>= a 3271557120)) ()
+                    (let ((f (frame k))) (if (= f 0) () (do (mem-cp a f 4096) (po64 (+% t (* 8 i)) (bit-or (bit-and v 9223372036854779647) (+% f (kd)))))))))))
+            (recur (+ i 1))))))))
+(publish (defn hand-do
+  :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (let ((p (get (. k nt) 711)) (n (get (. k nt) 712)))
+    (let ((h (+% p (+ 4096 (* 8192 (/ (+ n 4095) 4096))))))
+      (do
+        (harts-stop k kic tmp) (save-quiet k)
+        (loop ((s (get (. k nt) 687))) (if (= s 0) () (do (if (and (= (pw s 0) 1) (and (= (pw s 13) 0) (!= (pw s 1) 0))) (pages-own k (pw s 1) 3) ()) (recur (pw s 89)))))
+        (say "the world stays in memory, for the system that is started in the place of this one") (os-put 10)
+        (own-quiet k)
+        (loop ((i (the u64 0))) (if (>= i 64) () (do (pw64 (+% h (* 8 i)) 0) (recur (+ i 1)))))
+        (pw64 (+% h 16) (kd)) (pw64 (+% h 24) (kword 12)) (pw64 (+% h 32) (kword 13)) (pw64 (+% h 40) (kword 14)) (pw64 (+% h 48) (kword 31))
+        (pw64 (+% h 72) (if (= (kword 30) 5) (get (. k nt) 0) 0)) (pw64 (+% h 80) (if (= (get (. k nt) 737) 5) (get (. k nt) 720) 0))
+        (let ((w (+% h 512)))
+          (do
+            (loop ((i (the u64 0))) (if (>= i 16) () (do (pw64 (+% w (* 8 i)) (get (. k m) i)) (recur (+ i 1)))))
+            (loop ((i (the u64 0))) (if (>= i 68) () (do (pw64 (+% w (* 8 (+ 16 i))) (get (. k ctx) i)) (recur (+ i 1)))))
+            (loop ((i (the u64 0))) (if (>= i 32) () (do (pw64 (+% w (* 8 (+ 84 i))) (get (. k g) i)) (recur (+ i 1)))))
+            (loop ((i (the u64 0))) (if (>= i 1024) () (do (pw64 (+% w (* 8 (+ 116 i))) (get (. k nt) i)) (recur (+ i 1)))))
+            (pw64 (+% w 9120) (deref (. k cur))) (pw64 (+% w 9128) (deref (. k fg))) (pw64 (+% w 9136) (deref (. k nfree))) (pw64 (+% w 9144) (deref (. k last)))))
+        (pw64 (+% h 56) (hw-time)) (pw64 (+% h 64) (rtc-ns))
+        (pw64 (+% h 8) (hand-sum h)) (pw64 h 3544443331983993195)
+        (next-go p n h))))))
+(publish (defn hand-take
+  :rgn (r) :in ((k (&! r kst))) :out (ok bool) :eff (dev div fs heap (err oom))
+  :body (let ((h (info 47)))
+    (if (= h 0) false
+      (region x (let ((w (new-arr x 1144 (the u64 0))))
+        (do (loop ((i (the u64 0))) (if (>= i 1144) () (do (set-at w i (pr64 (+% h (+ 512 (* 8 i))))) (recur (+ i 1)))))
+            (world-nums k w) true)))))))
+(publish (defn hand-end
+  :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (let ((h (info 47)))
+    (if (= h 0) ()
+      (let ((t (pr64 (+% h 56))) (ns (pr64 (+% h 64))) (c (pr64 (+% h 72))) (c2 (pr64 (+% h 80))) (n (net-spares k)))
+        (do (pw64 h 0) (info! 47 0) (clock-on t)
+            (if (= c 0) () (let ((z (card-take k c))) ()))
+            (if (= c2 0) () (let ((z (card-take k c2))) ()))
+            (loop ((i (the u64 0))) (if (>= i n) () (do (let ((a (net-spare k i 0))) (let ((x (if (= a 0) 0 (pk64 a)))) (if (or (= x 0) (or (= x (get (. k nt) 0)) (= x (get (. k nt) 720)))) () (do (po64 a 0) (let ((z (card-take k x))) ()))))) (recur (+ i 1)))))
+            (say "the world goes on, as the system before this one left it ") (say-num (/ (-% (rtc-ns) ns) 1000000)) (say " ms ago") (os-put 10)))))))
+(publish (defn next-go :doc "The system of n bytes at the real address p is started in the place of this one, h: where the world is given to it (0: it takes it from the disk)." :in ((p u64) (n u64) (h u64)) :out (u unit) :eff (dev)
+  :body (do (kword! 11 (+% 3221225472 (kd)))
+    ; for x86/boot.py: this system, to be started again if the new one is no good (43 to 45), and the new one as it is (40, 41); 46: on trial
+    (if (= (info 40) 0) (info! 46 0) (do (info! 43 (info 40)) (info! 44 (info 41)) (info! 45 (info 42)) (info! 46 1)))
+    (info! 40 (+% p (+ 4096 (* 4096 (/ (+ n 4095) 4096))))) (info! 41 n) (info! 47 h)
+    (let ((z (hw-call 7 p n))) ()))))
 (publish (defn restart
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((f (file-named k "/kios.next" tmp false)))
@@ -874,7 +976,7 @@
       (let ((n (fw k f 33)))
         ; without another system it is a pause: the memory comes back as it was
         (if (and (and (= n 0) (not (trial?))) (pause-ask k true)) (kput k 10)
-        (let ((nr (* 4096 (/ (+ n 4095) 4096)))) (let ((p (if (= n 0) 0 (next-place (+ 4096 (* 2 nr))))) (at (bit-or (file-byte k f 64) (bit-or (shl (file-byte k f 65) 8) (shl (file-byte k f 66) 16)))))
+        (let ((nr (* 4096 (/ (+ n 4095) 4096)))) (let ((p (if (= n 0) 0 (next-place (+ 16384 (* 2 nr))))) (at (bit-or (file-byte k f 64) (bit-or (shl (file-byte k f 65) 8) (shl (file-byte k f 66) 16)))))
           (if (and (!= n 0) (or (!= (file-byte k f 0) 77) (= at 0) (>= at n))) (do (ksay k "/kios.next is no system") (kput k 10))
           (if (and (!= n 0) (= p 0)) (do (ksay k "no memory for /kios.next") (kput k 10))
           (if (and (!= n 0) (!= (hw-call 10 0 0) 0)) (do (ksay k "this system is on trial itself: (keep) first") (kput k 10))
@@ -883,16 +985,16 @@
               ; behind it the same as it is on a disk, for keep: a page with "kipristn" and its bytes, then the image
               (if (= n 0) () (do (pw64 (+% p nr) 7959113338199239019) (pw64 (+% p (+ nr 8)) n)))
               (file-gone k f)
+              (if (and (!= n 0) (form-in? p n))
+                ; the world is given to it as it lies in memory, a moment later (pause-tick): the answer leaves first
+                (do (set-at (. k nt) 711 p) (set-at (. k nt) 712 n) (set-at (. k nt) 710 3) (set-at (. k nt) 709 (+% (hw-time) 5000000)) (ksay k "ok: the new system starts, all goes on in it") (kput k 10))
+              (do
               (save-quiet k)
               (say "starting again") (os-put 10)
               (let ((z (boot-mark k false))) ())
               (devs-quiet k)
               (if (= n 0) (let ((z (hw-call 4 0 0))) ())
-                (do (kword! 11 (+% 3221225472 (kd)))
-                    ; for x86/boot.py: this system, to be started again if the new one is no good (43 to 45), and the new one as it is (40, 41); 46: on trial
-                    (if (= (info 40) 0) (info! 46 0) (do (info! 43 (info 40)) (info! 44 (info 41)) (info! 45 (info 42)) (info! 46 1)))
-                    (info! 40 (+% p (+ nr 4096))) (info! 41 n)
-                    (let ((z (hw-call 7 p n))) ())))))))))))))))
+                (next-go p n 0))))))))))))))))
 
 ; ---- the partition the firmware starts from (ESP, FAT32), on the disk that has the kernel's: the files that are kios there become the
 ; new one. The new bytes go to free clusters and are read again; the change is one sector then, the entry in the directory.
@@ -976,6 +1078,95 @@
                             (loop ((o (esp-spare f d old oldn)) (left (the u64 262144)))
                               (if (or (< o 2) (= left 0)) (do (let ((z (disk-cmd (get f 0) 234 0 0 0 0 false))) ()) 0)
                                 (let ((m (fat-run f o))) (let ((nx (fat-next f (+ o (- m 1))))) (if (fat-set f o m true) (recur nx (- left 1)) 0))))))))))))))))))))))
+; ---- the copy of the world goes to another disk: (copy-to-ssd). The world is in memory; from now on it is the disk at NVMe that has the copy. All is written there from memory; the disk
+; there was is read only for what of the journal the memory did not have room for. It keeps what it had, but for its mark (kiwas00 for kidisk0): the next start is not to take the old copy.
+(publish (defn move-jour
+  :doc "The area of the journal as it is now, from the disk at port p0 (its first sector there: s0, of that disk) to the disk that is the kernel's now, at sector s1 of it: each unit from memory, or, if it is not there, from the old disk. Did it go?"
+  :rgn (r) :in ((k (&! r kst)) (p0 u64) (s0 u64) (s1 u64)) :out (ok bool) :eff (dev div)
+  :body (let ((end (+% 262144 (jn k 2))) (top (jx k 8)) (buf (the u64 3272605696)))
+    (do (mem-0 buf 262144)
+      (if (not (blk-io k true s1 buf 262144)) false                      ; the two places of jour-mark: nothing yet
+        (loop ((u (the u64 4)))
+          (if (>= u (jx k 16)) true
+            (let ((o (*% 65536 u)))
+              (if (and (>= o end) (<= (+% o 65536) top)) (recur (max2 (+% u 1) (shr top 16)))      ; between the log and the tables there is nothing
+                (let ((w (pk64 (+% (jx k 6) (*% 8 u)))))
+                  (let ((a (if (= w 0) buf (+% (jx k 0) (*% 65536 (-% (bit-and w 1099511627775) 1))))))
+                    (if (if (= w 0) (not (disk-cmd p0 37 (+% s0 (*% 128 u)) 128 buf 65536 false)) false) false
+                      (if (blk-io k true (+% s1 (*% 128 u)) a 65536) (recur (+% u 1)) false)))))))))))))
+(publish (defn move-files :doc "The places of the files on the disk (words 40, 42, 43, 44 of each) into w, and none has one any more (back false); or as w has them (back true)." :rgn (r g) :in ((k (&! r kst)) (w (&! g (arr u64))) (back bool)) :out (u unit) :eff (dev div)
+  :body (let ((all (get (. k nt) 661)))
+    (loop ((i (the u64 0))) (if (or (>= i all) (>= (+% (*% 4 i) 3) (len w))) ()
+      (let ((f (file-nth k i)) (o (*% 4 i)))
+        (do (if (or (= f 0) (not (file-kept? k f))) ()
+              (if back (do (fw! k f 40 (get w o)) (fw! k f 42 (get w (+% o 1))) (fw! k f 43 (get w (+% o 2))) (fw! k f 44 (get w (+% o 3))))
+                (do (set-at w o (fw k f 40)) (set-at w (+% o 1) (fw k f 42)) (set-at w (+% o 2) (fw k f 43)) (set-at w (+% o 3) (fw k f 44))
+                    (fw! k f 40 0) (fw! k f 42 0) (fw! k f 43 0) (fw! k f 44 0))))
+            (recur (+ i 1)))))))))
+(publish (defn move-esp
+  :doc "The partition the firmware starts from (ESP) on the disk at p0 is copied to the one of the disk at p1, if that is empty (its first sector 0) and large enough. 0 done, 1 there is none on one of them, 2 there is something on it already, 3 no room, 4 a disk failed."
+  :in ((p0 u64) (p1 u64)) :out (st u64) :eff (dev div)
+  :body (let ((a (esp-part p0 false)) (n (esp-part p0 true)) (b (esp-part p1 false)) (m (esp-part p1 true)) (buf (the u64 3272605696)))
+    (if (or (= a 0) (= b 0)) 1
+      (if (not (disk-cmd p1 37 b 1 buf 512 false)) 4
+        (if (not (loop ((i (the u64 0))) (if (>= i 512) true (if (= (pk64 (+% buf i)) 0) (recur (+ i 8)) false)))) 2
+          (if (< m n) 3
+            ; the first sector last: until then there is nothing the firmware would start
+            (if (not (loop ((i (the u64 1))) (if (>= i n) true (let ((c (min2 (- 2048 (mod i 2048)) (- n i)))) (if (and (disk-cmd p0 37 (+% a i) c buf (*% 512 c) false) (disk-cmd p1 53 (+% b i) c buf (*% 512 c) true)) (recur (+ i c)) false))))) 4
+              (if (and (disk-cmd p1 234 0 0 0 0 false) (and (disk-cmd p0 37 a 1 buf 512 false) (and (disk-cmd p1 53 b 1 buf 512 true) (disk-cmd p1 234 0 0 0 0 false)))) 0 4)))))))))
+(publish (defn esp-part :doc "The first sector of the ESP on the disk at p (GPT), or with size how many it has; 0 if there is none." :in ((p u64) (size bool)) :out (v u64) :eff (dev div)
+  :body (if (not (and (esp-sec p false 1) (= (pk64 3271823360) 6075990659671082565))) 0
+    (loop ((e (the u64 0)))
+      (if (or (>= e 128) (not (esp-sec p false (+ 2 (/ e 4))))) 0
+        (let ((x (+ 3271823360 (* 128 (mod e 4))))) (if (= (pk64 x) 1284361659022471976) (if size (+% (-% (pk64 (+ x 40)) (pk64 (+ x 32))) 1) (pk64 (+ x 32))) (recur (+ e 1)))))))))
+(publish (defn copy-to-ssd
+  :doc "(copy-to-ssd): the disk at NVMe has the copy of the world from now on. If anything fails, all is as it was."
+  :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (let ((p0 (get (. k nt) 600)) (lba0 (get (. k nt) 610)) (n (nv-w (nv-mem) 3)) (j0 (jn k 5)) (buf (the u64 3272605696)))
+    (if (= p0 2) (ksay k "the copy of the world is on the disk at NVMe already\n")
+    (if (= n 0) (ksay k "there is no disk at NVMe\n")
+    (if (= p0 0) (ksay k "this kios has no disk: start it with the one at NVMe\n")
+    (if (trial?) (ksay k "this system is on trial: (keep) first\n")
+    (if (!= (jn k 6) 1) (ksay k "the journal is broken or not on a disk: nothing was done\n")
+      (region h (let ((old (new-arr h 16 (the u64 0))) (fs (new-arr h (+% (*% 4 (get (. k nt) 661)) 4) (the u64 0))) (hi (map-high k)))
+        (do
+          (loop ((i (the u64 0))) (if (>= i 14) () (do (set-at old i (get (. k nt) (+ 600 i))) (recur (+ i 1)))))
+          (set-at old 14 (get (. k nt) 666)) (set-at old 15 (get (. k nt) 667))
+          (let ((why (if (not (disk-take k 2 n)) (the u64 1)
+                  (let ((s1 (jour-area (get (. k nt) 602))))
+                    (if (or (not (blk-io k false 0 buf 512)) (or (!= (pk64 (+% buf 8)) 0) (jour-there? k s1))) 2
+                      (if (< (*% 512 (-% (get (. k nt) 602) s1)) (jx k 15)) 3
+                        (do
+                          (set-at (. k nt) 666 0) (set-at (. k nt) 667 0) (move-files k fs false)
+                          (if (not (move-jour k p0 (+% lba0 j0) s1)) 4
+                            (let ((e (jn k 2)) (m (jn k 0)) (e0 (jx k 27)) (g0 (jx k 11)) (l0 (jx k 12)))
+                              (do (jn! k 5 s1) (jx! k 28 0) (jx! k 29 0) (jx! k 27 e)
+                                  (po64 (+% m 130560) 3560222453603395947) (po64 (+% m 130568) e) (po64 (+% m 130576) (bit-xor e 18446744073709551615))
+                                  (if (and (blk-sync k) (and (blk-io k true (+% s1 255) (+% m 130560) 512) (and (jour-keep k) (< (snapshot k) 18446744073709551614)))) 0
+                                    ; the journal is the old disk's again: all that is written of its tables is to be written there once more
+                                    (do (jn! k 5 j0) (jx! k 27 e0) (jx! k 11 g0) (jx! k 12 l0) (jx! k 28 0) (jx! k 29 0)
+                                        (loop ((s (the u64 0))) (if (>= s (jx k 17)) () (do
+                                          (let ((u (pk64 (+% (jx k 7) (*% 8 s))))) (let ((wa (+% (jx k 6) (*% 8 u)))) (let ((w (pk64 wa)))
+                                            (if (or (< (*% 65536 u) (jx k 8)) (or (= w 0) (!= (shr w 62) 0))) () (do (po64 wa (bit-or w 4611686018427387904)) (jx! k 14 (+% (jx k 14) 1)))))))
+                                          (recur (+% s 1)))))
+                                        5))))))))))))
+            (if (!= why 0)
+              (do (if (< why 4) () (do (if (= (get (. k nt) 666) 0) () (tree-free k (get (. k nt) 666) (map-high k))) (move-files k fs true)
+                                       ; nothing of a world is to be found there
+                                       (mem-0 buf 512) (let ((z (blk-io k true (+% (jour-area (get (. k nt) 602)) 512) buf 512))) ()) (po64 buf 13628942315710827) (let ((z (blk-io k true 0 buf 512))) ())))
+                  (loop ((i (the u64 0))) (if (>= i 14) () (do (if (= i 3) () (set-at (. k nt) (+ 600 i) (get old i))) (recur (+ i 1)))))
+                  (set-at (. k nt) 666 (get old 14)) (set-at (. k nt) 667 (get old 15))
+                  (soon k true)
+                  (ksay k (if (= why 1) "no part of the disk at NVMe begins with kidisk0" (if (= why 2) "there is the copy of a world on the disk at NVMe already" (if (= why 3) "the disk at NVMe is too small" "the disk at NVMe failed"))))
+                  (ksay k ": the copy stays where it is\n"))
+              (let ((st (move-esp p0 2)))
+                (do (if (= (get old 14) 0) () (tree-free k (get old 14) hi))
+                    ; the old disk is not to be taken at the next start
+                    (let ((off (if (disk-cmd p0 37 lba0 1 buf 512 false) (do (po64 buf 13564070996699499) (and (disk-cmd p0 53 lba0 1 buf 512 true) (disk-cmd p0 234 0 0 0 0 false))) false)))
+                      (do (jour-grow k)
+                          (ksay k "the copy of the world is on the disk at NVMe from now on, all of it, written from memory; what is new goes there\n")
+                          (ksay k (if (= st 0) "the machine can be started from it\n" (if (= st 1) "it has no partition to start from: the machine is started as before\n" (if (= st 2) "its partition to start from is not empty, and was not touched: the machine is started as before\n" "its partition to start from could not be written: the machine is started as before\n"))))
+                          (ksay k (if off "the disk before it is not used any more\n" "THE DISK BEFORE IT COULD NOT BE MARKED: take it out before the next start, or the old world comes back\n")))))))))))))))))))
 (publish (defn keep
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((a (kword 28)) (n (kword 29)) (was (hw-call 10 2 0)))
