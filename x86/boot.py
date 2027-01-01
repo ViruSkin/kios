@@ -4,12 +4,14 @@
 - A system started in the place of another (restart in over.ki) is on trial for 190 s, until (keep) says that it is good. If it faults or ends
   before, or the time is over, the one before it is started again from memory. When the kernel hangs, another processor sees that the
   time is over and stops it with an NMI.
+- A system that is good, and faults or ends with a code all the same, is started again from memory too, by itself and without the firmware (again_own): the world comes back
+  as the disk has it. Not if it fell less than a minute ago: then the machine starts anew by the firmware, which begins all devices.
 - hw-call 13: the rdx bytes at the real address rsi take the place of the program that runs, the machine going on as it is (kern-go in over.ki); on trial if word 46 is 1.
 - hw-call 11: from now on hw-time counts from rsi (a world that was paused has its own time); no program may run yet. 12: the word rdx to the port rsi.
 - hw-call 10: rsi 0 when the trial ends (0: there is none), 2 it is good, 1 back to the one before.
 Words of info from 40 on: 40 where the image is as it was, 41 its bytes, 42 where it runs, 43 to 45 the same of the system before,
 46: 1 on trial, 2 the one started in the place of this one failed; 47: where the world is that the system before this one gives (hand-do in over.ki), 0: it does not. (20 to 39 are the kernel's: kword.)
-48: how many bytes were said since the trial began; the last 2048 of them lie from word 256 on, a ring: what a system that fails says at last is there for the one before it ((last-failure) in over.ki).
+48: how many bytes the system said that failed; the last 2048 of them lie from word 256 on, a ring ((last-failure) in over.ki). 49: the counter of the processor when it fell.
 Each place that is changed has to be there exactly once: a new boot.s of Ki that is not as this file knows it ends the build."""
 import os, shutil, sys
 src, out = sys.argv[1:3]
@@ -56,7 +58,9 @@ i_at:   .quad 0
 i_old:  .quad 0, 0, 0
 i_state: .quad 0
         .quad 0
-i_said: .fill 464, 8, 0         # to the end of the page
+i_said: .quad 0
+i_fell: .quad 0
+        .fill 462, 8, 0         # to the end of the page
 """)
 put("        mov ecx, 20\n        rep movsq\n", "        mov ecx, 512\n        rep movsq\n", 2)
 put("""        pop qword ptr i_packn[rip]
@@ -67,7 +71,6 @@ put("""        pop qword ptr i_packn[rip]
         rep stosq
         cmp qword ptr i_state[rip], 1
         jne 1f
-        mov i_said[rip], rax
         dec rax
         mov trial[rip], rax     # from now on; for how long is said when there is a clock
 1:
@@ -92,6 +95,10 @@ put("""dver:   .quad 0
 trial:  .quad 0                 # when the trial ends (now), 0: none
 toff:   .quad 0                 # what is added to the time of the counter: a world that was paused goes on with its own time (hw-call 11)
 nmis:   .long 0, 0
+dying:  .long 0                 # 1: on the way to a start from memory
+ready:  .long 0                 # 1: what the machine is, is told (INFO)
+saidn:  .quad 0                 # how many bytes were said, and the last of them
+said:   .fill 2048, 1, 0
 """)
 
 # ---- lock: the other processors run this code while the tables change, and look into them whenever they like. So the large page with the code never
@@ -168,13 +175,42 @@ put("""        call puts
         jmp died
 
 # ---- the serial ports""")
-put("""reset:  mov ecx, 0x4000 """, """died:   cmp qword ptr trial[rip], 0
+put("""reset:  mov ecx, 0x4000 """, """        cmp qword ptr trial[rip], 0     # it ended
+        jne died
+        test rbx, rbx
+        jz reset
+died:   mov eax, 1
+        xchg dying[rip], eax
+        test eax, eax
+        jnz reset               # a fault on this way
+        cmp qword ptr trial[rip], 0
+        jne back_old
+        cmp dword ptr ready[rip], 0
         je reset
+        cmp qword ptr i_pris[rip], 0
+        je reset
+        mov ecx, 0x1b           # only the first processor: the others are stopped below, and it would begin with the firmware
+        rdmsr
+        test eax, 0x100
+        jz reset
+        cmp qword ptr i_state[rip], 2
+        jne 1f
+        rdtsc
+        shl rdx, 32
+        or rax, rdx
+        sub rax, i_fell[rip]
+        imul rdx, i_hz[rip], 60
+        cmp rax, rdx
+        jb reset
+1:      mov r14d, 1
+        lea rdi, msg_own[rip]
+        jmp 3f
 back_old:                       # the system before this one, from memory
-        cli
+        xor r14d, r14d
+        lea rdi, msg_back[rip]
+3:      cli
         cld
         mov qword ptr trial[rip], 0
-        lea rdi, msg_back[rip]
         call puts
         # no device writes to memory any more (but bridges and the screen)
         mov ebx, 0x80000000
@@ -205,6 +241,18 @@ back_old:                       # the system before this one, from memory
         mov cr3, rax
         movabs r8, PHYS
         mov ebx, INFO
+        lea rsi, said[rip]
+        mov edi, INFO + 2048
+        mov ecx, 256
+        rep movsq
+        mov rax, saidn[rip]
+        mov [rbx+48*8], rax
+        rdtsc
+        shl rdx, 32
+        or rax, rdx
+        mov [rbx+49*8], rax
+        test r14d, r14d
+        jnz again_own
         mov r11, [rbx+43*8]
         mov r10, [rbx+44*8]
         mov r9, [rbx+45*8]
@@ -226,6 +274,78 @@ back_old:                       # the system before this one, from memory
         add rcx, r9
         add rcx, r8
         jmp rcx
+again_own:                      # this system, from its bytes as they were, to where it runs: the other processors, the tables and the code that copies must not be there
+        mov ecx, 0x830
+        xor edx, edx
+        mov eax, 0xc4500        # INIT to all but this one: they wait to be started
+        mfence
+        wrmsr
+        mov ecx, 20000
+1:      in al, 0x80
+        dec ecx
+        jnz 1b
+        mov r11, i_pris[rip]
+        mov r10, i_prisn[rip]
+        mov r9, i_at[rip]
+        mov [rbx+40*8], r11
+        mov [rbx+41*8], r10
+        xor eax, eax
+        mov [rbx+43*8], rax
+        mov [rbx+44*8], rax
+        mov [rbx+45*8], rax
+        mov qword ptr [rbx+46*8], 2
+        mov [rbx+47*8], rax
+        # in the memory of the program, which is over: a root, the physical memory (1), 0 to 2 GiB (2, 3, 4) as the program had them, the code (5)
+        mov r12, block[rip]
+        add r12, VLO
+        lea rdi, [r12+r8]
+        mov ecx, 5 * 512
+        rep stosq
+        lea rdi, [r12+r8]
+        lea rax, [r12+0x2003]
+        mov [rdi], rax
+        lea rax, [r12+0x1003]
+        mov [rdi+8], rax
+        lea rax, [r12+0x3003]
+        mov [rdi+0x2000], rax
+        lea rax, [r12+0x4003]
+        mov [rdi+0x2008], rax
+        mov eax, 0x83
+        xor ecx, ecx
+1:      mov [rdi+rcx*8+0x1000], rax
+        add rax, 0x40000000
+        inc ecx
+        cmp ecx, 512
+        jb 1b
+        mov rax, block[rip]
+        or rax, 0x83
+        mov ecx, VLO >> 21
+1:      mov rdx, rcx
+        shl rdx, 21
+        add rdx, rax
+        mov [rdi+rcx*8+0x3000], rdx
+        inc ecx
+        cmp ecx, VHI >> 21
+        jb 1b
+        lea rsi, hop[rip]
+        lea rdi, [r12+r8+0x5000]
+        mov rax, rdi
+        mov ecx, offset hop_size
+        rep movsb
+        lea rsi, [r11+r8]
+        lea rdi, [r9+r8]
+        mov rcx, r10
+        mov esp, VHI - 64
+        jmp rax
+hop:    mov cr3, r12
+        rep movsb
+        mov rsi, r9
+        mov rdx, r10
+        mov ecx, [r8+r9+0x40]
+        add rcx, r9
+        add rcx, r8
+        jmp rcx
+        .set hop_size, . - hop
 pci_at: mov edx, 0xcf8
         out dx, eax
         mov edx, 0xcfc
@@ -234,23 +354,26 @@ reset:  mov ecx, 0x4000 """)
 put("""msg_nl:    .asciz "\\n"
 """, """msg_nl:    .asciz "\\n"
 msg_back:  .asciz "\\nkios: this system failed: back to the one before it\\n"
+msg_own:   .asciz "\\nkios: this system failed: it is started again from memory\\n"
 """)
 
-# ---- what a system on trial says is kept, in its own memory as all of it is seen from every table (PHYS): a fault may come under any
+put("""        # its stack as Linux leaves it: argc 1, argv, no environment
+""", """        mov dword ptr ready[rip], 1
+        # its stack as Linux leaves it: argc 1, argv, no environment
+""")
+
+# ---- what a system says is kept in its image, which is seen from every table: a fault may come under any
 put("""putc:   call putscr
-""", """putc:   cmp qword ptr trial[rip], 0
-        je 1f
-        push rcx
+""", """putc:   push rcx
         push rdi
-        movabs rdi, PHYS + INFO
-        add rdi, block[rip]
-        mov rcx, [rdi+48*8]
-        inc qword ptr [rdi+48*8]
+        lea rdi, said[rip]
+        mov rcx, saidn[rip]
+        inc qword ptr saidn[rip]
         and ecx, 2047
-        mov [rdi+rcx+2048], al
+        mov [rdi+rcx], al
         pop rdi
         pop rcx
-1:      call putscr
+        call putscr
 """)
 
 # ---- a processor with nothing to do looks at the time while there is a trial; the first that sees it over stops the kernel
@@ -298,7 +421,6 @@ put("""        jz 19f
         cmp qword ptr [rbx+46*8], 1
         jne 1f
         mov dword ptr nmis[rip], 0
-        mov qword ptr [rbx+48*8], 0
         call now
         add rax, 1900000000
         mov trial[rip], rax     # on trial, as a system is, before a byte is changed: what fails here too leads back

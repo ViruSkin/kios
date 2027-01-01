@@ -3,6 +3,10 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.19.0 (2027-01-01)
+
+- A system that is kept, and faults all the same, starts again from memory by itself, without the firmware, and `(last-failure)` tells why. The world comes back as the disk has it, programs begin anew. Before, the machine started anew by its firmware, and nobody knew why. A second fall within a minute still goes that way.
+
 ## 0.18.0 (2027-01-01)
 
 - `(last-failure)`: what a system or a kernel on trial said at last, when it failed or was not kept and the one before it runs again. `(machine)` says that there is something to read. Before, it stood on the screen only.

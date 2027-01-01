@@ -150,6 +150,7 @@ from memory and the system before it is started again from the bytes it was star
 then does the machine start with it. The one it replaces stays on a stick of `x86/live.sh` as `EFI/BOOT/OLD.EFI`: renamed to `BOOTX64.EFI`, it is started again. An update by the service `update` is on trial
 the same way, and a version that was not kept is not taken again.
 Why it failed can be read over the network: `(machine)` says that there was one, and `(last-failure)` the last 2048 bytes it said, a fault with its vector, error, `rip` and `cr2` among them. So for a kernel put in place by `(kernel DEF ...)`. They are in memory: until the next trial, or until the power is off.
+A system that was kept and faults all the same is started again from memory in the same way, without the firmware, with the world as the disk has it and the kernel of its image (not the changes of `(kernel DEF ...)`); if it falls again within a minute, the machine starts anew by its firmware, and the words are lost. One that hangs is not noticed once it is kept.
 
 What this does not save from: a kernel that stands in a read no device answers. Then the button, and the stick has the old one.
 
