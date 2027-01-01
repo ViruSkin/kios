@@ -186,7 +186,7 @@
                         (do (set-at s2 0 x)
                             (if (not (st-keep s2 m2)) false (do (if (!= from 0) () (let ((z (st-rid (get s 14) gen))) ())) true))))))))))))))))
 (publish (defn st-tidy :doc "If more than two thirds of the files are old (and they have more than 4 MiB), what is alive moves to the next generation: was it so? s, which has the lock, is of no use then. again: as st-win has it." :rgn (g h) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (again bool)) :out (y bool) :eff (div fs heap (err oom))
-  :body (let ((r (get s 0))) (let ((live (+ (get s 6) (* 80 (st-size s m r))))) (if (< (get s 7) (+ 4194304 (* 3 live))) false (st-next-gen s m again 0))))))
+  :body (let ((r (get s 0))) (let ((alive (+ (get s 6) (* 80 (st-size s m r))))) (if (< (get s 7) (+ 4194304 (* 3 alive))) false (st-next-gen s m again 0))))))
 
 ; ---- a store as kios 0.2 and 0.3 left it: an address was the file << 32 | the byte in it
 

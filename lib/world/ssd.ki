@@ -220,7 +220,7 @@
                 (let ((ok (= (ssd-go 2 1 (+% at (/ k 512)) (/ (+% want 511) 512) bf) 0))) (do (os-close g) (if ok (recur (+ k want)) k))))))))))))
 (publish (defn ssd-serve :doc "The service that takes files for the store at port." :in ((port u64)) :out (r u64) :eff (io dev div fs heap (err oom))
   :body (region r (let ((b (new-arr r 1048576 (the u8 0))) (p (new-arr r 64 (the u8 0))))
-    (do (let ((ls (let ((e (put-n p (put-s p 0 "/net/listen/") port))) (os-open p 0 0)))) ())
+    (do (let ((lst (let ((e (put-n p (put-s p 0 "/net/listen/") port))) (os-open p 0 0)))) ())
       (loop () (let ((c (http-accept port))) (if (> c 1000000) 1 (do (ssd-take c b) (os-close c) (recur))))))))))
 
 ; ---- from the web to the store: (ssd-wget URL NAME)

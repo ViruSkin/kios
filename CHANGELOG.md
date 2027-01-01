@@ -3,6 +3,10 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.24.1 (2027-01-01)
+
+- Each form of a session is compiled in little more than half the time: two variables in the library had the names of functions, and through them `kic` read much of the library whole each time.
+
 ## 0.24.0 (2027-01-01)
 
 - Programs that take much memory stop less often: who fills memory from one end to the other is given as many pages ahead as it took in a row before, up to 64. Each form of a session is such a program (`kic` takes some 25 000 pages for the smallest).

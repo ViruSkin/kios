@@ -187,9 +187,9 @@
     (if (= a 0) ()
       (do (ob-refs s m o f r a add)
         (if (not (ob-ix? d)) ()
-          (let ((x (st-w s m a)) (y (st-w s m (+ a 8)))) (let ((ls (!= (bit-and x 256) 0)))
-            (loop ((i (the u64 0))) (if (>= i (if ls (shr x 32) 1)) ()
-              (do (let ((a1 (if ls (+ (+ r y) (* 16 i)) a)))
+          (let ((x (st-w s m a)) (y (st-w s m (+ a 8)))) (let ((lst (!= (bit-and x 256) 0)))
+            (loop ((i (the u64 0))) (if (>= i (if lst (shr x 32) 1)) ()
+              (do (let ((a1 (if lst (+ (+ r y) (* 16 i)) a)))
                     (let ((n (let ((x1 (st-w s m a1))) (+ 64 (if (ob-in? (bit-and x1 255)) 0 (* 2 (shr x1 32)))))))
                       (region z (let ((k (new-arr z n (the u8 0)))) (let ((e (let ((e0 (put-b k (put-be k (ob-key k 4 (shr o 40) 4) f 4) 1))) (ob-enc s m r a1 k e0)))) (let ((e2 (put-be k e o 8))) (ob-put-key s m k e2 add)))))))
                   (recur (+ i 1)))))))))))))
@@ -235,15 +235,15 @@
     (put-b out (loop ((f (the u64 0)) (e (put-b out at 123))) (if (>= f n) e
       (if (!= (ob-d s m K f 1) g) (recur (+ f 1) e)
         (let ((d (ob-d s m K f 0)) (to (ob-d s m K f 3)) (x (ob-d s m K f 4)) (w (ob-d s m K f 5)))
-          (let ((t (bit-and d 255)) (ls (!= (bit-and d 512) 0)))
+          (let ((t (bit-and d 255)) (lst (!= (bit-and d 512) 0)))
             (let ((e1 (put-s out (ob-bytes s m (+ K (bit-and x 4294967295)) (shr x 32) out (put-b out (if (= e (+ at 1)) e (put-b out e 44)) 34)) "\":")))
-              (let ((e2 (if ls (put-b out e1 91) e1)))
+              (let ((e2 (if lst (put-b out e1 91) e1)))
                 (let ((e3 (if (= t 13) (ob-fields s m K to out e2)
                         (let ((e4 (put-b out e2 34)))
                           (let ((e5 (if (!= t 12) (put-type out e4 (bit-and d 16712191))
                                       (let ((e6 (put-s out e4 "link "))) (if (= to 0) (put-s out e6 "any") (let ((K2 (ob-kind s m to))) (let ((x2 (st-w s m (+ K2 32)))) (ob-bytes s m (+ K2 (bit-and x2 4294967295)) (shr x2 32) out e6))))))))
                             (put-b out (if (= (shr w 32) 0) e5 (ob-str s m (+ K (bit-and w 4294967295)) (shr w 32) out (put-b out e5 32))) 34))))))
-                  (recur (+ f 1) (if ls (put-b out e3 93) e3)))))))))) 125))))
+                  (recur (+ f 1) (if lst (put-b out e3 93) e3)))))))))) 125))))
 (publish (defn ob-say-no :doc "The answer when it cannot be (s 12): why. K: the kind it is about, 0 if none." :rgn (g h a o) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (q (& a (arr u8))) (n u64) (out (&! o (arr u8)))) :out (e u64) :eff (div fs heap (err oom))
   :body (let ((why (get s 12)) (at (get s 2586)) (kn (get s 15)))
     (let ((e (- (say-no out (if (= why 1) "there is no such kind" (if (= why 2) "there is no such object" (if (= why 3) "not right" (if (= why 4) "it links to nothing, or to another kind"
@@ -259,8 +259,8 @@
   :rgn (g h a x y) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (q (& a (arr u8))) (o u64) (n u64) (kn u64) (qa u64) (qe u64) (g u64) (tb (&! x (arr u64))) (nb (&! y (arr u8)))) :out (r u64) :eff (div fs heap (err oom))
   :body (loop ((p (js-in q o n))) (if (>= p n) 0
     (let ((pe (js-end q p n)) (v0 (js-val q p n)))
-      (let ((ls (= (get q v0) 91)) (nx (js-next q (js-skip q v0 n) n)) (bad (+ p 9223372036854775808)))
-        (let ((v (if ls (js-in q v0 n) v0)))
+      (let ((lst (= (get q v0) 91)) (nx (js-next q (js-skip q v0 n) n)) (bad (+ p 9223372036854775808)))
+        (let ((v (if lst (js-in q v0 n) v0)))
           (if (or (not (name-ok q (+ p 1) pe)) (or (>= v n) (and (!= (get q v) 34) (!= (get q v) 123)))) bad
           (if (and (= g 0) (or (word-is q (+ p 1) pe "object") (or (word-is q (+ p 1) pe "version") (or (word-is q (+ p 1) pe "at") (word-is q (+ p 1) pe "by"))))) bad
             (let ((c (get tb 0)))
@@ -274,7 +274,7 @@
                           (let ((to (if part (if (< had c) (get tb (+ d 3)) (+ (get tb 1) 0)) (if (not lk) 0 (if (word-is nb (min2 te (+ sp 1)) s2 "any") 0 (if (and (= (- s2 (min2 s2 (+ sp 1))) (- qe qa)) (loop ((j (the u64 0))) (if (>= (+ qa j) qe) true (if (= (get q (+ qa j)) (get nb (+ (+ sp 1) j))) (recur (+ j 1)) false)))) kn
                                       (let ((k2 (ob-kind-of s m nb (min2 te (+ sp 1)) s2))) (if (= k2 0) 9223372036854775807 k2)))))))
                                 (t (if part 13 (if lk 12 (let ((t (type-at nb z0 sp))) (if (or (= (bit-and t 255) 9) (= (bit-and t 255) 11)) 0 t))))))
-                            (let ((d0 (bit-or t (the u64 (if ls 512 0)))))
+                            (let ((d0 (bit-or t (the u64 (if lst 512 0)))))
                               (if (or (or (= t 0) (= to 9223372036854775807)) (and (< had c) (or (!= (bit-and (bit-xor (get tb d) d0) 18446744073709551359) 0) (!= (get tb (+ d 3)) to)))) bad
                                 (do ; what it says, behind its name
                                     (let ((from (min2 te (+ s2 1))))
