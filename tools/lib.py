@@ -159,6 +159,10 @@ def forms(text):
         else:
             i += 1
     return out
+# what these macros write is hidden (templates), so (lib DEF ...) would not find who uses them: the library itself does not
+for m in mods:
+    for name, words in forms(texts[m]):
+        if m not in ("kind", "spec") and {"see-objects", "change-objects", "defkind"} & set(words): sys.exit(name + " of " + m + " uses a macro of kind.ki: see lib-part of kernel.ki")
 # world-deps: a line for each definition of the library, its module, then the definitions of the library it names;
 # a line module-NAME NAME, then the modules it uses
 fs = {m: forms(texts[m]) for m in mods}

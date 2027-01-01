@@ -110,9 +110,9 @@ once, with all of them in it. So a function may change its parameters or its eff
 there are definitions only, each name once.
 
 `(lib DEF DEF ...)` changes the library itself, while everything runs: the definitions take the places of those of the same names in its text (`/lib.ki`), new ones are added, and `kic` compiles
-the library again beside the one there is, then the session on it. Only when both are accepted is it the library, and what in it calls a changed function calls the new one. Until then, and if
+them, and all in the library that calls them, onto the library there is, beside it (`lib-part`; all of the library if a macro, an expansion, a spec or the `:inv` of a type needs one of them, or if that is more than half of it), then the session on it. Only when both are accepted is it the library, and what in it calls a changed function calls the new one. Until then, and if
 anything is said against it, nothing has changed. The services go over to it by themselves ([services](services.md#new-code-and-nothing-stops)). `(lib)` alone gives back the library that came with the
-system. What was changed is in `/lib.own`, and is there again after a loss of power; a system with another library (an update) begins with its own, and `(machine)` says that the changes are not in it:
+system, which is there compiled. What was changed is in `/lib.own`, and is there again after a loss of power; a system with another library (an update) begins with its own, and `(machine)` says that the changes are not in it:
 they belong into its sources by then.
 
 `(kernel DEF DEF ...)` does the same to the kernel, on x86-64: its text is `/kernel.ki`. Only the functions that changed are compiled, and those that depend on what changed in them: the rest is taken from what `kic` kept of the last compiling (its word `again`; `/j0.kernel`, which comes with the image and lives in memory only), byte for byte what a full one gives. When it is compiled (some seconds; all goes on meanwhile) the processors stop, the numbers of the kernel are put aside, the new code lies where the old one did and takes the numbers up again (`kern-go`, `kern-took?`; `hw-call` 13 of `x86/boot.py`).

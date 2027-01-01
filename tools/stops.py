@@ -8,7 +8,7 @@ say-mods say-world uses-word say-users ends-amp forget-start forget-name digits-
 serv-list serv-do command group-has group-put group-new group-read group-src start-group
 jour-read jour-batch jour-more? jour-init
 pz-io pz-put pz-get pz-part pz-frames pz-world pause-mid pause-room pause-ask pause-do pause-back pause-head world-nums sess-again
-lib-mark0 lib-of lib-start lib-next lib-done lib-name lib-no
+lib-mark0 lib-of lib-start lib-next lib-done lib-name lib-no lib-part part-kind form-slot word-next
 own-of kern-mark kern-why kern-go kern-took? kern-gone kern-start kern-next kern-keep kern-back sum-now nums-put""".split())
 text = open(sys.argv[1], "rb").read()
 left, fn = {}, None
