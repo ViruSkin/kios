@@ -149,6 +149,7 @@ where the new system cannot take it over, programs, files and services come back
 from memory and the system before it is started again from the bytes it was started from. `tools/update.py` says `(keep)` once the new one answers in the network and its shell does what it is told; only
 then does the machine start with it. The one it replaces stays on a stick of `x86/live.sh` as `EFI/BOOT/OLD.EFI`: renamed to `BOOTX64.EFI`, it is started again. An update by the service `update` is on trial
 the same way, and a version that was not kept is not taken again.
+Why it failed can be read over the network: `(machine)` says that there was one, and `(last-failure)` the last 2048 bytes it said, a fault with its vector, error, `rip` and `cr2` among them. So for a kernel put in place by `(kernel DEF ...)`. They are in memory: until the next trial, or until the power is off.
 
 What this does not save from: a kernel that stands in a read no device answers. Then the button, and the stick has the old one.
 

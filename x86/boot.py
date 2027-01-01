@@ -9,6 +9,7 @@
 - hw-call 10: rsi 0 when the trial ends (0: there is none), 2 it is good, 1 back to the one before.
 Words of info from 40 on: 40 where the image is as it was, 41 its bytes, 42 where it runs, 43 to 45 the same of the system before,
 46: 1 on trial, 2 the one started in the place of this one failed; 47: where the world is that the system before this one gives (hand-do in over.ki), 0: it does not. (20 to 39 are the kernel's: kword.)
+48: how many bytes were said since the trial began; the last 2048 of them lie from word 256 on, a ring: what a system that fails says at last is there for the one before it ((last-failure) in over.ki).
 Each place that is changed has to be there exactly once: a new boot.s of Ki that is not as this file knows it ends the build."""
 import os, shutil, sys
 src, out = sys.argv[1:3]
@@ -55,8 +56,9 @@ i_at:   .quad 0
 i_old:  .quad 0, 0, 0
 i_state: .quad 0
         .quad 0
+i_said: .fill 464, 8, 0         # to the end of the page
 """)
-put("        mov ecx, 20\n        rep movsq\n", "        mov ecx, 48\n        rep movsq\n", 2)
+put("        mov ecx, 20\n        rep movsq\n", "        mov ecx, 512\n        rep movsq\n", 2)
 put("""        pop qword ptr i_packn[rip]
 """, """        pop qword ptr i_packn[rip]
         lea rdi, info[rip+160]
@@ -65,6 +67,7 @@ put("""        pop qword ptr i_packn[rip]
         rep stosq
         cmp qword ptr i_state[rip], 1
         jne 1f
+        mov i_said[rip], rax
         dec rax
         mov trial[rip], rax     # from now on; for how long is said when there is a clock
 1:
@@ -233,6 +236,23 @@ put("""msg_nl:    .asciz "\\n"
 msg_back:  .asciz "\\nkios: this system failed: back to the one before it\\n"
 """)
 
+# ---- what a system on trial says is kept, in its own memory as all of it is seen from every table (PHYS): a fault may come under any
+put("""putc:   call putscr
+""", """putc:   cmp qword ptr trial[rip], 0
+        je 1f
+        push rcx
+        push rdi
+        movabs rdi, PHYS + INFO
+        add rdi, block[rip]
+        mov rcx, [rdi+48*8]
+        inc qword ptr [rdi+48*8]
+        and ecx, 2047
+        mov [rdi+rcx+2048], al
+        pop rdi
+        pop rcx
+1:      call putscr
+""")
+
 # ---- a processor with nothing to do looks at the time while there is a trial; the first that sees it over stops the kernel
 put("""        cmp rax, rcx
         jb 1b
@@ -278,6 +298,7 @@ put("""        jz 19f
         cmp qword ptr [rbx+46*8], 1
         jne 1f
         mov dword ptr nmis[rip], 0
+        mov qword ptr [rbx+48*8], 0
         call now
         add rax, 1900000000
         mov trial[rip], rax     # on trial, as a system is, before a byte is changed: what fails here too leads back

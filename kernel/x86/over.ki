@@ -692,13 +692,18 @@
               (if (not (and (if (< old c) (slot-free k old) true) (and (slot-free k s) (and (slot-io p true (+ (slot-at k s) 8) n) (disk-cmd p 234 0 0 0 0 false))))) 3
                 (do (loop ((i (the u64 0))) (if (>= i 512) () (do (po64 (+ 3271823360 i) (if (< i 80) (pk64 (+ 3288330240 i)) 0)) (recur (+ i 8)))))
                     (if (and (esp-sec p true (slot-at k s)) (slot-last k s)) 0 3))))))))))))
-(publish (defn mach-word :doc "(models), (model NAME), (model-new NAME BYTES), (model-keep), (model-rm NAME), (copy-to-ssd)." :in ((w u64)) :out (y bool) :eff () :total true :body (or (= w 126909394743149) (= w 465557548909) (= w 7308829188849692525) (= w 7307984763919560557) (or (= w 7886415841059958637) (= w 3273963192781401955)))))
+(publish (defn mach-word :doc "(models), (model NAME), (model-new NAME BYTES), (model-keep), (model-rm NAME), (copy-to-ssd), (last-failure)." :in ((w u64)) :out (y bool) :eff () :total true :body (or (= w 126909394743149) (= w 465557548909) (= w 7308829188849692525) (= w 7307984763919560557) (or (= w 7886415841059958637) (or (= w 3273963192781401955) (= w 7593462792136647020))))))
+(publish (defn last-failure :doc "(last-failure): what the system or the kernel said at last that was on trial, and was not kept or failed, so that this one was started again (x86/boot.py: words 46, 48 and from 256 on)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
+  :body (let ((n (info 48)))
+    (if (or (!= (info 46) 2) (= n 0)) (ksay k "none since the machine was started, or since the last trial")
+      (loop ((i (if (> n 2048) (- n 2048) 0)))
+        (if (>= i n) () (let ((j (mod i 2048))) (do (kput k (bit-and (shr (info (+ 256 (/ j 8))) (* 8 (mod j 8))) 255)) (recur (+ i 1)))))))))) 
 (publish (defn machine-do
-  :doc "The models: (models) lists those on the disk; (model \"NAME\") makes one that in memory; (model-rm \"NAME\") takes one from the disk; (model-new \"NAME\" BYTES) makes room for one that comes: its bytes are written to /dev/model, then (model-keep) makes it the one in memory and puts it on the disk (model-get does all this). (copy-to-ssd): see there."
+  :doc "The models: (models) lists those on the disk; (model \"NAME\") makes one that in memory; (model-rm \"NAME\") takes one from the disk; (model-new \"NAME\" BYTES) makes room for one that comes: its bytes are written to /dev/model, then (model-keep) makes it the one in memory and puts it on the disk (model-get does all this). (copy-to-ssd), (last-failure): see there."
   :rgn (r h g) :in ((k (&! r kst)) (w u64) (fm (& h (arr u8))) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((a (loop ((i (the u64 0))) (if (>= i n) n (if (= (get fm i) 34) (+ i 1) (recur (+ i 1)))))))
     (let ((e (loop ((i a)) (if (>= i n) n (if (= (get fm i) 34) i (recur (+ i 1)))))))
-      (if (= w 3273963192781401955) (copy-to-ssd k) (do
+      (if (= w 3273963192781401955) (copy-to-ssd k) (if (= w 7593462792136647020) (do (last-failure k) (kput k 10)) (do
         (if (= w 126909394743149)
           (let ((c (loop ((s (the u64 0)) (c (the u64 0)))                                            ; c: the places taken
                      (if (>= s (get (. k nt) 613)) c
@@ -724,7 +729,7 @@
               (if (= w 7886415841059958637)
                 (ksay k (if (slot-free k s) "ok, taken away" "the disk failed"))
                 (if (slot-load k s tmp) (do (let ((z (slot-last k s))) ()) (ksay k "ok")) (ksay k "it was not read: the disk failed, or it is larger than the memory for it")))))))))
-        (kput k 10)))))))
+        (kput k 10))))))))
 (publish (defn disk-model
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs)
   :body (if (or (= (get (. k nt) 613) 0) (!= (model-size) 0) (not (esp-sec (get (. k nt) 600) false (get (. k nt) 611)))) ()
@@ -744,7 +749,8 @@
               (if (not (file? f)) () (if (file-set k f a n) (fw! k f 35 3) ()))))))))))
 (publish (defn build-say :doc "The line build: of the image (x86/pack.sh: the seconds since 1970 when it was made; the file /version)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
   :body (let ((b (the u64 3271032832))) (if (!= (pk64 b) 3563580289168271723) ()
-    (do (ksay k "build: ") (loop ((i (the u64 0))) :dec ((- 32 i)) (if (or (>= i 32) (>= i (pk64 (+ b 8)))) () (do (kput k (pk8 (+ b (+ 32 i)))) (recur (+ i 1))))) (kput k 10))))))
+    (do (ksay k "build: ") (loop ((i (the u64 0))) :dec ((- 32 i)) (if (or (>= i 32) (>= i (pk64 (+ b 8)))) () (do (kput k (pk8 (+ b (+ 32 i)))) (recur (+ i 1))))) (kput k 10)
+        (if (= (info 46) 2) (ksay k "on trial before: another system or kernel, and it was not kept or failed; what it said at last: (last-failure)\n") ()))))))
 (publish (defn update-take
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((b (the u64 3271032832)) (z (if (= (info 47) 0) (first-services k tmp) ())) (z2 (first-files k tmp 3268411392)) (z3 (let ((t (kern-text))) (if (= t 0) () (let ((f (file-frozen k "/kernel.ki" tmp (+% t 4096) (pk64 (+% t 8))))) ())))) (h (+% (info 16) (* 4096 (/ (+ (info 17) 4095) 4096)))))      ; "kiupdat1", the length of the version, that of the key, 0, the version (at 32), the key (at 64)
