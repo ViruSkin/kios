@@ -3,6 +3,10 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.26.1 (2027-01-01)
+
+- Built with Ki 0.96.0, and it is the language inside: a macro of a module no longer changes a variable of its name in another one.
+
 ## 0.26.0 (2027-01-01)
 
 - `(lib DEF ...)` compiles only what changes: these functions and all that call them, put onto the library there is. Some seconds are saved each time; what a macro or a type's `:inv` needs still has all of it compiled. `(lib)` takes the library of the system as it lies there, without compiling it.
