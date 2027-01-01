@@ -45,6 +45,7 @@ The build stops at anything the checker does not confirm. Only functions with th
 - The journal has no limit and lies in pieces in memory: so programs see it through a window (`av` in `jour.ki`), never `get w` for a word of the log.
 - The calls of the system are functions over `os-call`: `lib/base/sys.ki` for programs, the first lines of `kernel.ki` and `x86/pc.ki` for the kernel. A new one goes there; no `extern os-…` but the four of the language.
 - `(kernel DEF ...)` puts another kernel in place while devices and programs go on (`kern-go`, `kernel/x86/over.ki`): what a kernel knows must lie in `nt`, `m`, `ctx`, `g` or fixed memory, never only in its own heap; else the next one does not have it.
+- A kernel that falls gives its world to the next one (`fell-take`, `kernel/x86/over.ki`): what it knows must lie there as above, and where it does something for a slot or a form, `nt` 766 or 767 says so (`fell-end` ends that one).
 - The files of Ki that `kic` reads beside a program (`*-start.ki`, `linux.ki`) come with the image, in the second half of `out/roots.bin` (0xC23C0000, `first-files`): `kic` and they must be of one version.
 - The start (boot.s) is that of Ki changed by `x86/boot.py`; words 40 to 46 of what the loader tells are its own, 20 to 39 the kernel's (`kword`).
 - The store of the tables and objects is seen through a window (`fam-at` in `kernel.ki`): its files are only added to, and none that someone looks at can be removed or cut (`file-seen?`, EBUSY). A region that had a window is followed by `(st-away)`.

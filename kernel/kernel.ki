@@ -4085,6 +4085,7 @@
 ; numbers and the same memory (kern-go; kernel/x86/over.ki): no device is begun anew, no connection ends, no program knows. It is on trial until (keep): after 190 s, or when it
 ; faults, the system starts again as it was started. nt 764: 0 the kernel of the system runs, 1 a changed one on trial, 2 a changed one that was kept; 765 the sum of the system's
 ; (code-sum) while another runs. Files: /kernel.next (what was given), /kernel.next.ki, /kernel.next.bin (the text and the code of the one on trial), and of the one kept
+; nt 766 and 767: what the kernel is at work with, for the one that takes its place if it falls (fell-end).
 ; /kernel.own (the mark of the kernel it was made of, then all that was changed), /kernel.own.ki, /kernel.own.bin: a machine that starts goes over to that by itself (kern-back).
 (publish (defn kern-mark :doc "The mark of the kernel that came with the system, of its text; 0 if it came without one (then it cannot be changed so)." :in () :out (h u64) :eff (dev div) :body 0))
 (publish (defn kern-why :doc "Why the kernel in file f cannot take the place of the one that runs: 0 it can, 1 it is none or too long, 2 it knows the world in another way (world-form), 3 this system is on trial, 4 there is no memory for it, 5 this machine has no way to do it." :rgn (r) :in ((k (&! r kst)) (f u64)) :out (w u64) :eff (dev div) :body 5))
@@ -4749,7 +4750,7 @@
                  (if (or (>= j 4294967295) (>= j (jobs k))) first
                    (recur (+ j 1) (if (and (and (= (jj k j 0) 8) (not (and busy (= (jj k j 21) 1)))) (or (= first 4294967295) (< (jj k j 3) (jj k first 3)))) j first))))))
         (if (= j 4294967295) ()
-          (do (form-go k kic j busy tmp) (recur))))))))
+          (do (set-at (. k nt) 767 (+% j 1)) (form-go k kic j busy tmp) (set-at (. k nt) 767 0) (recur))))))))
 
 (publish (defn harts-take
   :doc "Each hart that stopped: what stopped it is taken for its slot (on-trap; its output kept if it belongs to a job of /ki); the slot runs on there (hw-start), or the hart is idle; a program that ended lets its job go on. Did any stop?"
@@ -4763,12 +4764,13 @@
               (let ((o (out-of k qj ql))) (do (hart-off k h q)
                   (set! (. k out) o)
                   (swap-in k q) (set! (. k cur) q)
-                  (let ((w (on-trap k q tmp c (get (. k hs) (+ 4096 h)))))
+                  (let ((w (do (set-at (. k nt) 766 q) (on-trap k q tmp c (get (. k hs) (+ 4096 h))))))
                     (do (if (= w 0)
                           (if (>= (hw-time) (get (. k hs) (+ 8192 h))) (swap-out k q)      ; its slice is over: a program that does one call after another may never see the timer
                           ; on with what is left of its slice: the hart's timer is put off whenever it stops
                           (do (swap-out k q) (hart-on k h q)))
                           (if (= w 2) (if (>= qj 4294967295) (pw! ql 0 0) (job-next k qj ql kic tmp)) ()))
+                        (set-at (. k nt) 766 0)
                         (set! (. k out) 4294967295)
                         (recur (+ h 1) true)))))))))))))
 
@@ -4987,9 +4989,11 @@
                   (let ((qj (job-of k ql)))
                     ; the output of a job of /ki is kept, not shown
                     (let ((o (out-of k qj ql))) (do (set! (. k out) o)
+                        (set-at (. k nt) 766 q)
                         (if (step k q tmp (if (> (deref (. k nhart)) 1) 10000 quantum))
                           (if (>= qj 4294967295) (pw! ql 0 0) (job-next k qj ql kic tmp))
                           ())
+                        (set-at (. k nt) 766 0)
                         (set! (. k out) 4294967295)
                         (recur q)))))))))))))))
 
@@ -5029,6 +5033,24 @@
   :body ()))
 
 (publish (defn serv-held :doc "Are the services of the world not to be started, since the machine hung with them the last time? On this machine: never." :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom)) :body ()))
+(publish (defn fell-ready :doc "At the start of the kernel: the machine is told where the state is, so that it can be taken from a kernel that falls. On this machine: nothing." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs) :body ()))
+(publish (defn fell-end
+  :doc "The kernel before this one fell (kern-took?), or there was none such: what it was at work with (nt 766 a slot, whose call it did; 767 a job + 1, whose form it began) ends, for it may make this one fall too. All else goes on."
+  :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (let ((q (get (. k nt) 766)) (j1 (get (. k nt) 767)))
+    (do (set-at (. k nt) 766 0) (set-at (. k nt) 767 0)
+      (if (= j1 0) () (if (= (jj k (- j1 1) 0) 0) () (job-fail k (- j1 1) "the kernel failed when it did this form, and another one took its place: (last-failure)")))
+      (if (or (= q 0) (= (pw q 0) 0)) ()
+        (let ((ql (grp-of k q)))
+          (let ((qj (job-of k ql)))
+            (let ((o (out-of k qj ql))) (do
+              (set! (. k out) o)
+              (swap-in k q) (set! (. k cur) q)
+              (if (!= (get (. k m) 0) 1) () (do
+                (ksay k "stopped: the kernel failed when it did a call of this program, and another one took its place: (last-failure)") (kput k 10)
+                (end-group k q 9223372036854776062)))      ; a service is started again (serv-next)
+              (if (>= qj 4294967295) (pw! ql 0 0) (job-next k qj ql kic tmp))
+              (set! (. k out) 4294967295))))))))))
 (publish (defn main :in () :out (code u64) :eff (dev div fs heap (err oom))
   :body
   (region g
@@ -5041,7 +5063,7 @@
                          (new-arr g 12288 (the u64 0))
                          0 4294967295 4294967295 0 0 1 0 0)))
           (tmp (new-arr g 4096 (the u8 0))))
-      (if (kern-took? k) (sched k (file-named k "/bin/kic" tmp false) tmp 100000) (do
+      (if (do (fell-ready k) (kern-took? k)) (let ((kic (file-named k "/bin/kic" tmp false))) (do (fell-end k kic tmp) (sched k kic tmp 100000))) (do
         (uart-init)
         (say "kios: ") (say (release)) (os-put 10)
         (freeze (model-size))

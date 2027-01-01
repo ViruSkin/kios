@@ -7,13 +7,18 @@
 - A system that is good, and faults or ends with a code all the same, is started again from memory too, by itself and without the firmware (again_own): the world comes back
   as the disk has it. Not if it fell less than a minute ago: then the machine starts anew by the firmware, which begins all devices.
 - hw-call 13: the rdx bytes at the real address rsi take the place of the program that runs, the machine going on as it is (kern-go in over.ki); on trial if word 46 is 1.
+- A kernel that falls while the system goes on without it (again_mem): the programs on the other processors are stopped, each with its registers kept, what the kernel knows is copied to SAVE, and the
+  kernel of this image takes the place of the one that fell, as in hw-call 13; it takes the world from there, looks whether it is sound, and goes on (fell-take in over.ki). So when a kernel put in place by
+  hw-call 13 fails on trial. Words of INFO for it, from the kernel: 50 1 when the world is there, 51 1 while a disk is at work (then the disk is asked for the world: again_own), 52 where its arrays begin, 53 their
+  bytes, 54 to 59 where m, ctx, pctx, g, nt and hs of kst are, 60 where its 8 numbers are, 61 the form of the world. Not twice within a minute: then again_own.
+- hw-call 15: this kernel has failed, as it finds itself (rsi 1: as a fault; 0: the world in memory is not sound: again_own).
 - hw-call 14: the kernel is at work (rsi 1); it does something long, and goes on with it (2); it is not watched from now on (0). A watched one that says nothing for a minute is stopped with an NMI by
   a processor with nothing to do, which looks once a second, and again_own follows; if not even that helps (a device that does not answer holds the processor), the machine starts anew by its firmware.
 - A fault, and that NMI, tell where the kernel was: rip, then what on its stack looks like the places it was called from.
 - hw-call 11: from now on hw-time counts from rsi (a world that was paused has its own time); no program may run yet. 12: the word rdx to the port rsi.
 - hw-call 10: rsi 0 when the trial ends (0: there is none), 2 it is good, 1 back to the one before.
 Words of info from 40 on: 40 where the image is as it was, 41 its bytes, 42 where it runs, 43 to 45 the same of the system before,
-46: 1 on trial, 2 the one started in the place of this one failed; 47: where the world is that the system before this one gives (hand-do in over.ki), 0: it does not. (20 to 39 are the kernel's: kword.)
+46: 1 on trial, 2 the one started in the place of this one failed, 3 the kernel did, and the world went on in memory; 47: where the world is that the system before this one gives (hand-do in over.ki), 0: it does not. (20 to 39 are the kernel's: kword.)
 48: how many bytes the system said that failed; the last 2048 of them lie from word 256 on, a ring ((last-failure) in over.ki). 49: the counter of the processor when it fell.
 Each place that is changed has to be there exactly once: a new boot.s of Ki that is not as this file knows it ends the build."""
 import os, shutil, sys
@@ -100,6 +105,8 @@ toff:   .quad 0                 # what is added to the time of the counter: a wo
 nmis:   .long 0, 0
 beat:   .quad 0                 # the counter of the processor when the kernel last was at work, 0: it is not watched
 late:   .quad 0                 # ... when it was first seen to say nothing
+took:   .quad 0                 # ... when again_mem last was
+ktrial: .long 0                 # 1: what is on trial is a kernel (hw-call 13)
 traced: .long 0
 dying:  .long 0                 # 1: on the way to a start from memory
 ready:  .long 0                 # 1: what the machine is, is told (INFO)
@@ -190,7 +197,34 @@ died:   mov eax, 1
         test eax, eax
         jnz reset               # a fault on this way
         cmp qword ptr trial[rip], 0
+        je 5f
+        cmp dword ptr ktrial[rip], 0    # another system, not another kernel
+        je back_old
+5:      cmp dword ptr ready[rip], 0
+        je 6f
+        mov ecx, 0x1b
+        rdmsr
+        test eax, 0x100
+        jz 6f
+        movabs r13, PHYS + INFO
+        add r13, block[rip]
+        cmp qword ptr [r13+50*8], 1
+        jne 6f
+        cmp qword ptr [r13+51*8], 0
+        jne 6f
+        mov rcx, took[rip]
+        test rcx, rcx
+        jz again_mem
+        rdtsc
+        shl rdx, 32
+        or rax, rdx
+        sub rax, rcx
+        imul rdx, i_hz[rip], 60
+        cmp rax, rdx
+        jae again_mem
+6:      cmp qword ptr trial[rip], 0
         jne back_old
+fall_own:
         cmp dword ptr ready[rip], 0
         je reset
         cmp qword ptr i_pris[rip], 0
@@ -280,6 +314,111 @@ back_old:                       # the system before this one, from memory
         add rcx, r9
         add rcx, r8
         jmp rcx
+again_mem:                      # the kernel alone, the machine and the world in memory going on
+        cli
+        cld
+        mov qword ptr trial[rip], 0
+        mov dword ptr ktrial[rip], 0
+        mov qword ptr beat[rip], 0
+        mov qword ptr late[rip], 0
+        mov dword ptr nmis[rip], 0
+        lea rdi, msg_mem[rip]
+        call puts
+        mov eax, ss             # if this is the NMI: the next one may come
+        mov rcx, rsp
+        push rax
+        push rcx
+        pushfq
+        mov eax, cs
+        push rax
+        lea rax, 1f[rip]
+        push rax
+        iretq
+1:      mov edi, 1              # the programs on the other processors stop, as at the end of their slice
+1:      cmp rdi, npcs[rip]
+        jae 3f
+        mov rdx, rdi
+        pcof rdx
+        cmp qword ptr [rdx+HERE], 1
+        jne 2f
+        cmp qword ptr [rdx+STATE], 1
+        jne 2f
+        mov qword ptr [rdx+STOP], 1
+        call ipi
+2:      inc edi
+        jmp 1b
+3:      mov esi, 100000         # some 0.1 s: one that stands in a device is not waited for
+4:      mov edi, 1
+1:      cmp rdi, npcs[rip]
+        jae 3f
+        mov rdx, rdi
+        pcof rdx
+        cmp qword ptr [rdx+HERE], 1
+        jne 2f
+        cmp qword ptr [rdx+STATE], 1
+        je 5f
+2:      inc edi
+        jmp 1b
+5:      in al, 0x80
+        dec esi
+        jnz 4b
+3:      lea rax, pmlx[rip]
+        shl rax, 25
+        shr rax, 25
+        mov cr3, rax
+        mov ebx, INFO
+        lea rsi, said[rip]
+        mov edi, INFO + 2048
+        mov ecx, 256
+        rep movsq
+        mov rax, saidn[rip]
+        mov [rbx+48*8], rax
+        rdtsc
+        shl rdx, 32
+        or rax, rdx
+        mov [rbx+49*8], rax
+        mov took[rip], rax
+        mov qword ptr [rbx+46*8], 3
+        mov qword ptr [rbx+47*8], 1
+        mov edi, SAVE           # the words 50 to 65, the 8 numbers; from the next page on the arrays
+        lea rsi, [rbx+50*8]
+        mov ecx, 16
+        rep movsq
+        mov rsi, [rbx+60*8]
+        mov ecx, 8
+        rep movsq
+        mov edi, SAVE + 4096
+        mov rsi, [rbx+52*8]
+        mov rcx, [rbx+53*8]
+        rep movsb
+        mov qword ptr [rbx+50*8], 0
+        movabs rbx, PHYS
+        mov rdi, block[rip]
+        lea rdi, [rdi+rbx+VLO]
+        mov r8, rdi
+        mov ecx, (INFO - VLO) >> 3
+        xor eax, eax
+        rep stosq
+        mov rdi, r8
+        lea rsi, payload[rip]
+        mov ecx, offset payload_size
+        rep movsb
+        lea rax, pml4[rip]
+        shl rax, 25
+        shr rax, 25
+        mov cr3, rax
+        mov qword ptr pcs[rip+0x2000+INUSER], 0
+        mov dword ptr traced[rip], 0
+        mov dword ptr dying[rip], 0
+        mov esp, VHI - 64
+        mov qword ptr [rsp], 1
+        lea rax, name[rip]
+        mov [rsp+8], rax
+        mov qword ptr [rsp+16], 0
+        mov qword ptr [rsp+24], 0
+        mov eax, VLO
+        mov rax, [rax+24]
+        jmp rax
 again_own:                      # this system, from its bytes as they were, to where it runs: the other processors, the tables and the code that copies must not be there
         mov ecx, 0x830
         xor edx, edx
@@ -362,6 +501,7 @@ put("""msg_nl:    .asciz "\\n"
 msg_back:  .asciz "\\nkios: this system failed: back to the one before it\\n"
 msg_hang:  .asciz "\\nkios: the kernel did not answer, and was stopped where it was"
 msg_from:  .asciz "\\nki: on its stack "
+msg_mem:   .asciz "\\nkios: the kernel failed: another one takes its place, the world stays in memory\\n"
 msg_own:   .asciz "\\nkios: this system failed: it is started again from memory\\n"
 """)
 
@@ -430,6 +570,16 @@ put("""        mov rax, cr2
 put("""        # its stack as Linux leaves it: argc 1, argv, no environment
 """, """        mov dword ptr ready[rip], 1
         # its stack as Linux leaves it: argc 1, argv, no environment
+""")
+
+put("""        .set FAR, """, """        .set SAVE, 0x43000000   # what a kernel knew that fell (again_mem): above all that Ki gives a program, below the stack
+        .set FAR, """)
+# hw-start with a hart that cannot be (bit 63): where the array lies
+put("""hw_start:                       # rdi: the hart, rsi: the array, rdx: from which element
+""", """hw_start:                       # rdi: the hart, rsi: the array, rdx: from which element
+        mov rax, rsi
+        test rdi, rdi
+        js back
 """)
 
 # ---- what a system says is kept in its image, which is seen from every table: a fault may come under any
@@ -510,8 +660,14 @@ put("""        jz 19f
         jz 23f
         dec ecx
         jz 24f
+        dec ecx
+        jz 25f
         mov rax, -38
         jmp 9f
+25:     cmp rsi, 1
+        je died
+        mov dword ptr dying[rip], 1
+        jmp fall_own
 24:     cmp rsi, 2
         jne 1f
         cmp qword ptr beat[rip], 0
@@ -534,6 +690,7 @@ put("""        jz 19f
         mov dword ptr nmis[rip], 0
         call now
         add rax, 1900000000
+        mov dword ptr ktrial[rip], 1
         mov trial[rip], rax     # on trial, as a system is, before a byte is changed: what fails here too leads back
 1:      mov r12, cr3
         lea rax, pmlx[rip]

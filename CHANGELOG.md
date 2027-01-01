@@ -3,6 +3,11 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.21.0 (2027-01-01)
+
+- **The world outlives a kernel that falls.** It is in memory, and stays there: the kernel of the image takes the place of the one that faulted or hung, programs and connections go on. Only the program whose call the kernel did at that moment, or the form it began, ends. Before, the world came back from the disk and every program began anew; so it still is if the world in memory does not look sound, if a disk was being written or read at that moment, or if the kernel falls twice within a minute.
+- A kernel of `(kernel DEF ...)` that fails on trial, or is not kept, goes the same way: nothing else ends.
+
 ## 0.20.0 (2027-01-01)
 
 - A kernel that hangs is noticed after it was kept too: another processor looks at it once a second, and after a minute without a sign of life it is stopped and started again from memory. Before, the machine was silent until somebody switched it off.

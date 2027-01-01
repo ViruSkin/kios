@@ -499,8 +499,8 @@
 (publish (defn nv-times :doc "How often the world came back (info 401 of a driver)." :in () :out (n u64) :eff (dev) :total true :body (if (= (kword 31) 0) 0 (pr64 (+% (kword 31) 3208)))))
 (publish (defn beat :doc "The kernel is watched (x86/boot.py): 1 it is at work, 2 it goes on with something long, 0 it is not watched from now on. If it says nothing for a minute, it is started again from memory." :in ((how u64)) :out (u unit) :eff (dev) :body (let ((z (hw-call 14 how 0))) ())))
 (publish (defn disk-cmd :doc "ahci-cmd for the disk at p, or the same of the one on USB (p 1) or at NVMe (2); of their errors kword 25 keeps the command alone." :in ((p u64) (cmd u64) (lba u64) (cnt u64) (a u64) (n u64) (write bool)) :out (ok bool) :eff (dev div)
-  :body (do (beat 2) (if (> p 2) (ahci-cmd p cmd lba cnt a n write)
-    (if (if (= p 2) (nv-disk (nv-mem) cmd lba cnt (+% a (kd)) (nv-dev) (nv-times)) (usb-disk (usb-mem) cmd lba cnt (+% a (kd)))) true (do (kword! 24 (+% (kword 24) 1)) (kword! 25 (shl cmd 16)) (kword! 26 lba) (kword! 27 0) false))))))
+  :body (do (beat 2) (info! 51 1) (let ((ok (if (> p 2) (ahci-cmd p cmd lba cnt a n write)
+    (if (if (= p 2) (nv-disk (nv-mem) cmd lba cnt (+% a (kd)) (nv-dev) (nv-times)) (usb-disk (usb-mem) cmd lba cnt (+% a (kd)))) true (do (kword! 24 (+% (kword 24) 1)) (kword! 25 (shl cmd 16)) (kword! 26 lba) (kword! 27 0) false))))) (do (info! 51 0) ok)))))
 (publish (defn ours :doc "Does sector lba of the disk at p begin with kidisk0?" :in ((p u64) (lba u64)) :out (y bool) :eff (dev div)
   :body (if (disk-cmd p 37 lba 1 3271823360 512 false) (= (bit-and (pk64 3271823360) 72057594037927935) (bit-and 3544451050174179691 72057594037927935)) false)))
 (publish (defn take-disk :rgn (r) :in ((k (&! r kst)) (p u64) (lba u64) (n u64)) :out (ok bool) :eff ()
@@ -696,7 +696,7 @@
 (publish (defn mach-word :doc "(models), (model NAME), (model-new NAME BYTES), (model-keep), (model-rm NAME), (copy-to-ssd), (last-failure)." :in ((w u64)) :out (y bool) :eff () :total true :body (or (= w 126909394743149) (= w 465557548909) (= w 7308829188849692525) (= w 7307984763919560557) (or (= w 7886415841059958637) (or (= w 3273963192781401955) (= w 7593462792136647020))))))
 (publish (defn last-failure :doc "(last-failure): what the system or the kernel before this start said at last, if it fell, or was on trial and not kept (x86/boot.py: words 46, 48 and from 256 on)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
   :body (let ((n (info 48)))
-    (if (or (!= (info 46) 2) (= n 0)) (ksay k "none since the machine was started, or since the last trial")
+    (if (or (< (info 46) 2) (= n 0)) (ksay k "none since the machine was started, or since the last trial")
       (loop ((i (if (> n 2048) (- n 2048) 0)))
         (if (>= i n) () (let ((j (mod i 2048))) (do (kput k (bit-and (shr (info (+ 256 (/ j 8))) (* 8 (mod j 8))) 255)) (recur (+ i 1)))))))))) 
 (publish (defn machine-do
@@ -751,6 +751,8 @@
 (publish (defn build-say :doc "The line build: of the image (x86/pack.sh: the seconds since 1970 when it was made; the file /version)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
   :body (let ((b (the u64 3271032832))) (if (!= (pk64 b) 3563580289168271723) ()
     (do (ksay k "build: ") (loop ((i (the u64 0))) :dec ((- 32 i)) (if (or (>= i 32) (>= i (pk64 (+ b 8)))) () (do (kput k (pk8 (+ b (+ 32 i)))) (recur (+ i 1))))) (kput k 10)
+        (if (= (info 60) 0) (ksay k "if the kernel falls, the world comes from the disk: its state was not found\n") ())
+        (if (= (info 46) 3) (ksay k "the kernel failed, or was on trial and not kept: another one went on with the world in memory; what it said at last: (last-failure)\n") ())
         (if (= (info 46) 2) (ksay k "started again from memory: what ran before failed, or was on trial and not kept; what it said at last: (last-failure)\n") ()))))))
 (publish (defn update-take
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
@@ -820,9 +822,10 @@
   :rgn (r) :in ((k (&! r kst)) (tn u64)) :out (u unit) :eff (dev div fs)
   :body (do
     (beat 1)
+    (if (or (= (info 50) 1) (= (info 60) 0)) () (info! 50 1))
     (let ((t (hw-call 10 0 0)))
       (if (or (= t 0) (< (+% tn 50000000) t)) ()
-        (do (say "not kept in time: back to the system before this one") (os-put 10) (devs-quiet k) (let ((z (hw-call 10 1 0))) ()))))
+        (do (if (= (get (. k nt) 764) 1) (do (say "not kept in time: the kernel of the system takes its place") (os-put 10) (let ((z (hw-call 15 1 0))) ())) ()) (say "not kept in time: back to the system before this one") (os-put 10) (devs-quiet k) (let ((z (hw-call 10 1 0))) ()))))
     (if (or (= (kword 31) 0) (!= (get (. k nt) 622) 0)) ()
       (if (= (get (. k nt) 623) 0) (set-at (. k nt) 623 tn)
         (if (< (-% tn (get (. k nt) 623)) 600000000) ()
@@ -1026,10 +1029,87 @@
                 (if try? (do (info! 43 (info 40)) (info! 44 (info 41)) (info! 45 p)) ())
                 (info! 46 (if try? 1 0)) (info! 47 h)
                 (let ((z (hw-call 13 q n))) ())))))))))))
+; ---- a kernel that fell, and the next one that goes on with the world it had (x86/boot.py: again_mem). What it knew lies at 0x43000000: the words 50 to 65 of INFO, its 8 numbers, from the next page on its arrays
+(publish (defn addr-of :doc "Where the array a lies in the memory of the kernel." :rgn (r) :in ((a (&! r (arr u64)))) :out (at u64) :eff (dev) :body (hw-start 9223372036854775808 a 0)))
+(publish (defn fell-ready
+  :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
+  :body (let ((m (addr-of (. k m))) (c (addr-of (. k ctx))) (p (addr-of (. k pctx))) (g (addr-of (. k g))) (nt (addr-of (. k nt))) (hs (addr-of (. k hs))))
+    (do (info! 50 0) (info! 51 0) (info! 60 0)
+      (let ((lo (min2 (min2 m c) (min2 (min2 p g) (min2 nt hs)))) (e (+% 8 (max2 (max2 (+% m 128) (+% c 544)) (max2 (max2 (+% p 2228224) (+% g 256)) (max2 (+% nt 8192) (+% hs 98304)))))))
+        (if (or (< lo 8388608) (or (>= e 1073741824) (or (> (-% e lo) 8388608) (not (and (and (= (k64 m) 16) (= (k64 c) 68)) (and (and (= (k64 p) 278528) (= (k64 g) 32)) (and (= (k64 nt) 1024) (= (k64 hs) 12288)))))))) ()
+          ; the state itself: the places of its nine arrays one after another, then its numbers as main makes them. It lies behind the arrays, or with the values, from 1 GiB on
+          (let ((s (loop ((a (bit-and e 18446744073709551608)) (left (the u64 131072)) (two false))
+                     (if (= left 0) (if two (the u64 0) (recur 1073741824 131072 true))
+                       (if (and (and (= (k64 a) m) (and (= (k64 (+% a 8)) c) (= (k64 (+% a 16)) p))) (and (and (= (k64 (+% a 24)) g) (= (k64 (+% a 32)) nt)) (and (= (k64 (+% a 64)) hs) (and (= (k64 (+% a 80)) 4294967295) (= (k64 (+% a 112)) 1))))) (+% a 72)
+                         (recur (+% a 8) (- left 1) two))))))
+            (if (= s 0) ()
+              (do (info! 52 lo) (info! 53 (-% e lo)) (info! 54 m) (info! 55 c) (info! 56 p) (info! 57 g) (info! 58 nt) (info! 59 hs) (info! 60 s) (info! 61 (world-now)))))))))))
+(publish (defn frame-nth :doc "Which of the frames a is, + 1; 0 if it is none." :rgn (r) :in ((k (& r kst)) (a u64)) :out (i u64) :eff () :total true
+  :body (let ((a0 (get (. k nt) 620)) (a1 (get (. k nt) 621)) (b0 (get (. k nt) 713)) (b1 (get (. k nt) 714)))
+    (if (!= (bit-and a 4095) 0) 0 (if (and (>= a a0) (< a a1)) (+% 1 (shr (-% a a0) 12)) (if (and (>= a b0) (< a b1)) (+% 1 (+% (shr (-% a1 a0) 12) (shr (-% a b0) 12))) 0))))))
+(publish (defn frame-used :doc "Is a a frame that is in use, as free (a bit each) has it?" :rgn (r h) :in ((k (& r kst)) (free (& h (arr u64))) (a u64)) :out (y bool) :eff (div)
+  :body (let ((i (frame-nth k a))) (let ((w (shr i 6))) (if (or (= i 0) (>= w (len free))) false (= (bit-and (shr (get free w) (bit-and i 63)) 1) 0))))))
+(publish (defn tree-sound :doc "Are all frames of the tree at t, h levels, in use?" :rgn (r h) :in ((k (& r kst)) (free (& h (arr u64))) (t u64) (l u64)) :out (y bool) :eff (dev div)
+  :body (if (= t 0) true (if (not (frame-used k free t)) false
+    (if (= l 0) true (loop ((i (the u64 0))) (if (>= i 512) true (if (tree-sound k free (pk64 (+% t (* 8 i))) (- l 1)) (recur (+ i 1)) false))))))))
+(publish (defn tab-sound :rgn (r h) :in ((k (& r kst)) (free (& h (arr u64))) (d u64)) :out (y bool) :eff (dev div) :body (if (> (pk64 (+% d 8)) 6) false (tree-sound k free (pk64 d) (pk64 (+% d 8))))))
+(publish (defn pages-sound :doc "Is no page of the program whose table is at t, of level l (3 the root), a frame that is free, and are its tables in use?" :rgn (r h) :in ((k (& r kst)) (free (& h (arr u64))) (t u64) (l u64)) :out (y bool) :eff (dev div)
+  :body (if (not (frame-used k free t)) false
+    (loop ((i (the u64 0))) (if (>= i 512) true
+      (let ((v (pk64 (+% t (* 8 i)))))
+        (if (= (bit-and v 1) 0) (recur (+ i 1))
+          (let ((a (pte-pa v)))
+            (if (if (and (> l 0) (= (bit-and v 128) 0)) (pages-sound k free a (- l 1)) (or (= (frame-nth k a) 0) (frame-used k free a))) (recur (+ i 1)) false))))))))) 
+(publish (defn world-sound
+  :doc "The world that a fallen kernel left: 0 if it is sound as far as can be seen: 1 a free frame that is none, or is twice in the list, 2 a file, 3 the list of the programs, 4 the memory of a program, 5 the jobs has a frame that is free, or none. What lies in the frames is not looked at."
+  :rgn (r) :in ((k (&! r kst))) :out (why u64) :eff (dev div heap (err oom))
+  :body (region h
+    (let ((n (+% (shr (-% (get (. k nt) 621) (get (. k nt) 620)) 12) (shr (-% (get (. k nt) 714) (get (. k nt) 713)) 12))) (nf (deref (. k nfree))) (list (get (. k nt) 665)))
+      (if (or (> n 1073741824) (> nf n)) 1
+        (let ((free (new-arr h (+% (shr n 6) 2) (the u64 0))))
+          (if (not (loop ((i (the u64 0))) (if (>= i nf) true
+                (let ((a (pk64 (+% list (*% 8 i))))) (let ((x (frame-nth k a))) (let ((w (shr x 6)) (b (shl 1 (bit-and x 63))))
+                  (if (or (= x 0) (>= w (len free))) false (if (!= (bit-and (get free w) b) 0) false (do (set-at free w (bit-or (get free w) b)) (recur (+ i 1)))))))))) ) 1
+          (if (not (tree-sound k free (get (. k nt) 660) 3)) 2
+          (if (not (loop ((i (the u64 0))) (if (>= i (get (. k nt) 661)) true
+                (let ((p (tree-at (get (. k nt) 660) 3 (shr i 3)))) (let ((r (+% p (*% 512 (bit-and i 7)))))
+                  (if (= p 0) (recur (+ i 1)) (let ((st (pk64 (+% r 280))))
+                    (if (or (= st 0) (= st 2)) (recur (+ i 1)) (if (or (> (pk64 (+% r 288)) 6) (not (tree-sound k free (pk64 (+% r 256)) (pk64 (+% r 288))))) false (recur (+ i 1)))))))))) ) 2
+          (if (or (not (frame-used k free (get (. k nt) 671))) (not (tab-sound k free (get (. k nt) 671)))) 5
+            (loop ((s (get (. k nt) 687)) (left n)) (if (= s 0) 0
+              (let ((a (shl s 11)))
+                (if (or (= left 0) (not (frame-used k free (bit-and a 18446744073709547520)))) 3
+                  (if (and (and (= (pw s 0) 1) (= (pw s 13) 0)) (not (and (and (tab-sound k free (+% a 720)) (tab-sound k free (+% a 736))) (and (tab-sound k free (+% a 752)) (or (= (pw s 1) 0) (pages-sound k free (pw s 1) 3)))))) 4
+                    (recur (pw s 89) (- left 1)))))))))))))))))
+(publish (defn fell-take
+  :doc "The world of the kernel that fell is this one's: its numbers, what each processor ran and the registers that had. Does it look sound (world-sound)? If not, the machine takes the world from the disk."
+  :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (let ((s (the u64 1124073472)) (t (hw-time)))
+    (let ((at (-% (+% s 4104) (k64 (+% s 16)))) (sc (+% s 128)))      ; word i of the array that lay at a: at a + at + 8 i
+      (region h (let ((w (new-arr h 1144 (the u64 0))) (m (+% at (k64 (+% s 32)))) (c (+% at (k64 (+% s 40)))) (p (+% at (k64 (+% s 48)))) (g (+% at (k64 (+% s 56)))) (nt (+% at (k64 (+% s 64)))) (hs (+% at (k64 (+% s 72)))) (nh (k64 (+% sc 40))))
+        (do
+          (loop ((i (the u64 0))) (if (>= i 16) () (do (set-at w i (k64 (+% m (* 8 i)))) (recur (+ i 1)))))
+          (loop ((i (the u64 0))) (if (>= i 68) () (do (set-at w (+ 16 i) (k64 (+% c (* 8 i)))) (recur (+ i 1)))))
+          (loop ((i (the u64 0))) (if (>= i 32) () (do (set-at w (+ 84 i) (k64 (+% g (* 8 i)))) (recur (+ i 1)))))
+          (loop ((i (the u64 0))) (if (>= i 1024) () (do (set-at w (+ 116 i) (k64 (+% nt (* 8 i)))) (recur (+ i 1)))))
+          (set-at w 1140 (k64 sc)) (set-at w 1141 (k64 (+% sc 16))) (set-at w 1142 (k64 (+% sc 24))) (set-at w 1143 (k64 (+% sc 48)))
+          (if (and (= (k64 (+% s 88)) (world-now)) (and (>= nh 1) (<= nh 4096))) () (do (say "the world is in a form this kernel does not know") (os-put 10) (let ((z (hw-call 15 0 0))) ())))
+          (if (world-nums k w (world-now)) () (let ((z (hw-call 15 0 0))) ()))
+          (loop ((i (the u64 0))) (if (>= i 1024) () (do (if (= (nt-own? i) 0) () (set-at (. k nt) i (get w (+ 116 i)))) (recur (+ i 1)))))
+          (set! (. k nhart) (if (and (>= nh 1) (<= nh 4096)) nh 1))
+          (loop ((i (the u64 0))) (if (>= i 12288) () (do (set-at (. k hs) i (k64 (+% hs (* 8 i)))) (recur (+ i 1)))))
+          (loop ((i (the u64 0))) (if (or (>= i 278528) (>= i (*% 68 nh))) () (do (set-at (. k pctx) i (k64 (+% p (* 8 i)))) (recur (+ i 1)))))
+          ; this is the kernel of the system; what was to be done in a moment was asked of the other one
+          (set-at (. k nt) 764 0) (set-at (. k nt) 765 0) (set-at (. k nt) 709 0)
+          (let ((why (world-sound k)))
+            (if (= why 0) () (do (say "the world in memory is not sound: ") (say-num why) (os-put 10) (let ((z (hw-call 15 0 0))) ()))))
+          (loop ((i (the u64 1))) (if (or (>= i 4096) (>= i (deref (. k nhart)))) () (do (let ((q (get (. k hs) i))) (if (hart-runs? q) (pw! q 84 (+ i 1)) ())) (recur (+ i 1)))))
+          (info! 47 0)
+          (say "kernel: the world of the one that fell goes on, ") (say-num (/ (-% (hw-time) t) 10)) (say " us to take it") (os-put 10))))))))
 (publish (defn kern-took?
   :rgn (r) :in ((k (&! r kst))) :out (y bool) :eff (dev div fs heap (err oom))
   :body (let ((h (info 47)))
-    (if (= h 0) false
+    (if (= h 0) false (if (= h 1) (do (fell-take k) true)
       (if (or (!= (pr64 h) 3544456470658771307) (!= (pr64 (+% h 8)) (hand-sum h))) false
         (region x (let ((w (new-arr x 1144 (the u64 0))))
           (do (loop ((i (the u64 0))) (if (>= i 1144) () (do (set-at w i (pr64 (+% h (+ 512 (* 8 i))))) (recur (+ i 1)))))
@@ -1041,7 +1121,7 @@
               (loop ((i (the u64 1))) (if (or (>= i 4096) (>= i (deref (. k nhart)))) () (do (if (= (hw-hart i) 18446744073709551615) (set-at (. k hs) i 1152921504606846976) ()) (recur (+ i 1)))))
               (pw64 h 0) (info! 47 0)
               (say "kernel: another one goes on, ") (say-num (/ (-% (hw-time) (pr64 (+% h 56))) 10)) (say " us") (os-put 10)
-              true))))))))
+              true)))))))))
 (publish (defn restart
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((f (file-named k "/kios.next" tmp false)))
