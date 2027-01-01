@@ -3,6 +3,11 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.20.0 (2027-01-01)
+
+- A kernel that hangs is noticed after it was kept too: another processor looks at it once a second, and after a minute without a sign of life it is stopped and started again from memory. Before, the machine was silent until somebody switched it off.
+- `(last-failure)` tells more of a fault or a hang: the places on the stack of the kernel that it may have been called from.
+
 ## 0.19.0 (2027-01-01)
 
 - A system that is kept, and faults all the same, starts again from memory by itself, without the firmware, and `(last-failure)` tells why. The world comes back as the disk has it, programs begin anew. Before, the machine started anew by its firmware, and nobody knew why. A second fall within a minute still goes that way.

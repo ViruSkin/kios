@@ -7,6 +7,9 @@
 - A system that is good, and faults or ends with a code all the same, is started again from memory too, by itself and without the firmware (again_own): the world comes back
   as the disk has it. Not if it fell less than a minute ago: then the machine starts anew by the firmware, which begins all devices.
 - hw-call 13: the rdx bytes at the real address rsi take the place of the program that runs, the machine going on as it is (kern-go in over.ki); on trial if word 46 is 1.
+- hw-call 14: the kernel is at work (rsi 1); it does something long, and goes on with it (2); it is not watched from now on (0). A watched one that says nothing for a minute is stopped with an NMI by
+  a processor with nothing to do, which looks once a second, and again_own follows; if not even that helps (a device that does not answer holds the processor), the machine starts anew by its firmware.
+- A fault, and that NMI, tell where the kernel was: rip, then what on its stack looks like the places it was called from.
 - hw-call 11: from now on hw-time counts from rsi (a world that was paused has its own time); no program may run yet. 12: the word rdx to the port rsi.
 - hw-call 10: rsi 0 when the trial ends (0: there is none), 2 it is good, 1 back to the one before.
 Words of info from 40 on: 40 where the image is as it was, 41 its bytes, 42 where it runs, 43 to 45 the same of the system before,
@@ -95,6 +98,9 @@ put("""dver:   .quad 0
 trial:  .quad 0                 # when the trial ends (now), 0: none
 toff:   .quad 0                 # what is added to the time of the counter: a world that was paused goes on with its own time (hw-call 11)
 nmis:   .long 0, 0
+beat:   .quad 0                 # the counter of the processor when the kernel last was at work, 0: it is not watched
+late:   .quad 0                 # ... when it was first seen to say nothing
+traced: .long 0
 dying:  .long 0                 # 1: on the way to a start from memory
 ready:  .long 0                 # 1: what the machine is, is told (INFO)
 saidn:  .quad 0                 # how many bytes were said, and the last of them
@@ -354,9 +360,73 @@ reset:  mov ecx, 0x4000 """)
 put("""msg_nl:    .asciz "\\n"
 """, """msg_nl:    .asciz "\\n"
 msg_back:  .asciz "\\nkios: this system failed: back to the one before it\\n"
+msg_hang:  .asciz "\\nkios: the kernel did not answer, and was stopped where it was"
+msg_from:  .asciz "\\nki: on its stack "
 msg_own:   .asciz "\\nkios: this system failed: it is started again from memory\\n"
 """)
 
+put("""        je 3f
+        sti
+        hlt
+        jmp 2b
+3:      cli
+        mov qword ptr [rbx+SLEEPS], 0
+""", """        je 3f
+        call now                # in a second it looks at the kernel again
+        add rax, 10000000
+        call arm
+        mov qword ptr [rbx+ARMED], 1
+        sti
+        hlt
+        cli
+        jmp idle
+3:      cli
+        mov qword ptr [rbx+SLEEPS], 0
+""")
+put("""1:      lea rdi, msg_fault[rip]
+        call puts
+""", """1:      cmp dword ptr [rsp], 2
+        jne 1f
+        lea rdi, msg_hang[rip]
+        call puts
+1:      lea rdi, msg_fault[rip]
+        call puts
+""")
+put("""        mov rax, cr2
+        call hex
+        lea rdi, msg_nl[rip]
+        call puts
+        jmp died
+""", """        mov rax, cr2
+        call hex
+        mov eax, 1              # where it was called from: once, a second fault may come of this
+        xchg traced[rip], eax
+        test eax, eax
+        jnz 3f
+        mov rsi, [rsp+24]       # the stack it had
+        and rsi, -8
+        cmp rsi, VLO
+        jb 3f
+        lea rdi, msg_from[rip]
+        call puts
+        mov ebx, 16
+        mov edx, offset payload_size
+        add rdx, VLO
+1:      cmp rsi, VHI - 8
+        jae 3f
+        mov rax, [rsi]
+        add rsi, 8
+        cmp rax, VLO
+        jb 1b
+        cmp rax, rdx
+        jae 1b
+        call hex
+        dec ebx
+        jnz 1b
+3:      lea rdi, msg_nl[rip]
+        call puts
+        jmp died
+""")
 put("""        # its stack as Linux leaves it: argc 1, argv, no environment
 """, """        mov dword ptr ready[rip], 1
         # its stack as Linux leaves it: argc 1, argv, no environment
@@ -376,7 +446,7 @@ put("""putc:   call putscr
         call putscr
 """)
 
-# ---- a processor with nothing to do looks at the time while there is a trial; the first that sees it over stops the kernel
+# ---- a processor with nothing to do looks at the time: while there is a trial, the first that sees it over stops the kernel; else the first that sees it say nothing for a minute, and still a second later
 put("""        cmp rax, rcx
         jb 1b
 2:      cli
@@ -385,10 +455,35 @@ put("""        cmp rax, rcx
         jb 1b
         mov rdx, trial[rip]
         test rdx, rdx
-        jz 2f
+        jz 4f
         cmp rax, rdx
         jb idle
-        mov eax, 1
+        jmp 5f
+4:      mov rcx, beat[rip]
+        test rcx, rcx
+        jz 2f
+        rdtsc
+        shl rdx, 32
+        or rax, rdx
+        mov rsi, rax
+        sub rax, rcx
+        jb 2f
+        imul rdx, i_hz[rip], 60
+        cmp rax, rdx
+        jb 2f
+        mov rcx, late[rip]
+        test rcx, rcx
+        jnz 6f
+        mov late[rip], rsi
+        jmp 2f
+6:      sub rsi, rcx
+        jb 2f
+        cmp rsi, i_hz[rip]
+        jb 2f
+        imul rdx, i_hz[rip], 15
+        cmp rsi, rdx
+        jae reset               # the NMI did not help
+5:      mov eax, 1
         xchg nmis[rip], eax
         test eax, eax
         jnz idle
@@ -413,7 +508,23 @@ put("""        jz 19f
         jz 22f
         dec ecx
         jz 23f
+        dec ecx
+        jz 24f
         mov rax, -38
+        jmp 9f
+24:     cmp rsi, 2
+        jne 1f
+        cmp qword ptr beat[rip], 0
+        je 9f
+1:      xor eax, eax
+        test rsi, rsi
+        jz 1f
+        rdtsc
+        shl rdx, 32
+        or rax, rdx
+1:      mov beat[rip], rax
+        mov qword ptr late[rip], 0
+        mov dword ptr nmis[rip], 0
         jmp 9f
 23:     cli                     # the rdx bytes at the real address rsi are the program from now on; the machine goes on as it is
         cld
