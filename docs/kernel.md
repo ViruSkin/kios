@@ -100,8 +100,8 @@ The definitions of the session are a table of the world, compiled once and kept 
 below) is its base. A new definition is compiled alone onto the world — `kic riscv64 /jN.ki /jN.kil lib with
 /world.kil`, a library on a library: the code, the table of the functions and the heads of the world, then those of
 the definition — and if `kic` accepts it, that library is the world: `/world.kil`, which the kernel keeps and no
-program may write. A definition of a name the session has takes the place of the old one, and the whole session is
-compiled again onto `/lib.kil`, so what uses it is checked and compiled anew; if anything is said against it, the
+program may write. A definition of a name the session has takes the place of the old one, and it and all that
+calls it is compiled onto the world (all of the session onto `/lib.kil` if a type or a macro changes: `world-part`), so what uses it is checked and compiled anew; if anything is said against it, the
 world stays as it was. `:forget NAME` makes it again without that definition, which is refused while something uses
 it; the kernel then says what does (`sq is used by: quad`). A definition of a name of the library is the session's alone: what the library itself calls by that name stays.
 
@@ -110,7 +110,7 @@ once, with all of them in it. So a function may change its parameters or its eff
 there are definitions only, each name once.
 
 `(lib DEF DEF ...)` changes the library itself, while everything runs: the definitions take the places of those of the same names in its text (`/lib.ki`), new ones are added, and `kic` compiles
-them, and all in the library that calls them, onto the library there is, beside it (`lib-part`; all of the library if a macro, an expansion, a spec or the `:inv` of a type needs one of them, or if that is more than half of it), then the session on it. Only when both are accepted is it the library, and what in it calls a changed function calls the new one. Until then, and if
+them, and all in the library that calls them, onto the library there is, beside it (`lib-part`; all of the library if a macro, an expansion, a spec or the `:inv` of a type needs one of them, or if that is more than half of it), then what of the session is concerned (`world-part`; all of it in the same cases). Only when both are accepted is it the library, and what in it calls a changed function calls the new one. Until then, and if
 anything is said against it, nothing has changed. The services go over to it by themselves ([services](services.md#new-code-and-nothing-stops)). `(lib)` alone gives back the library that came with the
 system, which is there compiled. What was changed is in `/lib.own`, and is there again after a loss of power; a system with another library (an update) begins with its own, and `(machine)` says that the changes are not in it:
 they belong into its sources by then.

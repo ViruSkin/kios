@@ -3802,7 +3802,7 @@
                    (let ((e2 (put-str a (put-num a (put-str a e " /j") j) ".ki")))
                      (let ((e3 (if (= more 1) e2 (put-str a (put-num a (put-str a e2 " /j") j) (if (= more 3) ".kil lib" ".out")))))
                        (if (and (= (get (. k g) 14) 1) (and (!= (jj k j 25) 1) (!= (jj k j 25) 3)))
-                         (put-str a e3 (if (= (jj k j 25) 2) " with /lib.next.kil" (if (and (and (= (get (. k g) 15) 1) (not (and (= more 2) (= (bit-and (jj k j 7) 4) 4)))) (not (and (= more 3) (= (bit-and (jj k j 7) 1) 1)))) " with /world.kil" " with /lib.kil")))
+                         (put-str a e3 (if (= (jj k j 25) 2) (if (= (jj k j 26) 1) " with /world.kil" " with /lib.next.kil") (if (and (and (= (get (. k g) 15) 1) (not (and (= more 2) (= (bit-and (jj k j 7) 4) 4)))) (not (and (= more 3) (= (bit-and (jj k j 7) 1) 1)))) " with /world.kil" " with /lib.kil")))
                          (if (= (jj k j 25) 3) (put-str a e3 " again") e3))))))))
         (let ((n2 (min2 n 256))) (let ((p (spawn k f a n2)))
           (if (= p 0) false
@@ -3882,7 +3882,9 @@
         (if (not (file? f)) (do (say "no library made") (os-put 10))
           (do (file-gone k (get (. k nt) 673))
               (let ((old (file-call k f "/world.kil" tmp))) (set-at (. k nt) 673 old))
-              (fw! k f 35 3) (fw! k f 40 0) (fw! k f 42 0) (set-at (. k nt) 670 f) (set-at (. k g) 15 1))))))))
+              (fw! k f 35 3) (fw! k f 40 0) (fw! k f 42 0) (set-at (. k nt) 670 f) (set-at (. k g) 15 1)
+              ; how long it is with nothing in it that nobody calls (world-part)
+              (if (and (!= (jj k j 7) 0) (= (jj k j 26) 0)) (set-at (. k nt) 759 (file-len k f)) ()))))))))
 
 (publish (defn save-quiet
   :doc "All is on the disk before this returns: the log, a snapshot of the world. Said only if it failed."
@@ -4064,6 +4066,106 @@
 (publish (defn lib-no :doc "The library stays as it was: what was made of a change is gone, and job j is done." :rgn (r g) :in ((k (&! r kst)) (j u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs)
   :body (do (file-gone k (file-named k "/lib.next.kil" tmp false)) (file-gone k (file-named k "/lib.next.ki" tmp false)) (file-gone k (file-named k "/lib.next" tmp false))
             (job-say k j) (ksay k "the library stays as it was") (kput k 10) (job-end k j))))
+; ---- what of the library is compiled when some functions of it change: these and all that call them, and what calls those, put onto the library there is (kic ... lib with LIB: of two functions
+; of one name the later one counts). It goes by words, so rather too many than too few. What a macro, an expansion, a spec or the :inv of a type names is no such matter: then all of it is compiled.
+
+(publish (defn word-next :doc "Where the next word of b[p..n) begins, strings and comments passed over; n if there is none." :rgn (g) :in ((b (& g (arr u8))) (p u64) (n u64)) :out (i u64) :eff (div)
+  :body (loop ((i p) (st (the u64 0)))      ; st: 1 in a string, 2 after a backslash in it, 3 in a comment
+    (if (>= i n) n
+      (let ((c (get b i)))
+        (if (= st 1) (recur (+ i 1) (the u64 (if (= c 92) 2 (if (= c 34) 0 1))))
+        (if (= st 2) (recur (+ i 1) 1)
+        (if (= st 3) (recur (+ i 1) (the u64 (if (= c 10) 0 3)))
+        (if (= c 34) (recur (+ i 1) 1)
+        (if (= c 59) (recur (+ i 1) 3)
+        (if (or (<= c 32) (or (= c 40) (= c 41))) (recur (+ i 1) 0) i)))))))))))
+(publish (defn form-slot :doc "The place in the table ht (1 + the number of the form, 0 none; its length a power of 2) for the name t[s..s+l), fs having four words for each form of b, the third its name as def-name says it." :rgn (g f h a) :in ((b (& g (arr u8))) (fs (& f (arr u64))) (ht (& h (arr u64))) (t (& a (arr u8))) (s u64) (l u64)) :out (i u64) :eff (div)
+  :body (let ((top (- (len ht) 1)))
+    (loop ((i (bit-and top (loop ((j (the u64 0)) (h (the u64 14695981039346656037))) (if (>= j l) (bit-xor h (shr h 29)) (recur (+ j 1) (*% (bit-xor h (cast u64 (get t (+ s j)))) 1099511628211)))))))
+      (let ((v (get ht i)))
+        (if (= v 0) i
+          (let ((w (get fs (+ (* 4 (- v 1)) 2))))
+            (if (and (= (bit-and w 4294967295) l) (same-bytes b (shr w 32) t s l)) i (recur (bit-and top (+ i 1)))))))))))
+(publish (defn part-kind :doc "The form b[p..e) among what is to be compiled: 1 a function, 0 it names but never calls (a type, an extern), 2 all of the library is to be compiled." :rgn (g) :in ((b (& g (arr u8))) (p u64) (e u64)) :out (k u64) :eff (div)
+  :body (let ((q (if (= (word-at b (+ p 1) (sym-stop b (+ p 1) e)) 29400294205060464) (skip-blank b (sym-stop b (+ p 1) e) e) p)))
+    (let ((w (word-at b (+ q 1) (sym-stop b (+ q 1) e))))
+      (if (= w 121437607458917) 0
+        (if (and (!= w 1852204388) (!= w 28552639593997668)) 2
+          ; a function that is computed at an expansion (the effect expand); a type with :inv
+          (let ((x (the u64 (if (= w 1852204388) 110425243940965 1986947386))))
+            (loop ((i (word-next b q e)))
+              (if (>= i e) (if (= w 1852204388) 1 0)
+                (let ((z (sym-stop b i e))) (if (= (word-at b i z) x) 2 (recur (word-next b z e)))))))))))))
+(publish (defn lib-part
+  :doc "src[0..n) is the library and from half on the session (half = n: the library alone, 0: the session alone), in which the c definitions of fm (ix: group-read) have their places already: what of it is to be compiled onto what there was, into out. Its length, 0 if all is to be compiled: see above."
+  :rgn (g f x h) :in ((src (& g (arr u8))) (half u64) (n u64) (fm (& f (arr u8))) (ix (& x (arr u64))) (c u64) (out (&! h (arr u8)))) :out (m u64) :eff (div heap (err oom))
+  :body (region z
+    (let ((nf (loop ((p (skip-blank src 0 n)) (k (the u64 0))) (if (or (>= p n) (!= (get src p) 40)) k (recur (skip-blank src (form-end src p n) n) (+ k 1))))))
+      (let ((fs (new-arr z (+ (* 4 nf) 4) (the u64 0))) (ht (new-arr z (loop ((h (the u64 64))) (if (> h (* 4 nf)) h (recur (* 2 h)))) (the u64 0))) (mk (new-arr z (+ nf 1) (the u8 0))) (q (new-arr z (+ nf 1) (the u64 0))))
+        (do
+          (loop ((p (skip-blank src 0 n)) (k (the u64 0)))
+            (if (>= k nf) ()
+              (let ((e (form-end src p n)) (v (def-name src p n)))
+                (do (set-at fs (* 4 k) p) (set-at fs (+ (* 4 k) 1) e) (set-at fs (+ (* 4 k) 2) v)
+                    (if (= v 0) () (let ((i (form-slot src fs ht src (shr v 32) (bit-and v 4294967295))))
+                                                 ; a name that both have
+                                                 (do (if (and (>= p half) (and (!= (get ht i) 0) (< (get fs (* 4 (- (get ht i) 1))) half))) (set-at fs (* 4 nf) 1) ()) (set-at ht i (+ k 1)))))
+                    ; what defkind and deflive make has names that stand nowhere
+                    (if (and (>= p half) (makes-defs? (word-at src (+ p 1) (sym-stop src (+ p 1) e)))) (set-at fs (* 4 nf) 1) ())
+                    (recur (skip-blank src e n) (+ k 1))))))
+          ; (the library calls nothing of the session) who names whom: the fourth word of a form is 1 + the first of its callers in ed (two words each: the caller, the next one)
+          (let ((ne (loop ((i (word-next src 0 n)) (k (the u64 0)))
+                      (if (>= i n) k (let ((e (sym-stop src i n))) (recur (word-next src e n) (if (= (get ht (form-slot src fs ht src i (- e i))) 0) k (+ k 1))))))))
+            (let ((ed (new-arr z (+ (* 2 ne) 2) (the u64 0))))
+              (do
+                (loop ((k (the u64 0)) (i (the u64 0)) (at (the u64 0)))
+                  (if (>= k nf) ()
+                    (let ((i (if (= i 0) (word-next src (get fs (* 4 k)) (get fs (+ (* 4 k) 1))) i)) (e (get fs (+ (* 4 k) 1))))
+                      (if (>= i e) (recur (+ k 1) 0 at)
+                        (let ((y (sym-stop src i e)))
+                          (let ((v (get ht (form-slot src fs ht src i (- y i)))))
+                            (if (or (= v 0) (or (= v (+ k 1)) (or (>= at ne) (and (< (get fs (* 4 k)) half) (>= (get fs (* 4 (- v 1))) half))))) (recur k (word-next src y e) at)
+                              (let ((a (+ (* 4 (- v 1)) 3)))
+                                (do (set-at ed (* 2 at) k) (let ((was (get fs a))) (set-at ed (+ (* 2 at) 1) was)) (set-at fs a (+ at 1))
+                                    (recur k (word-next src y e) (+ at 1)))))))))))
+                ; from those that change up
+                (let ((n0 (loop ((i (the u64 0)) (k (the u64 0)))
+                            (if (>= i c) k
+                              (let ((v (get ix (+ (* 4 i) 2))))
+                                (let ((f (get ht (form-slot src fs ht fm (shr v 32) (bit-and v 4294967295)))))
+                                  (if (= f 0) 18446744073709551615
+                                    (if (!= (part-kind src (get fs (* 4 (- f 1))) (get fs (+ (* 4 (- f 1)) 1))) 1) 18446744073709551615
+                                      (if (!= (get mk (- f 1)) 0) (recur (+ i 1) k) (do (set-at mk (- f 1) 1) (set-at q k (- f 1)) (recur (+ i 1) (+ k 1)))))))))))) 
+                  (if (or (> n0 nf) (!= (get fs (* 4 nf)) 0)) 0
+                    (let ((all (loop ((at (the u64 0)) (k n0) (x (get fs (+ (* 4 (get q 0)) 3))))
+                                 (if (>= at k) false
+                                   (if (= x 0) (recur (+ at 1) k (if (>= (+ at 1) k) 0 (get fs (+ (* 4 (get q (+ at 1))) 3))))
+                                     (let ((w (get ed (* 2 (- x 1)))) (nx (get ed (+ (* 2 (- x 1)) 1))))
+                                       (if (!= (get mk w) 0) (recur at k nx)
+                                         (let ((t (part-kind src (get fs (* 4 w)) (get fs (+ (* 4 w) 1)))))
+                                           (if (= t 2) true
+                                             (do (set-at mk w (the u8 (if (= t 1) 1 2)))
+                                                 (if (= t 0) (recur at k nx) (do (set-at q k w) (recur at (+ k 1) nx)))))))))))))
+                      (if all 0
+                        ; (half of it, and more: then all at once, which leaves nothing behind that is not called)
+                        (let ((m (loop ((k (the u64 0)) (m (the u64 0))) (if (>= k nf) m (recur (+ k 1) (if (= (get mk k) 1) (put-str out (put-sub out m src (get fs (* 4 k)) (get fs (+ (* 4 k) 1))) "\n") m))))))
+                          (if (> m (/ n 2)) 0 m)))))))))))))))
+(publish (defn job-kil :doc "The file /jN.kil of job j, a library as kic makes it; made if it is not there, 0 if the memory is full." :rgn (r g) :in ((k (&! r kst)) (j u64) (tmp (&! g (arr u8)))) :out (f u64) :eff (div dev)
+  :body (let ((e (put-str tmp (put-num tmp (put-str tmp 0 "/j") j) ".kil"))) (do (s8 tmp e 0) (let ((f (file-find k tmp 0))) (if (file? f) f (file-new k tmp 0)))))))
+(publish (defn world-part
+  :doc "As world-job, but only what changes in the session, and what calls it, is compiled, onto the world there is: src[half..m) is the session with the c definitions of fm (ix: group-read) in it, src[0..half) the new library if that changes. False, and nothing begun, if all of it is to be compiled: see lib-part; and when the world has grown to twice what it was by what nobody calls any more."
+  :rgn (r g h f x) :in ((k (&! r kst)) (kic u64) (j u64) (src (& h (arr u8))) (half u64) (m u64) (fm (& f (arr u8))) (ix (& x (arr u64))) (c u64) (tmp (&! g (arr u8)))) :out (y bool) :eff (dev div fs heap (err oom))
+  :body (let ((w (get (. k nt) 670)))
+    (if (or (!= (get (. k g) 15) 1) (or (= (get (. k nt) 604) 0) (> (file-len k w) (*% 2 (get (. k nt) 759))))) false
+      (region z (let ((part (new-arr z (+% m 4096) (the u8 0))))
+        (let ((pn (lib-part src half m fm ix c part)))
+          (if (= pn 0) false
+            (do (jj! k j 0 1) (jj! k j 7 0) (jj! k j 26 1)
+                (if (and (or (!= (jj k j 25) 0) (let ((all (new-arr z (+% (-% m half) 1) (the u8 0)))) (let ((e (put-sub all 0 src half m)) (f (job-all k j tmp))) (and (!= f 0) (file-set k f all e)))))
+                         (let ((jf (job-file k j false tmp true))) (and (file? jf) (file-set k jf part pn))))
+                  (if (job-run k j kic (arch) 3 tmp) () (job-fail k j "no memory for the compiler"))
+                  (job-fail k j "no memory for the file"))
+                true)))))))))
 (publish (defn lib-done
   :doc "The new library (/lib.next.kil) and the session on it are compiled: it is the library now. The services go over to it by themselves (g 18: 4). /lib.next, what was given, goes to the end of /lib.own; with nothing given the library is that of the system again."
   :rgn (r g) :in ((k (&! r kst)) (j u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
@@ -4082,6 +4184,18 @@
       (set-at (. k nt) 604 (lib-mark k)) (set-at (. k g) 18 4)
       (files-changed k) (soon k true)
       (job-say k j) (ksay k "ok, the library is changed: the services go over to it") (kput k 10) (job-end k j)))))
+(publish (defn lib-sess
+  :doc "The library job j changes is compiled (/lib.next.ki, the definitions given in /lib.next): of the session only what is concerned is compiled, with what changes in the library, onto the world. False if it is to be all of the session (world-part; with (lib) alone too)."
+  :rgn (r g) :in ((k (&! r kst)) (j u64) (kic u64) (ns u64) (tmp (&! g (arr u8)))) :out (y bool) :eff (dev div fs heap (err oom))
+  :body (let ((a (file-named k "/lib.next.ki" tmp false)) (b (file-named k "/lib.next" tmp false)))
+    (let ((nl (file-len k a)) (nf (file-len k b)))
+      (if (= nf 0) false
+        (region h (let ((src (new-arr h (+% (+% nl ns) 2) (the u8 0))) (ses (new-arr h (+% ns 1) (the u8 0))) (fm (new-arr h (+% nf 1) (the u8 0))) (ix (new-arr h (+% (shr nf 1) 8) (the u64 0))))
+          (do (file-arr k a src nl) (file-arr k (get (. k nt) 674) ses ns) (file-arr k b fm nf)
+              (let ((c (group-read fm nf ix)) (m (put-sub src nl ses 0 ns)))
+                (if (or (= c 0) (> c nf)) false
+                  (do (jj! k j 25 2)
+                      (if (world-part k kic j src nl m fm ix c tmp) true (do (jj! k j 25 1) false)))))))))))))
 (publish (defn lib-next
   :doc "A step of a change of the library (lib-start) in job j ended with code: the library is compiled, then the session on it; only when both are is anything changed."
   :rgn (r g) :in ((k (&! r kst)) (j u64) (code u64) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
@@ -4091,8 +4205,9 @@
         (if (not (file? kil)) (lib-no k j tmp)
           (do (if (= (jj k j 25) 4) (file-gone k src) (lib-name k src "/lib.next.ki" tmp)) (lib-name k kil "/lib.next.kil" tmp)
               (if (= n 0) (lib-done k j tmp)
+                (if (lib-sess k j kic n tmp) ()
                 (do (jj! k j 0 1) (jj! k j 25 2)
-                    (if (and (file-app k (job-file k j false tmp true) 0 (get (. k nt) 674)) (job-run k j kic (arch) 3 tmp)) () (do (ksay k "no memory\n") (lib-no k j tmp))))))))))))
+                    (if (and (file-app k (job-file k j false tmp true) 0 (get (. k nt) 674)) (job-run k j kic (arch) 3 tmp)) () (do (ksay k "no memory\n") (lib-no k j tmp)))))))))))))
 ; ---- the kernel is changed while it runs: (kernel DEF ...). The system has the text of its kernel (/kernel.ki); these definitions take the places of those of the same names, and the whole
 ; is compiled beside the kernel that runs, as a program of the machine alone. Then all processors stop for a moment, the new code lies where the old one did and goes on with the same
 ; numbers and the same memory (kern-go; kernel/x86/over.ki): no device is begun anew, no connection ends, no program knows. It is on trial until (keep): after 190 s, or when it
@@ -4166,6 +4281,8 @@
       (if (or (= m 0) (or (!= m (kern-mark)) (!= (get (. k nt) 709) 0))) ()
         (do (set-at (. k nt) 710 5) (set-at (. k nt) 709 (hw-time))))))))
 (publish (defn sum-now :doc "code-sum of the system, also while a changed kernel runs: a machine that starts begins with the kernel of the system; and the form of the world, which that one has to know." :rgn (r) :in ((k (& r kst))) :out (s u64) :eff (dev div) :body (+% (world-now) (if (= (get (. k nt) 765) 0) (code-sum) (get (. k nt) 765)))))
+(publish (defn job-all :doc "The file /jN.all of job j, the whole session while only a part of it is compiled (word 26 of the job); made if it is not there, 0 if the memory is full." :rgn (r g) :in ((k (&! r kst)) (j u64) (tmp (&! g (arr u8)))) :out (f u64) :eff (div dev)
+  :body (let ((e (put-str tmp (put-num tmp (put-str tmp 0 "/j") j) ".all"))) (do (s8 tmp e 0) (let ((f (file-find k tmp 0))) (if (file? f) f (file-new k tmp 0)))))))
 (publish (defn job-next
   :doc "Process p of job j ended: the next step of the job. A check that passed makes /jN.ki the session; a program compiled is run; the value of a program run is said."
   :rgn (r g) :in ((k (&! r kst)) (j u64) (p u64) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
@@ -4176,15 +4293,16 @@
       (if (= st 1)
         (do (if (= code 0)
               ; word 7 of the job: 0 a new definition (/jN.ki is it alone), 1 the session made again (/jN.ki is all of it), 5 the same for a new system, 2 checked only (no library)
-              (let ((f (job-file k j false tmp false)) (mode (jj k j 7)) (sf (get (. k nt) 674)))      ; the job made the file
-                (let ((at (if (= mode 0) (get (. k g) 9) 0)))
+              (let ((f (if (= (jj k j 26) 1) (job-all k j tmp) (job-file k j false tmp false))) (mode (jj k j 7)) (sf (get (. k nt) 674)))      ; the job made the file
+                (let ((at (if (and (= mode 0) (= (jj k j 26) 0)) (get (. k g) 9) 0)))
                   (if (not (file-app k sf at f)) (do (set-at (. k g) 9 at) (job-say k j) (ksay k "no memory for the session") (kput k 10))
                   (do (set-at (. k g) 9 (file-len k sf))
-                      (if (!= mode 2) (do (world-take k j tmp) (if (and (!= mode 0) (= (get (. k nt) 604) 0)) (set-at (. k nt) 604 (lib-mark k)) ()) (set-at (. k g) 18 (max2 (get (. k g) 18) (the u64 (if (= (bit-and mode 7) 5) 4 (if (!= mode 0) 3 2))))) (soon k true)) ())
+                      (if (!= mode 2) (do (world-take k j tmp) (if (and (!= mode 0) (= (get (. k nt) 604) 0)) (set-at (. k nt) 604 (lib-mark k)) ()) (set-at (. k g) 18 (max2 (get (. k g) 18) (the u64 (if (= (bit-and mode 7) 5) 4 (if (or (!= mode 0) (= (jj k j 26) 1)) 3 2))))) (soon k true)) ())
                       (job-say k j) (ksay k "ok") (kput k 10)))))
               ; a :forget refused (mode 3 + 4 * where the definition taken out begins in the session): who uses it
               (let ((mode (jj k j 7)))
                 (if (and (>= mode 3) (= (bit-and mode 3) 3)) (say-users k (shr mode 2)) ())))
+            (if (= (jj k j 26) 1) (file-gone k (job-all k j tmp)) ())
             (let ((mode (jj k j 7)))
               (do (job-end k j)
                   ; all of the session on a new library: once more with fs; if that does not do either, it stays on what it was compiled with, (machine) says so, and the next start tries again (nt 604: 0)
@@ -4285,89 +4403,7 @@
                 ; nothing of it was there: only the new ones are compiled, onto the world
                 (if (loop ((i (the u64 0))) (if (>= i c) true (if (= (get ix (+% (*% i 4) 3)) 0) (recur (+% i 1)) false)))
                   (world-job k kic j src (group-new fm ix c false src (group-new fm ix c true src 0)) 0 tmp)
-                  (world-job k kic j src m 1 tmp))))))))))))))
-; ---- what of the library is compiled when some functions of it change: these and all that call them, and what calls those, put onto the library there is (kic ... lib with LIB: of two functions
-; of one name the later one counts). It goes by words, so rather too many than too few. What a macro, an expansion, a spec or the :inv of a type names is no such matter: then all of it is compiled.
-
-(publish (defn word-next :doc "Where the next word of b[p..n) begins, strings and comments passed over; n if there is none." :rgn (g) :in ((b (& g (arr u8))) (p u64) (n u64)) :out (i u64) :eff (div)
-  :body (loop ((i p) (st (the u64 0)))      ; st: 1 in a string, 2 after a backslash in it, 3 in a comment
-    (if (>= i n) n
-      (let ((c (get b i)))
-        (if (= st 1) (recur (+ i 1) (the u64 (if (= c 92) 2 (if (= c 34) 0 1))))
-        (if (= st 2) (recur (+ i 1) 1)
-        (if (= st 3) (recur (+ i 1) (the u64 (if (= c 10) 0 3)))
-        (if (= c 34) (recur (+ i 1) 1)
-        (if (= c 59) (recur (+ i 1) 3)
-        (if (or (<= c 32) (or (= c 40) (= c 41))) (recur (+ i 1) 0) i)))))))))))
-(publish (defn form-slot :doc "The place in the table ht (1 + the number of the form, 0 none; its length a power of 2) for the name t[s..s+l), fs having four words for each form of b, the third its name as def-name says it." :rgn (g f h a) :in ((b (& g (arr u8))) (fs (& f (arr u64))) (ht (& h (arr u64))) (t (& a (arr u8))) (s u64) (l u64)) :out (i u64) :eff (div)
-  :body (let ((top (- (len ht) 1)))
-    (loop ((i (bit-and top (loop ((j (the u64 0)) (h (the u64 14695981039346656037))) (if (>= j l) (bit-xor h (shr h 29)) (recur (+ j 1) (*% (bit-xor h (cast u64 (get t (+ s j)))) 1099511628211)))))))
-      (let ((v (get ht i)))
-        (if (= v 0) i
-          (let ((w (get fs (+ (* 4 (- v 1)) 2))))
-            (if (and (= (bit-and w 4294967295) l) (same-bytes b (shr w 32) t s l)) i (recur (bit-and top (+ i 1)))))))))))
-(publish (defn part-kind :doc "The form b[p..e) among what is to be compiled: 1 a function, 0 it names but never calls (a type, an extern), 2 all of the library is to be compiled." :rgn (g) :in ((b (& g (arr u8))) (p u64) (e u64)) :out (k u64) :eff (div)
-  :body (let ((q (if (= (word-at b (+ p 1) (sym-stop b (+ p 1) e)) 29400294205060464) (skip-blank b (sym-stop b (+ p 1) e) e) p)))
-    (let ((w (word-at b (+ q 1) (sym-stop b (+ q 1) e))))
-      (if (= w 121437607458917) 0
-        (if (and (!= w 1852204388) (!= w 28552639593997668)) 2
-          ; a function that is computed at an expansion (the effect expand); a type with :inv
-          (let ((x (the u64 (if (= w 1852204388) 110425243940965 1986947386))))
-            (loop ((i (word-next b q e)))
-              (if (>= i e) (if (= w 1852204388) 1 0)
-                (let ((z (sym-stop b i e))) (if (= (word-at b i z) x) 2 (recur (word-next b z e)))))))))))))
-(publish (defn lib-part
-  :doc "The library is src[0..n), in which the c definitions of fm (ix: group-read) have their places already: what of it is to be compiled onto the library there was, into out. Its length, 0 if all is to be compiled: see above."
-  :rgn (g f x h) :in ((src (& g (arr u8))) (n u64) (fm (& f (arr u8))) (ix (& x (arr u64))) (c u64) (out (&! h (arr u8)))) :out (m u64) :eff (div heap (err oom))
-  :body (region z
-    (let ((nf (loop ((p (skip-blank src 0 n)) (k (the u64 0))) (if (or (>= p n) (!= (get src p) 40)) k (recur (skip-blank src (form-end src p n) n) (+ k 1))))))
-      (let ((fs (new-arr z (+ (* 4 nf) 4) (the u64 0))) (ht (new-arr z (loop ((h (the u64 64))) (if (> h (* 4 nf)) h (recur (* 2 h)))) (the u64 0))) (mk (new-arr z (+ nf 1) (the u8 0))) (q (new-arr z (+ nf 1) (the u64 0))))
-        (do
-          (loop ((p (skip-blank src 0 n)) (k (the u64 0)))
-            (if (>= k nf) ()
-              (let ((e (form-end src p n)) (v (def-name src p n)))
-                (do (set-at fs (* 4 k) p) (set-at fs (+ (* 4 k) 1) e) (set-at fs (+ (* 4 k) 2) v)
-                    (if (= v 0) () (let ((i (form-slot src fs ht src (shr v 32) (bit-and v 4294967295)))) (set-at ht i (+ k 1))))
-                    (recur (skip-blank src e n) (+ k 1))))))
-          ; who names whom: the fourth word of a form is 1 + the first of its callers in ed (two words each: the caller, the next one)
-          (let ((ne (loop ((i (word-next src 0 n)) (k (the u64 0)))
-                      (if (>= i n) k (let ((e (sym-stop src i n))) (recur (word-next src e n) (if (= (get ht (form-slot src fs ht src i (- e i))) 0) k (+ k 1))))))))
-            (let ((ed (new-arr z (+ (* 2 ne) 2) (the u64 0))))
-              (do
-                (loop ((k (the u64 0)) (i (the u64 0)) (at (the u64 0)))
-                  (if (>= k nf) ()
-                    (let ((i (if (= i 0) (word-next src (get fs (* 4 k)) (get fs (+ (* 4 k) 1))) i)) (e (get fs (+ (* 4 k) 1))))
-                      (if (>= i e) (recur (+ k 1) 0 at)
-                        (let ((y (sym-stop src i e)))
-                          (let ((v (get ht (form-slot src fs ht src i (- y i)))))
-                            (if (or (= v 0) (or (= v (+ k 1)) (>= at ne))) (recur k (word-next src y e) at)
-                              (let ((a (+ (* 4 (- v 1)) 3)))
-                                (do (set-at ed (* 2 at) k) (let ((was (get fs a))) (set-at ed (+ (* 2 at) 1) was)) (set-at fs a (+ at 1))
-                                    (recur k (word-next src y e) (+ at 1)))))))))))
-                ; from those that change up
-                (let ((n0 (loop ((i (the u64 0)) (k (the u64 0)))
-                            (if (>= i c) k
-                              (let ((v (get ix (+ (* 4 i) 2))))
-                                (let ((f (get ht (form-slot src fs ht fm (shr v 32) (bit-and v 4294967295)))))
-                                  (if (= f 0) 18446744073709551615
-                                    (if (!= (part-kind src (get fs (* 4 (- f 1))) (get fs (+ (* 4 (- f 1)) 1))) 1) 18446744073709551615
-                                      (if (!= (get mk (- f 1)) 0) (recur (+ i 1) k) (do (set-at mk (- f 1) 1) (set-at q k (- f 1)) (recur (+ i 1) (+ k 1)))))))))))) 
-                  (if (> n0 nf) 0
-                    (let ((all (loop ((at (the u64 0)) (k n0) (x (get fs (+ (* 4 (get q 0)) 3))))
-                                 (if (>= at k) false
-                                   (if (= x 0) (recur (+ at 1) k (if (>= (+ at 1) k) 0 (get fs (+ (* 4 (get q (+ at 1))) 3))))
-                                     (let ((w (get ed (* 2 (- x 1)))) (nx (get ed (+ (* 2 (- x 1)) 1))))
-                                       (if (!= (get mk w) 0) (recur at k nx)
-                                         (let ((t (part-kind src (get fs (* 4 w)) (get fs (+ (* 4 w) 1)))))
-                                           (if (= t 2) true
-                                             (do (set-at mk w (the u8 (if (= t 1) 1 2)))
-                                                 (if (= t 0) (recur at k nx) (do (set-at q k w) (recur at (+ k 1) nx)))))))))))))
-                      (if all 0
-                        ; (half of it, and more: then all at once, which leaves nothing behind that is not called)
-                        (let ((m (loop ((k (the u64 0)) (m (the u64 0))) (if (>= k nf) m (recur (+ k 1) (if (= (get mk k) 1) (put-str out (put-sub out m src (get fs (* 4 k)) (get fs (+ (* 4 k) 1))) "\n") m))))))
-                          (if (> m (/ n 2)) 0 m)))))))))))))))
-(publish (defn job-kil :doc "The file /jN.kil of job j, a library as kic makes it; made if it is not there, 0 if the memory is full." :rgn (r g) :in ((k (&! r kst)) (j u64) (tmp (&! g (arr u8)))) :out (f u64) :eff (div dev)
-  :body (let ((e (put-str tmp (put-num tmp (put-str tmp 0 "/j") j) ".kil"))) (do (s8 tmp e 0) (let ((f (file-find k tmp 0))) (if (file? f) f (file-new k tmp 0)))))))
+                  (if (world-part k kic j src 0 m fm ix c tmp) () (world-job k kic j src m 1 tmp)))))))))))))))
 (publish (defn lib-start
   :doc "Job j does (lib DEF DEF ...): these definitions take the places of those of the library of the same names, or are new in it, and the library is compiled again beside the one there is, then the session on it (lib-next). Nothing waits for it, and nothing is changed if anything is said against it. (lib) alone: the library as it came with the system."
   :rgn (r g f) :in ((k (&! r kst)) (kic u64) (j u64) (fm (& f (arr u8))) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
@@ -4392,7 +4428,7 @@
                                   (let ((to (job-kil k j tmp))) (if (and (!= to 0) (file-set k to b kl)) (lib-next k j 0 kic tmp) (job-fail k j "no memory for the library"))))))
                           ; only what changes, onto the library there is; all of it if that has grown to twice the first one by what nobody calls any more
                           (let ((now (if (= (get (. k nt) 760) 0) lib0 (get (. k nt) 760))))
-                            (let ((pn (if (> (file-len k now) (*% 2 (file-len k lib0))) 0 (lib-part src m fm ix c part))))
+                            (let ((pn (if (> (file-len k now) (*% 2 (file-len k lib0))) 0 (lib-part src m m fm ix c part))))
                               (do (if (= pn 0) ()
                                     (let ((t (file-named k "/lib.next.ki" tmp true)))
                                       (if (and (file-set k t src m) (file-set k (job-file k j false tmp true) part pn)) (jj! k j 25 4)
@@ -4411,7 +4447,9 @@
         (let ((hit (if (= v 0) 18446744073709551615 (sess-find sess ns fm (shr v 32) (bit-and v 4294967295)))))
           (if (= hit 18446744073709551615)
             (world-job k kic j src (put-str src (put-def src 0 fm n) "\n") 0 tmp)
-            (world-job k kic j src (put-sub src (put-def src (put-sub src 0 sess 0 (shr hit 32)) fm n) sess (bit-and hit 4294967295) ns) 1 tmp))))
+            (let ((m (put-sub src (put-def src (put-sub src 0 sess 0 (shr hit 32)) fm n) sess (bit-and hit 4294967295) ns)) (ix (new-arr h 4 (the u64 0))))
+              (do (set-at ix 1 n) (set-at ix 2 v)
+                  (if (world-part k kic j src 0 m fm ix 1 tmp) () (world-job k kic j src m 1 tmp)))))))
         (let ((m (if def
                    (if (= (head-word fm n) 29400294205060464) (put-str src (put-arr src (put-arr src 0 sess ns) fm n) "\n")
                      (if (makes-defs? (head-word fm n)) (put-str src (put-arr src (put-arr src 0 sess ns) fm n) "\n")
