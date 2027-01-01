@@ -3,6 +3,11 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.17.1 (2027-01-01)
+
+- A machine with a Realtek card that gets no address from the network when it starts goes on asking until it has one. It took 192.168.1.40 after 6 s, and kept it.
+- When a system on trial was not kept, the disk and the network card are stopped in order before the one before it starts.
+
 ## 0.17.0 (2027-01-01)
 
 - A new kernel makes the old form of what lies in memory into its own (`world-turn`), at `(kernel ...)` and at an update: until now a kernel with another form was refused, and an update to one took the world from the disk, with all programs begun anew. The form itself is the same as before.

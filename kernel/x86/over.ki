@@ -268,9 +268,11 @@
       (do (say "link: ") (say-num (nic-link nic)) (say (if usb " Mbit/s, on USB\n" " Mbit/s\n"))
         (let ((got (dhcp nic o 3)))
           (if (and usb (not got)) (do (say "no address from the network\n") false)
+          ; a Realtek card is not taken with an address nobody gave: it goes on asking, once a second, while all else begins (net-lan, net-join)
+          (if (and (not got) (and (!= c 0) (= c (kword 19)))) (do (say "no address from the network yet: asked for again and again\n") (rtl-off (get nic 0) (get nic 8)) (set-at (. k nt) 738 0) (set-at (. k nt) 740 0) false)
             (do
               (if got () (do (say "no address from the network: 192.168.1.40\n") (set-at o 0 3232235816) (set-at o 1 4294967040) (set-at o 2 3232235777) (set-at o 3 3232235777)))
-              (net-have k nic c o) true))))))))
+              (net-have k nic c o) true)))))))))
 (publish (defn net-usb
   :doc "A card on USB, looked for ms milliseconds, becomes the kernel's. Is there one? Not while the disk is on USB: there is one controller at work."
   :rgn (r) :in ((k (&! r kst)) (ms u64)) :out (ok bool) :eff (dev fs div heap (err oom))
@@ -811,7 +813,7 @@
   :body (do
     (let ((t (hw-call 10 0 0)))
       (if (or (= t 0) (< (+% tn 50000000) t)) ()
-        (do (say "not kept in time: back to the system before this one") (os-put 10) (usb-off (usb-mem)) (let ((z (hw-call 10 1 0))) ()))))
+        (do (say "not kept in time: back to the system before this one") (os-put 10) (devs-quiet k) (let ((z (hw-call 10 1 0))) ()))))
     (if (or (= (kword 31) 0) (!= (get (. k nt) 622) 0)) ()
       (if (= (get (. k nt) 623) 0) (set-at (. k nt) 623 tn)
         (if (< (-% tn (get (. k nt) 623)) 600000000) ()
