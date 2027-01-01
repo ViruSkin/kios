@@ -105,8 +105,9 @@
                     (loop ((i (the u64 0))) (if (>= i (pr64 (+ p 8))) ()
                       (let ((e (+ p (+ 16 (* 24 i)))))
                         (let ((to (pr64 e)) (from (+ p (pr64 (+ e 8)))) (n (pr64 (+ e 16))))
-                          (do (if (> (+ (+% to (kd)) n) end) (halt "kios: no room for what the loader brought")
-                                (loop ((j (the u64 0))) (if (>= j n) () (do (po64 (+ to j) (pr64 (+ from j))) (recur (+ j 8))))))
+                          (do (if (= to 0) ()      ; it has no place of its own: pack-part
+                              (if (> (+ (+% to (kd)) n) end) (halt "kios: no room for what the loader brought")
+                                (loop ((j (the u64 0))) (if (>= j n) () (do (po64 (+ to j) (pr64 (+ from j))) (recur (+ j 8)))))))
                               (recur (+ i 1)))))))))
                 (if (and (= (get o 2) 3561332887383796075) (!= (pk64 3288330240) 3561332887383796075))
                   (loop ((i (the u64 0))) :dec ((- 8 i)) (if (>= i 8) () (do (po64 (+ 3288330240 (* 8 i)) (get o (+ 2 i))) (recur (+ i 1))))) ())
@@ -754,10 +755,31 @@
         (if (= (info 60) 0) (ksay k "if the kernel falls, the world comes from the disk: its state was not found\n") ())
         (if (= (info 46) 3) (ksay k "the kernel failed, or was on trial and not kept: another one went on with the world in memory; what it said at last: (last-failure)\n") ())
         (if (= (info 46) 2) (ksay k "started again from memory: what ran before failed, or was on trial and not kept; what it said at last: (last-failure)\n") ()))))))
+(publish (defn pack-part
+  :doc "What came with the system and has no place of its own (x86/pack.sh: 0 for where it goes) stays in the image, which is kept in memory as it came (info 40; the pack lies there as far from its begin as in the one that runs, info 10 and 42). The real address of the part whose page before it begins with the 8 letters m: then its bytes, a page later the part. 0: there is none."
+  :in ((m u64)) :out (a u64) :eff (dev div)
+  :body (let ((p (+% (info 40) (-% (info 10) (info 42)))))
+    (if (or (= (info 40) 0) (or (< (info 11) 16) (!= (pr64 p) 3544450981321271659))) 0
+      (let ((n (pr64 (+% p 8))))
+        (loop ((i (the u64 0))) (if (>= i n) 0
+          (let ((e (+% p (+% 16 (*% 24 i)))))
+            (let ((a (+% p (pr64 (+% e 8))))) (if (and (= (pr64 e) 0) (= (pr64 a) m)) a (recur (+ i 1))))))))))))
+(publish (defn part-file
+  :doc "The part m of the image (pack-part) is the file s: in memory like any other, for programs to read only, and never on the disk (4 in word 35), for it comes with each system."
+  :rgn (r a g) :in ((k (&! r kst)) (s (& a str)) (m u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div)
+  :body (let ((a (pack-part m)))
+    (if (= a 0) ()
+      (let ((n (pr64 (+% a 8))) (f (file-make k 1)))
+        (if (not (file? f)) ()
+          (if (not (file-room k f n)) (file-gone k f)
+            (do (loop ((i (the u64 0))) (if (>= i n) ()
+                  (let ((d (file-pa k f i)))
+                    (do (if (= d 0) () (loop ((j (the u64 0))) :dec ((- 4096 j)) (if (>= j 4096) () (do (po64 (+% d j) (pr64 (+% a (+% 4096 (+% i j))))) (recur (+ j 8))))))
+                        (recur (+ i 4096))))))
+                (fw! k f 33 n) (lib-name k f s tmp) (fw! k f 35 4)))))))))
 (publish (defn update-take
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
-  :body (let ((b (the u64 3271032832)) (z (if (= (info 47) 0) (first-services k tmp) ())) (z2 (first-files k tmp 3268411392)) (z3 (let ((t (kern-text))) (if (= t 0) () (let ((f (file-frozen k "/kernel.ki" tmp (+% t 4096) (pk64 (+% t 8)))) (u (+% t (+% 4096 (bit-and (+% (pk64 (+% t 8)) 4095) 18446744073709547520)))))
-      (if (!= (pk64 u) 8388926756994378091) () (let ((g (file-frozen k "/j0.kernel" tmp (+% u 4096) (pk64 (+% u 8))))) ())))))) (h (+% (info 16) (* 4096 (/ (+ (info 17) 4095) 4096)))))      ; "kiupdat1", the length of the version, that of the key, 0, the version (at 32), the key (at 64)
+  :body (let ((b (the u64 3271032832)) (z (if (= (info 47) 0) (first-services k tmp) ())) (z2 (first-files k tmp 3268411392)) (z3 (do (part-file k "/lib.ki" 7165916823612582251 tmp) (part-file k "/kernel.ki" 7810770566350858603 tmp) (part-file k "/j0.kernel" 8388926756994378091 tmp))) (h (+% (info 16) (* 4096 (/ (+ (info 17) 4095) 4096)))))      ; "kiupdat1", the length of the version, that of the key, 0, the version (at 32), the key (at 64)
     (if (!= (pk64 b) 3563580289168271723) ()
       (let ((v (file-frozen k "/version" tmp (+ b 32) (min2 32 (pk64 (+ b 8))))) (f (file-frozen k "/etc/update.der" tmp (+ b 64) (min2 4032 (pk64 (+ b 16))))))
         (do (if (or (= (info 16) 0) (!= (pr64 h) 7959113338199239019) (!= (pr64 (+% h 8)) (info 17))) ()
@@ -989,15 +1011,9 @@
     (info! 40 (+% p (+ 4096 (* 4096 (/ (+ n 4095) 4096))))) (info! 41 n) (info! 47 h)
     (let ((z (hw-call 7 p n))) ()))))
 ; ---- another kernel in place of this one, the machine going on (kern-start in kernel.ki). Its text lies behind that of the library ("kikernel", its length, a page later the text: tools/libbin.py)
-(publish (defn kern-text :doc "Where the text of the kernel is told, 0 if it did not come with the system." :in () :out (a u64) :eff (dev) :total true
-  :body (let ((lib (the u64 3258974208)))
-    (if (!= (pk64 lib) 54298745268587) 0
-      (let ((s (+% lib (bit-and (+% (pk64 (+% lib 8)) 4095) 18446744073709547520))))
-        (if (!= (pk64 s) 7165916823612582251) 0
-          (let ((t (+% s (+% 4096 (bit-and (+% (pk64 (+% s 8)) 4095) 18446744073709547520))))) (if (= (pk64 t) 7810770566350858603) t 0))))))))
 (publish (defn kern-mark :in () :out (h u64) :eff (dev div)
-  :body (let ((t (kern-text)))
-    (if (= t 0) 0 (let ((n (pk64 (+% t 8)))) (loop ((i (the u64 0)) (h (the u64 14695981039346656037))) (if (>= i n) h (recur (+ i 1) (*% (bit-xor h (pk8 (+% t (+% 4096 i)))) 1099511628211)))))))))
+  :body (let ((t (pack-part 7810770566350858603)))
+    (if (= t 0) 0 (let ((n (pr64 (+% t 8)))) (loop ((i (the u64 0)) (h (the u64 14695981039346656037))) (if (>= i n) h (recur (+ i 1) (*% (bit-xor h (pr8 (+% t (+% 4096 i)))) 1099511628211)))))))))
 (publish (defn kern-why
   :rgn (r) :in ((k (&! r kst)) (f u64)) :out (w u64) :eff (dev div)
   :body (let ((n (file-len k f)) (s (world-form)) (z (info 41)))

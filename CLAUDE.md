@@ -32,7 +32,7 @@ The build stops at anything the checker does not confirm. Only functions with th
 
 - The loops of the scheduler run at each waking of a thread: one division too many there took a third of the speed of the model. After a change look at the speed of the model.
 - The cells `nt` are shared by `kernel.ki` and `x86/`: before you take one look for its number in both. Free words of the machine: `kword` in `kernel/x86/over.ki`.
-- The library lies at 0xC2400000, its text behind it (`tools/libbin.py`), with 9 MB of room (5.2 taken; the build stops if it is more): the address is in `kernel.ki`, `run.sh`, `x86/pack.sh`. One changed while kios runs (`lib-start`) is in files (nt 760, 761): ask `lib-seen` or those, not the address.
+- The library lies at 0xC2400000 (`kernel.ki`, `run.sh`, `x86/pack.sh`, which stops if two things of the window meet). On x86-64 its text, that of the kernel and what `kic` kept of it have no place there: they stay in the image and become files at the start (`pack-part`, `part-file`): what is new and large goes the same way. One changed while kios runs (`lib-start`) is in files (nt 760, 761): ask `lib-seen` or those, not the address.
 - The type `kst` has no room for a field more: new numbers go into the arrays `hs`, `g` and `nt`. What there may be many of goes into a table that grows (`tab-mk`) or the record of a slot (`pw`), never into an array of fixed length.
 - What waits says until when (`wait-to`), and what happens says so (`woke`, `sock-woke`): a new thing to wait for needs both, or it is seen a second late.
 - An array for an answer of unknown length is `(much)` long: zeros cost nothing until they are written.

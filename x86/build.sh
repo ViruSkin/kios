@@ -34,6 +34,5 @@ rm -f out/x86/kernel.kept; "$kic" x86_64-efi out/x86/kernel.ki out/x86/kernel ag
 wait $a; wait $b; wait $c
 # kept by another kic than the system has, it would not be read there
 cmp -s "$kic" out/x86/kic || { rm -f out/x86/kernel.kept; out/x86/kic x86_64-efi out/x86/kernel.ki out/x86/kernel again; }
-python3 tools/libbin.py out/x86/lib.kil out/lib.ki out/x86/lib.bin out/x86/kernel.ki out/x86/kernel.kept
 KIC=$kic sh x86/pack.sh
 ls -l out/x86/kios.efi | cut -d' ' -f5-

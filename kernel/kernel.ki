@@ -277,7 +277,7 @@
           (let ((p (tree-at (pk64 (+% r 256)) (pk64 (+% r 288)) (shr i 12)))) (if (= p 0) 0 (+% p (bit-and i 4095))))))))))
 (publish (defn file-byte :doc "Byte i of file f, 0 past its end." :rgn (r) :in ((k (& r kst)) (f u64) (i u64)) :out (b u64) :eff (dev) :total true
   :body (let ((a (file-pa k f i))) (if (= a 0) 0 (pk8 a)))))
-(publish (defn frozen? :doc "Is file f read only for programs: frozen (2), a part of the system in the memory locked at start (see freeze), or the kernel's (3: /world.kil)." :rgn (r) :in ((k (& r kst)) (f u64)) :out (y bool) :eff (dev) :total true
+(publish (defn frozen? :doc "Is file f read only for programs: frozen (2), a part of the system in the memory locked at start (see freeze), the kernel's (3: /world.kil), or a part of the system in memory like any other (4: /lib.ki on x86-64)." :rgn (r) :in ((k (& r kst)) (f u64)) :out (y bool) :eff (dev) :total true
   :body (>= (fw k f 35) 2)))
 
 (publish (defn any-at? :doc "May 8 bytes be read and written at any address, not only at a multiple of 8? Of this machine it is not said." :in () :out (y bool) :eff () :total true :body false))
@@ -1989,7 +1989,7 @@
                                       (let ((f (if (= f0 0) (file-new k tmp 0) f0)))
                                         (if (= f 0) false
                                           ; one of this system by that name stays as it is
-                                          (do (if (= (fw k f 35) 2) ()
+                                          (do (if (or (= (fw k f 35) 2) (= (fw k f 35) 4)) ()
                                                 (do (file-cut k f 0) (fw! k f 33 (dir-r k base (+% o nb) n)) (fw! k f 40 (dir-r k base (+% o (+ nb 8)) n)) (fw! k f 35 (if (= (dir-r k base (+% o (+ nb 16)) n) 3) 3 1))))
                                               (recur (+ i 1)))))))))) 
                               (let ((all (get (. k nt) 661)))
@@ -2830,7 +2830,7 @@
   :body (loop ((s (get (. k nt) 687)) (left (the u64 4294967295))) :dec (left)
     (if (or (= s 0) (= left 0)) false (if (and (= (pw s 0) 1) (= (pw s 101) (+% l 4294967297))) true (recur (pw s 89) (- left 1)))))))
 (publish (defn lib-seen :doc "File f, or, if it is the library of the system or its text and that was changed, the changed one (its name is in tmp)." :rgn (r g) :in ((k (& r kst)) (f u64) (tmp (& g (arr u8)))) :out (g u64) :eff (dev) :total true
-  :body (if (or (= (get (. k nt) 760) 0) (!= (fw k f 35) 2)) f
+  :body (if (or (= (get (. k nt) 760) 0) (and (!= (fw k f 35) 2) (!= (fw k f 35) 4))) f
     (if (name-is-dev tmp "/lib.kil") (get (. k nt) 760) (if (name-is-dev tmp "/lib.ki") (get (. k nt) 761) f)))))
 (publish (defn sys-open
   :doc "openat(dirfd, path, flags, mode): a file of fs by the name at path (/proc/self/exe: the file of the program) (created with O_CREAT, emptied with O_TRUNC), or a connection of TCP (/net/tcp/A.B.C.D/PORT), a port to listen at (/net/listen/PORT; -98, EADDRINUSE, if a program does) or the next connection that came there (/net/accept/PORT; -22 if nothing listens), or one that has waited 5 s (/net/waited/PORT); /dev/low: 0, no file: the program gives way to others from now on (next-slot), /dev/usual: no more; /dev/until/T: 0, no file, when the time T has come (2^63 + 2 before: the process sleeps until then): its number from 3, or -2 (ENOENT), -24 (EMFILE); 2^63 if the process must wait."
@@ -4596,7 +4596,7 @@
         (ksay k "\njobs: ") (knum k (loop ((j (the u64 0)) (c (the u64 0))) :dec ((- 4294967295 j)) (if (or (>= j 4294967295) (>= j (jobs k))) c (recur (+ j 1) (if (= (jj k j 0) 0) c (+% c 1))))))
         (ksay k "\nfree memory, MiB: ") (knum k (shr (deref (. k nfree)) 8)) (ksay k "\njournal, records: ") (knum k (jn k 7)) (ksay k "\njournal, MiB: ") (knum k (shr (jn k 2) 20)) (ksay k "\njournal, room on the disk, MiB: ") (knum k (shr (-% (jx k 8) (+% 262144 (jn k 2))) 20)) (ksay k "\njournal, in memory, MiB: ") (knum k (shr (jx k 17) 4)) (ksay k " of ") (knum k (shr (jx k 1) 4))
         (if (and (= (get (. k nt) 604) 0) (!= (get (. k g) 9) 0)) (ksay k "\nsession: NOT on the library of this system: its definitions do not compile there") ())
-        (if (!= (get (. k nt) 764) 0) (ksay k (if (= (get (. k nt) 764) 1) "\nkernel: another one than came with the system, on trial: (keep), or the machine starts again without it" "\nkernel: changed since it came with the system: /kernel.own"))
+        (if (!= (get (. k nt) 764) 0) (ksay k (if (= (get (. k nt) 764) 1) "\nkernel: another one than came with the system, on trial: (keep), or that one comes back" "\nkernel: changed since it came with the system: /kernel.own"))
           (let ((m (own-of k "/kernel.own" tmp))) (if (= m 0) () (ksay k "\nkernel: as it came with the system; the changes in /kernel.own are NOT in it"))))
         (if (!= (get (. k nt) 760) 0) (ksay k "\nlibrary: changed since it came with the system: /lib.own")
           (let ((m (own-of k "/lib.own" tmp))) (if (= m 0) () (ksay k "\nlibrary: as it came with the system; the changes in /lib.own were made to another one and are NOT in it"))))
