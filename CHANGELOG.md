@@ -3,6 +3,10 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.17.2 (2027-01-01)
+
+- A machine with a Realtek card asks the network for the address it had before an update, a pause or a cable that was out. It took any that was given. The network still decides; after a sudden loss of power, or when a system on trial was not kept, kios does not know what it had.
+
 ## 0.17.1 (2027-01-01)
 
 - A machine with a Realtek card that gets no address from the network when it starts goes on asking until it has one. It took 192.168.1.40 after 6 s, and kept it.

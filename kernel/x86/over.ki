@@ -261,18 +261,19 @@
       (set-at (. k nt) 0 (get nic 0)) (set-at (. k nt) 701 (mod (get nic 2) 256)) (set-at (. k nt) 702 (mod (get nic 3) 256))
       (set-at (. k nt) 5 (get nic 4)) (set-at (. k nt) 6 (get o 0)) (set-at (. k nt) 7 (get o 2)) (set-at (. k nt) 13 (get o 1)) (set-at (. k nt) 15 (get o 3)))))))
 (publish (defn net-up
-  :doc "The card of nic is going (c: its registers in PCI): ask the network for an address (DHCP), and the kernel has it. One on USB that gets none is not used."
+  :doc "The card of nic is going (c: its registers in PCI): ask the network for an address (DHCP), and the kernel has it. One on USB that gets none is not used; a Realtek card in PCI asks later (net-join): false."
   :rgn (r h) :in ((k (&! r kst)) (nic (&! h (arr u64))) (c u64)) :out (ok bool) :eff (dev fs div heap (err oom))
   :body (region h2
     (let ((o (new-arr h2 6 (the u64 0))) (usb (= (get nic 8) 4)))
       (do (say "link: ") (say-num (nic-link nic)) (say (if usb " Mbit/s, on USB\n" " Mbit/s\n"))
-        (let ((got (dhcp nic o 3)))
+        ; a Realtek card asks when the world is there, which knows the address it had (net-lan, net-join): once a second, until it has one, while all else goes on
+        (let ((later (and (!= c 0) (= c (kword 19)))))
+        (let ((got (if later false (dhcp nic o 3))))
           (if (and usb (not got)) (do (say "no address from the network\n") false)
-          ; a Realtek card is not taken with an address nobody gave: it goes on asking, once a second, while all else begins (net-lan, net-join)
-          (if (and (not got) (and (!= c 0) (= c (kword 19)))) (do (say "no address from the network yet: asked for again and again\n") (rtl-off (get nic 0) (get nic 8)) (set-at (. k nt) 738 0) (set-at (. k nt) 740 0) false)
+          (if later (do (say "the network is asked for an address when the world is there\n") (rtl-off (get nic 0) (get nic 8)) (set-at (. k nt) 738 0) (set-at (. k nt) 740 0) false)
             (do
               (if got () (do (say "no address from the network: 192.168.1.40\n") (set-at o 0 3232235816) (set-at o 1 4294967040) (set-at o 2 3232235777) (set-at o 3 3232235777)))
-              (net-have k nic c o) true)))))))))
+              (net-have k nic c o) true))))))))))
 (publish (defn net-usb
   :doc "A card on USB, looked for ms milliseconds, becomes the kernel's. Is there one? Not while the disk is on USB: there is one controller at work."
   :rgn (r) :in ((k (&! r kst)) (ms u64)) :out (ok bool) :eff (dev fs div heap (err oom))
@@ -368,7 +369,7 @@
                     (set-at (. k nt) 11 (+% (get (. k nt) 11) 1))
                     (recur (+ c 1)))))))))))))))))
 (publish (defn net-join
-  :doc "A step, once a second, of the Realtek card at c in PCI, that has a cable and is not the kernel's yet: it is begun and asks for an address, takes the one that is offered, and is the card at hand when it has it; the one that was, of a program, is the other then. Nobody waits for the network here. nt 738 the step (0 none), 739 the seconds of it, 740 how many are waited before the first, 741 to 745 the places of the rings, the address, who gives it, the MAC."
+  :doc "A step, once a second, of the Realtek card at c in PCI, that has a cable and is not the kernel's yet: it is begun and asks for an address, with a wish for the one it had (nt 6, if nt 5 is its MAC: the world keeps them), takes the one that is offered, and is the card at hand when it has it; the one that was, of a program, is the other then. Nobody waits for the network here. nt 738 the step (0 none), 739 the seconds of it, 740 how many are waited before the first, 741 to 745 the places of the rings, the address, who gives it, the MAC."
   :rgn (r) :in ((k (&! r kst)) (c u64) (b u64) (kind u64)) :out (u unit) :eff (dev fs div heap (err oom))
   :body (if (and (= (get (. k nt) 738) 0) (> (get (. k nt) 740) 0)) (set-at (. k nt) 740 (-% (get (. k nt) 740) 1))
     (region h (let ((nic (new-arr h 9 (the u64 0))) (a (new-arr h 2048 (the u8 0))) (o (new-arr h 6 (the u64 0))) (step (get (. k nt) 738)))
@@ -381,7 +382,7 @@
                 (set-at (. k nt) 738 0) (if (= (get (. k nt) 0) 0) () (net-swap k)) (net-have k nic c o) (net-tell k))
             (do
               (if (and (= step 1) (> n 0)) (do (set-at (. k nt) 743 (rbe a 58 4)) (set-at (. k nt) 744 (dhcp-opt a n 54)) (set-at (. k nt) 738 2) (set-at (. k nt) 739 0)) (set-at (. k nt) 739 (+% (get (. k nt) 739) 1)))
-              (if (= (get (. k nt) 738) 2) (nic-send nic a (dhcp-put a 3 mac (get (. k nt) 743) (get (. k nt) 744))) (nic-send nic a (dhcp-put a 1 mac 0 0)))
+              (if (= (get (. k nt) 738) 2) (nic-send nic a (dhcp-put a 3 mac (get (. k nt) 743) (get (. k nt) 744))) (nic-send nic a (dhcp-put a 1 mac (if (and (= (get (. k nt) 5) mac) (<= (get (. k nt) 739) 3)) (get (. k nt) 6) 0) 0)))
               (if (< (get (. k nt) 739) 6) () (do (rtl-off b kind) (set-at (. k nt) 738 0) (set-at (. k nt) 740 20)))
               (set-at (. k nt) 741 (get nic 2)) (set-at (. k nt) 742 (get nic 3)) (set-at (. k nt) 745 mac))))))))))
 (publish (defn net-lan

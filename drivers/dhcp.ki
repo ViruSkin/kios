@@ -8,7 +8,7 @@
 (publish (defn ip-sum :doc "The checksum of the header of 20 bytes at at." :rgn (g) :in ((a (& g (arr u8))) (at u64) (n u64)) :out (c u64) :eff (div)
   :body (loop ((i (the u64 0)) (s (the u64 0))) (if (>= i n) (- 65535 (let ((t (+ (bit-and s 65535) (shr s 16)))) (+ (bit-and t 65535) (shr t 16)))) (recur (+ i 2) (+ s (rbe a (+ at i) 2)))))))
 
-(publish (defn dhcp-put :doc "Write the message of DHCP kind (1 discover, 3 request the address ip of the server srv) of mac into a: its length." :rgn (g) :in ((a (&! g (arr u8))) (kind u64) (mac u64) (ip u64) (srv u64)) :out (n u64) :eff (div)
+(publish (defn dhcp-put :doc "Write the message of DHCP kind (1 discover, with the address ip that is wished for, 0 none; 3 request the address ip of the server srv) of mac into a: its length." :rgn (g) :in ((a (&! g (arr u8))) (kind u64) (mac u64) (ip u64) (srv u64)) :out (n u64) :eff (div)
   :body (do
     (loop ((i (the u64 0))) (if (>= i 600) () (do (set-at a i 0) (recur (+ i 1)))))
     (let ((z (be a 0 6 281474976710655)))
@@ -22,7 +22,7 @@
     (let ((z (be a 70 6 mac)))
     (let ((z (be a 278 4 1669485411)))
     (let ((e (be a 282 3 (+ 3473664 kind))))
-      (let ((e2 (if (= kind 3) (be a (be a (be a (be a e 2 12804) 4 ip) 2 13828) 4 srv) e)))
+      (let ((e2 (if (= kind 3) (be a (be a (be a (be a e 2 12804) 4 ip) 2 13828) 4 srv) (if (= ip 0) e (be a (be a e 2 12804) 4 ip)))))
         (let ((e3 (be a e2 6 60486041405183)))                                           ; wanted: 1 the mask, 3 the router, 6 the server of names; the end
           (let ((c (ip-sum a 14 20))) (let ((z (be a 24 2 c))) 342)))))))))))))))))) 
 
