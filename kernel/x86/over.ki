@@ -1041,7 +1041,7 @@
                 (set-at (. k nt) 764 (if try? 1 2)) (set-at (. k nt) 710 0)
                 (loop ((i (the u64 0))) (if (>= i 64) () (do (pw64 (+% h (* 8 i)) 0) (recur (+ i 1)))))
                 (nums-put k (+% h 512)) (pw64 (+% h 88) (world-now))
-                (pw64 (+% h 16) nh) (pw64 (+% h 56) (hw-time))
+                (pw64 (+% h 16) nh) (pw64 (+% h 56) (hw-time)) (pw64 (+% h 96) (deref (. k nzero)))
                 (pw64 (+% h 8) (hand-sum h)) (pw64 h 3544456470658771307)
                 (if try? (do (info! 43 (info 40)) (info! 44 (info 41)) (info! 45 p)) ())
                 (info! 46 (if try? 1 0)) (info! 47 h)
@@ -1134,6 +1134,8 @@
               ; what belongs to the machine too: it is the same machine, and all of it runs
               (loop ((i (the u64 0))) (if (>= i 1024) () (do (if (= (nt-own? i) 0) () (set-at (. k nt) i (get w (+ 116 i)))) (recur (+ i 1)))))
               (set! (. k nhart) (pr64 (+% h 16)))
+              ; how many of the free frames are zero already (0 from a kernel before 0.24.0): else all of them are made so again, and programs wait meanwhile
+              (set! (. k nzero) (min2 (pr64 (+% h 96)) (deref (. k nfree))))
               ; a processor that was given up (hart-gone) still runs what it ran: it is not free
               (loop ((i (the u64 1))) (if (or (>= i 4096) (>= i (deref (. k nhart)))) () (do (if (= (hw-hart i) 18446744073709551615) (set-at (. k hs) i 1152921504606846976) ()) (recur (+ i 1)))))
               (pw64 h 0) (info! 47 0)

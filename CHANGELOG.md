@@ -3,6 +3,11 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.24.0 (2027-01-01)
+
+- Programs that take much memory stop less often: who fills memory from one end to the other is given as many pages ahead as it took in a row before, up to 64. Each form of a session is such a program (`kic` takes some 25 000 pages for the smallest).
+- After `(kernel DEF ...)` the machine does not make all its free memory zero again, for which programs waited some seconds.
+
 ## 0.23.0 (2027-01-01)
 
 - The texts of the library and of the kernel, with which the system changes itself, have no bound of 9 MiB any more: they are taken from the image, which is in memory anyway.

@@ -719,6 +719,18 @@
             (po64 e (pte-rw f))
             f))))))
 
+(publish (defn run-ahead
+  :doc "The page pg of the program at hand was given a frame just now (its entry is at e) after as many others in a row before it as are found, 64 at most to look at: the same number of pages behind it is given too, zero, so that a program that fills memory from one end to the other does not stop at each page. Only what it took with mmap, in the same table, and while there is memory."
+  :rgn (r) :in ((k (&! r kst)) (pg u64) (e u64)) :out (u unit) :eff (dev) :total true
+  :body (let ((i0 (bit-and (shr pg 12) 511)))
+    (let ((n (loop ((n (the u64 0))) :dec ((- 64 n)) (if (or (>= n 64) (or (>= n i0) (= (bit-and (pk64 (-% e (*% 8 (+% n 1)))) 1) 0))) n (recur (+ n 1))))))
+      (loop ((i (the u64 1))) :dec ((- 65 i))
+        (if (or (>= i 65) (or (> i n) (or (> (+% i0 i) 511) (< (deref (. k nfree)) 16384)))) ()
+          (let ((va (+% pg (*% 4096 i))) (at (+% e (*% 8 i))))
+            (if (or (fr-full? k) (or (!= (pk64 at) 0) (or (in-code k va 1) (or (!= (map-pa k va) 0) (not (in-region k va)))))) ()
+              (let ((f (frame k)))
+                (if (= f 0) ()
+                  (do (fr-set k (+% (fr-used k) 1)) (po64 at (pte-rw f)) (recur (+ i 1)))))))))))))
 (publish (defn fault-in
   :doc "Give the page of the virtual address va a frame, if va is in the program (its bytes from the file, the rest zero), in its stack or in memory it took with mmap (zero), and the program has not taken all the frames it may (g 17): the frame, or 0."
   :rgn (r) :in ((k (&! r kst)) (va u64)) :out (pa u64) :eff (dev) :total true
@@ -738,6 +750,7 @@
                     ; (the bytes the file still has: it may have been cut or removed since)
                     (file-get k (get (. k m) 2) (+% (get (. k m) 6) d) f (min2 4096 (- fsz d)))))
                 (po64 e (if (in-code k pg 1) (pte-rx f) (pte-rw f)))
+                (if (and (in-region k va) (not (in-code k pg 1))) (run-ahead k pg e) ())
                 f))))))))))))
 
 ; the memory of devices, for a program that is a driver (kernel/x86/over.ki; hw.ki): this machine shows none
@@ -4990,7 +5003,7 @@
               (let ((q (own-slot k p)))
                 (if (= q 0)
                   ; what changed since it was looked at in this turn (a form that is to begin, the services) is seen to first
-                  (if (or (or (> got 0) (or (!= (get (. k g) 21) 0) (!= (get (. k g) 18) what))) (or (clean-some k 256) (or (files-idle k) (jour-idle k)))) (recur p)
+                  (if (or (or (> got 0) (or (!= (get (. k g) 21) 0) (!= (get (. k g) 18) what))) (or (clean-some k 32) (or (files-idle k) (jour-idle k)))) (recur p)
                     (do (idle (nap-end k)) (recur p)))
                   (let ((ql (grp-of k q)))
                   (let ((qj (job-of k ql)))
