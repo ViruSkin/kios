@@ -3,6 +3,10 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.25.2 (2027-01-01)
+
+- Built with Ki 0.95.0, and it is the language inside: a number in `let` and `loop` needs no type written to it where its use tells it, `(loop ((i 0)) ...)`.
+
 ## 0.25.1 (2027-01-01)
 
 - The last row of the tables goes when it is removed, and so does the last object: the answer said so, but where the tree of the store needed no new node the removal was not kept (since 0.2.0).
