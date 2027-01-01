@@ -14,7 +14,8 @@ mkdir -p out/x86
 python3 x86/overlay.py out/kernel.ki kernel/x86/over.ki kernel/x86/pc.ki drivers/igb.ki drivers/rtl.ki drivers/usb.ki drivers/nvme.ki drivers/usbnet.ki drivers/nic.ki drivers/dhcp.ki > out/x86/kernel.ki
 "$kic" x86_64 "$kilang/compiler/kic.ki" out/x86/kic & a=$!
 "$kic" x86_64 out/lib.ki out/x86/lib.kil lib & b=$!
-"$kic" x86_64-efi out/x86/kernel.ki out/x86/kernel
+# all of it, and what kic keeps of it (kernel.kept) for the system, which then compiles only what (kernel DEF ...) changes
+rm -f out/x86/kernel.kept; "$kic" x86_64-efi out/x86/kernel.ki out/x86/kernel again
 # the machine code of the kernel and of the library is compared with their source by ki-check, function by function (docs/trust.md of the Ki
 # repository): one that is not confirmed ends the build. What was confirmed last (out/x86/code.ok) is not looked at again
 (
@@ -31,6 +32,8 @@ python3 x86/overlay.py out/kernel.ki kernel/x86/over.ki kernel/x86/pc.ki drivers
   fi
 ) & c=$!
 wait $a; wait $b; wait $c
-python3 tools/libbin.py out/x86/lib.kil out/lib.ki out/x86/lib.bin out/x86/kernel.ki
+# kept by another kic than the system has, it would not be read there
+cmp -s "$kic" out/x86/kic || { rm -f out/x86/kernel.kept; out/x86/kic x86_64-efi out/x86/kernel.ki out/x86/kernel again; }
+python3 tools/libbin.py out/x86/lib.kil out/lib.ki out/x86/lib.bin out/x86/kernel.ki out/x86/kernel.kept
 KIC=$kic sh x86/pack.sh
 ls -l out/x86/kios.efi | cut -d' ' -f5-

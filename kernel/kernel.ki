@@ -3790,7 +3790,7 @@
                      (let ((e3 (if (= more 1) e2 (put-str a (put-num a (put-str a e2 " /j") j) (if (= more 3) ".kil lib" ".out")))))
                        (if (and (= (get (. k g) 14) 1) (and (!= (jj k j 25) 1) (!= (jj k j 25) 3)))
                          (put-str a e3 (if (= (jj k j 25) 2) " with /lib.next.kil" (if (and (and (= (get (. k g) 15) 1) (not (and (= more 2) (= (bit-and (jj k j 7) 4) 4)))) (not (and (= more 3) (= (bit-and (jj k j 7) 1) 1)))) " with /world.kil" " with /lib.kil")))
-                         e3)))))))
+                         (if (= (jj k j 25) 3) (put-str a e3 " again") e3))))))))
         (let ((n2 (min2 n 256))) (let ((p (spawn k f a n2)))
           (if (= p 0) false
             (do (jj! k j 1 p) true)))))))))
@@ -4086,6 +4086,7 @@
 ; faults, the system starts again as it was started. nt 764: 0 the kernel of the system runs, 1 a changed one on trial, 2 a changed one that was kept; 765 the sum of the system's
 ; (code-sum) while another runs. Files: /kernel.next (what was given), /kernel.next.ki, /kernel.next.bin (the text and the code of the one on trial), and of the one kept
 ; nt 766 and 767: what the kernel is at work with, for the one that takes its place if it falls (fell-end).
+; /j0.kernel: what kic kept of the last compiling (its word again), for the next one; it comes with the image, and is never on the disk (job-file?).
 ; /kernel.own (the mark of the kernel it was made of, then all that was changed), /kernel.own.ki, /kernel.own.bin: a machine that starts goes over to that by itself (kern-back).
 (publish (defn kern-mark :doc "The mark of the kernel that came with the system, of its text; 0 if it came without one (then it cannot be changed so)." :in () :out (h u64) :eff (dev div) :body 0))
 (publish (defn kern-why :doc "Why the kernel in file f cannot take the place of the one that runs: 0 it can, 1 it is none or too long, 2 it knows the world in another way (world-form), 3 this system is on trial, 4 there is no memory for it, 5 this machine has no way to do it." :rgn (r) :in ((k (&! r kst)) (f u64)) :out (w u64) :eff (dev div) :body 5))
@@ -4093,6 +4094,9 @@
 (publish (defn kern-took? :doc "At the start: has this kernel taken the place of another one that ran? Then the numbers of that one are its own now, and nothing is to be begun." :rgn (r) :in ((k (&! r kst))) :out (y bool) :eff (dev div fs heap (err oom)) :body false))
 (publish (defn kern-gone :doc "What was made of a change of the kernel is no more." :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div)
   :body (do (file-gone k (file-named k "/kernel.next" tmp false)) (file-gone k (file-named k "/kernel.next.ki" tmp false)) (file-gone k (file-named k "/kernel.next.bin" tmp false)))))
+(publish (defn kern-kept :doc "The file /jN.out.kept of job j, where kic keeps what it compiled (kic ... again); found, or else new if made, else 0." :rgn (r g) :in ((k (&! r kst)) (j u64) (made bool) (tmp (&! g (arr u8)))) :out (f u64) :eff (div dev)
+  :body (let ((e (put-str tmp (put-num tmp (put-str tmp 0 "/j") j) ".out.kept")))
+    (do (s8 tmp e 0) (let ((f (file-find k tmp 0))) (if (file? f) f (if made (file-new k tmp 0) 0)))))))
 (publish (defn kern-start
   :doc "Job j does (kernel DEF DEF ...): see above. (kernel) alone: the kernel as it came with the system."
   :rgn (r g f) :in ((k (&! r kst)) (kic u64) (j u64) (fm (& f (arr u8))) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
@@ -4109,13 +4113,16 @@
                 (let ((m (if (= c 0) (put-arr src 0 old ns) (group-src old ns fm ix c src))) (what (file-named k "/kernel.next" tmp true)))
                   (if (not (and (file-set k (job-file k j false tmp true) src m) (file-set k what src (if (= c 0) 0 (put-str src (put-arr src 0 fm n) "\n"))))) (job-fail k j "no memory for the text")
                     (do (let ((o (job-file k j true tmp true))) ())
+                        ; what kic kept of the last kernel it compiled here, or of that of the image: only what differs from it is compiled. Without it: all
+                        (let ((was (file-named k "/j0.kernel" tmp false)))
+                          (if (not (file? was)) () (let ((to (kern-kept k j true tmp))) (if (and (file? to) (not (file-app k to 0 was))) (file-gone k to) ()))))
                         (jj! k j 0 1) (jj! k j 7 1) (jj! k j 25 3)
                         (if (job-run k j kic "kic x86_64-efi" 2 tmp) () (job-fail k j "no memory for the compiler"))))))))))))))))))
 (publish (defn kern-next
   :doc "The kernel of job j was compiled, with code: it takes its place in half a second (pause-tick, nt 710: 4), when the answer has left. If it did not compile, or cannot take its place, nothing is changed."
   :rgn (r g) :in ((k (&! r kst)) (j u64) (code u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
-  :body (let ((src (job-file k j false tmp false)) (bin (job-file k j true tmp false)))
-    (let ((w (if (!= code 0) 0 (if (!= (get (. k nt) 709) 0) 3 (kern-why k bin)))))
+  :body (let ((kept (kern-kept k j false tmp)) (src (job-file k j false tmp false)) (bin (job-file k j true tmp false)))
+    (let ((z (if (not (file? kept)) () (if (and (= code 0) (> (file-len k kept) 0)) (lib-name k kept "/j0.kernel" tmp) (file-gone k kept)))) (w (if (!= code 0) 0 (if (!= (get (. k nt) 709) 0) 3 (kern-why k bin)))))
       (if (or (!= code 0) (!= w 0))
         (do (kern-gone k tmp) (job-say k j)
             (ksay k (if (= w 0) "" (if (= w 1) "it is no kernel, or too long; " (if (= w 2) "it knows the world in another way: that takes an update (tools/update.py); " (if (= w 3) "the system is on trial, or about to stop; " "no memory for it; ")))))
