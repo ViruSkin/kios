@@ -95,8 +95,8 @@
         (do (st-w! s m n 0) (st-w! s m (+ n 8) 0) (st-w! s m (+ n 16) 1) (st-w! s m (+ n 24) k) (st-w! s m (+ n 32) (- e p)) (st-w! s m (+ n 40) x) (st-w! s m (+ n 48) (st-hash b p e))
             (set-at s 6 (+ (get s 6) (- e p)))
             (let ((y (st-ins s m r b p e n))) (set-at s 0 y))))))))
-(publish (defn st-drop :doc "The key b[p..e) is there no more: was it?" :rgn (g h a) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (b (& a (arr u8))) (p u64) (e u64)) :out (y bool) :eff (div fs heap (err oom))
-  :body (if (= (st-find s m b p e) 0) false (let ((r (get s 0))) (let ((y (st-less s m r b p e))) (do (set-at s 0 y) (set-at s 6 (- (get s 6) (min2 (get s 6) (- e p)))) true))))))
+(publish (defn st-drop :doc "The key b[p..e) is there no more: was it? (A word is taken that means nothing: where no node is new, as when the last key goes, s 4 would say that nothing has changed, and it would not be kept.)" :rgn (g h a) :in ((s (&! g (arr u64))) (m (&! h (arr u8))) (b (& a (arr u8))) (p u64) (e u64)) :out (y bool) :eff (div fs heap (err oom))
+  :body (if (= (st-find s m b p e) 0) false (let ((r (get s 0))) (let ((y (st-less s m r b p e)) (w (st-new s 8))) (do (set-at s 0 y) (set-at s 6 (- (get s 6) (min2 (get s 6) (- e p)))) true))))))
 
 ; ---- a walk: the nodes in the order of their keys (back: from the last on). The way down to the next is from s 2100 on: how many, then they
 
