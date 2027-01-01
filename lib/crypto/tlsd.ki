@@ -124,7 +124,8 @@
     (let a (text-new g))
     (when (= (deref (. t stage)) 0) (bvec-push a 21) (tls-u16 a 771) (tls-u16 a 2))
     (bvec-push a 2) (bvec-push a why)
-    (try (if (= (deref (. t stage)) 0) (tls-put t (text-done g a)) (tls-send t 21 (text-done g a) 0 2)) (catch (e tls-fail) ())))))
+    (let all (text-done g a))
+    (try (if (= (deref (. t stage)) 0) (tls-put t all) (tls-send t 21 all 0 2)) (catch (e tls-fail) ())))))
 
 (publish (defn tls-offer
   :doc "The ClientHello at 0 of b: the suite chosen (1 AES-128-GCM, 2 ChaCha20-Poly1305), its share of X25519 into peer; 0 if there is no way in common (TLS 1.3, one of the two suites, X25519, ECDSA with P-256)."
@@ -172,8 +173,9 @@
     (let suite (tls-offer (text-part g (. t log) 0 (deref (. t to))) peer))
     (when (= suite 0) (tls-alert t 40) (raise (tls-fail 4 0)))
     (set! (. t kind) suite)
-    (let public (try (x25519-public g secret) (catch (e x25519-bad) (raise (tls-fail 3 0)))))
-    (let shared (try (x25519-shared g secret peer) (catch (e x25519-bad) (do (tls-alert t 40) (raise (tls-fail 3 0))))))
+    (let public (new-arr g 32 (the u8 0))) (tls-public-in public secret)
+    (let shared (new-arr g 32 (the u8 0)))
+    (try (tls-shared-in shared secret peer) (catch (e tls-fail) (do (tls-alert t 40) (raise e))))
     ; ServerHello: the session id of the client given back; supported_versions 1.3; our share. Then a ChangeCipherSpec for the boxes between
     (let sl (cast u64 (get (. t log) 38)))
     (let m (text-new g))

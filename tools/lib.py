@@ -9,11 +9,91 @@ for d, a in apps:
         if m in mods: sys.exit("two modules are named " + m)
         mods.append(m); path_of[m] = os.path.join(d, m + ".ki")
 ki = "float buf bytes fmt map vec json text list strs dict nums mat par own-list kept sha base file ed25519 x25519 aead pk cert tls http https".split()      # modules of Ki itself (lib/ there), as they are but for their imports: what they have of linux.ki is in sys.ki here
+# a try whose body takes memory of a region around it ki-check does not read (docs/trust.md of Ki): in tls.ki and https.ki that memory is taken before the try, or the
+# connection is closed where the error arises (tls-close a second time does nothing). Each text must be there as often as is said, or the build stops: look whether Ki reads them by now
+fixes = {
+  "tls": [
+    (":body (try (ed25519-seed r) (catch (e file-fail) (raise (tls-fail 1 0))))))",
+     """:body (let d (new-arr r 32 (the u8 0))) (try (region g (let s (ed25519-seed g)) (let e (bytes-copy s 0 32 d 0)) ()) (catch (e file-fail) (raise (tls-fail 1 0)))) d))
+
+(publish (defn tls-public-in :doc "x25519-public into d. Raises tls-fail 3." :rgn (d k) :in ((d (&! d (arr u8))) (secret (& k str))) :out (u unit) :eff (div (err oom) (err tls-fail))
+  :body (try (region g (let s (x25519-public g secret)) (let e (bytes-copy s 0 32 d 0)) ()) (catch (e x25519-bad) (raise (tls-fail 3 0))))))
+
+(publish (defn tls-shared-in :doc "x25519-shared into d. Raises tls-fail 3." :rgn (d k a) :in ((d (&! d (arr u8))) (secret (& k str)) (theirs (& a str))) :out (u unit) :eff (div (err oom) (err tls-fail))
+  :body (try (region g (let s (x25519-shared g secret theirs)) (let e (bytes-copy s 0 32 d 0)) ()) (catch (e x25519-bad) (raise (tls-fail 3 0))))))""", 1),
+    ("(let hello (tls-hello g (tls-random g) session (try (x25519-public g secret) (catch (e x25519-bad) (raise (tls-fail 3 0)))) host))",
+     "(let public (new-arr g 32 (the u8 0))) (tls-public-in public secret)\n    (let hello (tls-hello g (tls-random g) session public host))", 1),
+    ("(try (file-put (deref (. t fd)) (text-done g first)) (catch (e file-fail) (raise (tls-fail 1 0))))",
+     "(let begun (text-done g first))\n    (try (file-put (deref (. t fd)) begun) (catch (e file-fail) (raise (tls-fail 1 0))))", 1),
+    ("(let shared (try (x25519-shared g secret theirs) (catch (e x25519-bad) (raise (tls-fail 3 0)))))",
+     "(let shared (new-arr g 32 (the u8 0))) (tls-shared-in shared secret theirs)", 1),
+    ("(try (tls-start r fd host roots) (catch (e tls-fail) (do (net-close fd) (raise e))))",
+     "(let t (tls-state r fd 256))\n  (try (tls-greet t host roots) (catch (e tls-fail) (do (net-close fd) (raise e))))\n  t", 1),
+    (":body (when (!= (deref (. t stage)) 4) (try (tls-send t 21 (arr-of u8 1 0) 0 2) (catch (e tls-fail) ()))) (net-close (deref (. t fd)))",
+     ":body (when (!= (deref (. t fd)) 18446744073709551615) (when (!= (deref (. t stage)) 4) (try (tls-send t 21 (arr-of u8 1 0) 0 2) (catch (e tls-fail) ()))) (net-close (deref (. t fd))) (set! (. t fd) 18446744073709551615))", 1)],
+  "https": [
+    ("""  (when (and secure (= (len roots) 0)) (raise (https-fail 7 0)))""", """  (when (and secure (= (len roots) 0)) (raise (https-fail 7 0)))
+  (let t (if secure (tls-state r 0 256) (tls-plain r 0)))""", 1),
+    ("  (try\n    (do\n      (let t (if secure (try (tls-start-by r fd (deref (. u host)) roots until) (catch", "  (set! (. t fd) fd) (set! (. t until) until)\n  (try\n    (do\n      (when secure (try (tls-greet t (deref (. u host)) roots) (catch", 1),
+    ("(raise (https-fail 4 (+ (* 100 why) more)))))))) (tls-plain r fd)))\n      (set! (. t until) until)\n", "(raise (https-fail 4 (+ (* 100 why) more)))))))))\n", 1),
+    ("(region g (try (text-u64 (text-part g at (+ e 1) (len at))) (catch (e fmt-bad) 0)))", "(region g (let p (text-part g at (+ e 1) (len at))) (try (text-u64 p) (catch (e fmt-bad) 0)))", 1),
+    ("    (try (dns-dial-by (if (= (len at) 0) (deref (. u host)) (text-part g at 0 e)) to until)", "    (let h (if (= (len at) 0) (deref (. u host)) (text-part g at 0 e)))\n    (try (dns-dial-by h to until)", 1),
+    ("(try (tls-write t (text-done g q)) (catch (e tls-fail) ())))\n      t)", "(let all (text-done g q))\n        (try (tls-write t all) (catch (e tls-fail) ()))))", 1),
+    ("    (catch (e oom) (do (net-close fd) (raise e))))))\n", "    (catch (e oom) (do (net-close fd) (raise e))))\n  t))\n", 1),
+    ('(let p (try (https-answer-of r t (text-eq method "HEAD")) (catch (e https-fail) (do (tls-close t) (raise e)))))', '(let p (https-answer-of r t (text-eq method "HEAD")))', 1),
+    ('(let roots (try (cert-roots g) (catch (e file-fail) "") (catch (e pk-bad) "")))', "(let roots (https-roots g))", 1)]}
+def fixed(m, text):
+    for a, b, n in fixes.get(m, []):
+        if text.count(a) != n: sys.exit(m + ".ki of Ki has changed (fixes in tools/lib.py): " + a[:80])
+        text = text.replace(a, b)
+    if m == "https":
+        # what reads an answer closes the connection when it fails
+        i, j = text.index("(publish (defn https-more "), text.index("(publish (defn https-header\n")
+        part, n = re.subn(r"\(raise (\(https-fail (?:\d+|\(if [^()]*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)[^()]*)* 8 5\)) 0\))\)", r"(do (tls-close t) (raise \1))", text[i:j])
+        if n != part.count("(https-fail ") or n < 10: sys.exit("https.ki of Ki has changed (fixes in tools/lib.py): how reading fails")
+        text = text[:i] + """(publish (defn https-roots :doc "cert-roots, \\"\\" if they cannot be read." :rgn (r) :in () :out (d (& r str)) :eff (fs div (alloc r) (err oom))
+  :body (region g
+    (let all (new-arr g (much) (the u8 0)))
+    (let n (try (region h (let s (cert-roots h)) (bytes-copy s 0 (len s) all 0)) (catch (e file-fail) (the u64 0)) (catch (e pk-bad) (the u64 0))))
+    (text-part r all 0 n))))
+
+""" + part + text[j:]
+    return text
+# kic reads whole at each form of a session what a macro names, and all that this names (kl-whole), though an expansion only writes those names and never computes them.
+# So in the templates of kind.ki a function that is called is written as a name put together of two parts, and a type, which is no macro, has the names as fields:
+# by that kic keeps their heads (kl-trim). A form takes less than half the time so. To go when kic passes over what stands in a template
+def templates(text):
+    names = set()
+    def call(x):
+        n = x[1]
+        if n.startswith("kd-"): return x[0]      # computed by the expansion itself
+        names.add(n); a, b = n.split("-", 1)
+        return "((unq (join (quote " + a + "-) (quote " + b + ")))" + x[2]
+    out, i = "", 0
+    while True:
+        a = text.find("(quasi ", i)
+        if a < 0: break
+        d, e, st = 0, a, False
+        while True:
+            c = text[e]
+            if st:
+                if c == "\\": e += 1
+                elif c == "\"": st = False
+            elif c == "\"": st = True
+            elif c == "(": d += 1
+            elif c == ")":
+                d -= 1
+                if d == 0: break
+            e += 1
+        parts = re.split(r'("(?:\\.|[^"\\])*")', text[a:e])
+        out += text[i:a] + "".join(y if k % 2 else re.sub(r"\(((?:ob|st|os|put)-[a-z][a-z0-9-]*)([ )])", call, y) for k, y in enumerate(parts)); i = e
+    if len(names) < 10: sys.exit("tools/lib.py finds no calls in the templates of kind.ki")
+    return "(publish (deftype kind-names :doc \"The functions the macros of this module write (tools/lib.py).\" :body (struct " + " ".join("(" + n + " u64)" for n in sorted(names)) + ")))\n" + out + text[i:]
 texts, docs = {}, {}
 for m in mods:
     path = sys.argv[1] + "/lib/" + m + ".ki" if m in ki else path_of[m]
     text = open(path).read()
-    if m in ki: text = re.sub(r"(?m)^\(import .*\)$", "", text)
+    if m in ki: text = fixed(m, re.sub(r"(?m)^\(import .*\)$", "", text))
     # a function of a library may be used as a value, so its :pre must be one that can be computed, of unsigned numbers (E-FN-PRE); without it the body checks itself
     if m in ki: text = re.sub(r"(?m)^ +:pre \(and \(>= \w+ -.*$\n", "", text)
     # its address the Wi-Fi card asks for as the kernel does (drivers/dhcp.ki), over its own nic-send and nic-recv
@@ -42,6 +122,7 @@ for m in mods:
     if m == "jour":
         for _, a in apps:
             if "utc" in a: text = re.sub(r"(defn tz-offset .*:body )\d+\)", lambda x: x[1] + str(a["utc"] * 60 % 2**64) + ")", text)
+    if m == "kind": text = templates(text)
     texts[m], docs[m] = text, d[0].upper() + d[1:]
 # the forms of a text: (name, the words of the form outside strings and comments)
 def forms(text):

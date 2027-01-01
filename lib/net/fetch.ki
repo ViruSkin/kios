@@ -4,7 +4,7 @@
 ;; via, where it is not "": the address A.B.C.D:PORT the host of the URL is reached at; it is checked by its name as ever.
 
 (publish (defn fetch-roots :doc "The roots of trust of this system; \"\" if they cannot be read (then https-open raises https-fail 7 for https, and http goes on)." :rgn (r) :in () :out (d (& r str)) :eff (fs div heap (alloc r) (err oom))
-  :body (try (cert-roots r) (catch (e file-fail) "") (catch (e pk-bad) ""))))
+  :body (https-roots r)))
 
 (publish (defn fetch-part
   :doc "The next n bytes of the body of the answer s on t (https-open, https-head) into b from at: how many, less only if it ends before."
@@ -19,16 +19,13 @@
     (try
       (region g
         (let t (https-open g s via (fetch-roots g) method url headers body))
-        (let st (try
-          (do
-            (let a (https-head g t (text-eq method "HEAD")))
-            (let n (fetch-part t a out 0 (len out)))
-            (set-at res 1 n)
-            (when (= n (len out)) (set-at res 2 (fetch-part t a (new-arr g 1 (the u8 0)) 0 1)))
-            (deref (. a status)))
-          (catch (e https-fail) (do (tls-close t) (raise e)))))
+        ; (what fails at reading has closed the connection: tools/lib.py)
+        (let a (https-head g t (text-eq method "HEAD")))
+        (let n (fetch-part t a out 0 (len out)))
+        (set-at res 1 n)
+        (when (= n (len out)) (set-at res 2 (fetch-part t a (new-arr g 1 (the u8 0)) 0 1)))
         (tls-close t)
-        st)
+        (deref (. a status)))
       (catch (e https-fail) (match e ((https-fail why more) (do (set-at res 1 0) (set-at res 3 (+ (* 1000 why) more)) 0))))))))
 
 (publish (defn web-get :doc "GET the URL url and print the body of the answer (all of it): the status, 0 if there was none." :rgn (a) :in ((url (& a str))) :out (st u64) :eff (fs io div heap (err oom))

@@ -3,6 +3,13 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.25.0 (2027-01-01)
+
+- Built with Ki 0.94.0, and it is the language inside: the code for x86-64 is shorter and faster (variables in registers), and what was put into a longer array in the body of a `try` is no longer written over after an error.
+- Each form of a session is compiled in half the time once more: what the macros of objects only write is no longer read whole.
+- A connection whose answer fails to come is closed at once, where it fails (`https-read`, `https-head`); `tls-close` a second time does nothing.
+- Out of memory while the tables or objects are read or written gives back at once what was taken for it.
+
 ## 0.24.1 (2027-01-01)
 
 - Each form of a session is compiled in little more than half the time: two variables in the library had the names of functions, and through them `kic` read much of the library whole each time.

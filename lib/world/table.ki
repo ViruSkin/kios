@@ -146,13 +146,13 @@
       (let ((e (region z (let ((s (new-arr z 2600 (the u64 0))))
         (let ((c (st-open s true)))
           (if (!= c 0) (do (st-shut s) (if (and (= c 3) (st-old 0)) 9223372036854775807 (say-no-s out (if (= c 2) "the tables were in use for 10 s" "the tables cannot be read (/state/root)"))))
-            (let ((e (try (let ((wf (st-see s)))
-              (let ((m (map-file z wf 0 (if (> wf 1000000) 0 (st-win s (> again 0)))))) (do (os-close wf)
+            (let ((e (try (region wz (let ((wf (st-see s)))
+              (let ((m (map-file wz wf 0 (if (> wf 1000000) 0 (st-win s (> again 0)))))) (do (os-close wf)
               (if (= (len m) 0) 9223372036854775807
                       ; (what this has just moved out of can go now: its own window on it is closed)
                       (do (if (or (= again 0) (or (!= (get s 2) 0) (< (get s 1) 2))) () (let ((z (st-rid 0 (- (get s 1) 1)))) ()))
                       (if (and (< again 2) (st-tidy s m (> again 0))) 9223372036854775807
-                       (let ((v (new-arr z 67125248 (the u64 0))))
+                       (let ((v (new-arr wz 67125248 (the u64 0))))
                          (do (tb-view v) (set-at s 13 (js-has q 0 n "by"))      ; who asks: once for all of it
                            (let ((e (if (js-is q d n "all")
                                       (if (or (>= of n) (!= (get q of) 91)) (tb-no s out "all is of: [{do: put, ...}, ...]")
@@ -161,7 +161,7 @@
                                       (tb-change w s m v q n (js-ws q 0 n) n out 0))))
                              (if (= (get s 8) 1) (say-no-s out "the tables cannot be read")
                                (if (or (!= (get s 12) 0) (= (get s 4) 0)) e
-                                 (if (st-keep s m) e (say-no-s out "no room: nothing was changed"))))))))))))) (catch (x oom) 9223372036854775806))))
+                                 (if (st-keep s m) e (say-no-s out "no room: nothing was changed")))))))))))))) (catch (x oom) 9223372036854775806))))
               (do (st-shut s) e)))))))) 
         (do (st-away) (if (or (= e 9223372036854775807) (and (= e 9223372036854775806) (= again 0))) (recur (+ again 1)) (if (= e 9223372036854775806) (say-no-s out "out of memory: ask for less") e))))))))
 
@@ -276,10 +276,10 @@
     (loop ((again (the u64 0)))
       (let ((e (region z (let ((s (new-arr z 2600 (the u64 0))) (v (new-arr z 67125248 (the u64 0))))
           (let ((c (st-open s false))) (if (!= c 0) (if (and (= c 3) (st-old 0)) 9223372036854775807 (say-no-s out "the tables cannot be read (/state/root)"))
-            (let ((e (do (tb-view v) (try (let ((wf (st-see s)))
-              (let ((m (map-file z wf 0 (if (> wf 1000000) 0 (st-win s (> again 0)))))) (do (os-close wf)
+            (let ((e (do (tb-view v) (try (region wz (let ((wf (st-see s)))
+              (let ((m (map-file wz wf 0 (if (> wf 1000000) 0 (st-win s (> again 0)))))) (do (os-close wf)
               (if (= (len m) 0) 9223372036854775807
-              (if (js-is q d n "get") (tb-get w s m v q n out) (if (js-is q d n "find") (tb-find w s m v q n out) (if (js-is q d n "since") (tb-since w s m v q n out) (do-tables w s m q n out)))))))) (catch (x oom) 9223372036854775806)))))
+              (if (js-is q d n "get") (tb-get w s m v q n out) (if (js-is q d n "find") (tb-find w s m v q n out) (if (js-is q d n "since") (tb-since w s m v q n out) (do-tables w s m q n out))))))))) (catch (x oom) 9223372036854775806)))))
               e)))))))
         (do (st-away) (if (or (= e 9223372036854775807) (and (= e 9223372036854775806) (= again 0))) (if (> again 20) (say-no-s out "the tables cannot be read") (recur (+ again 1))) (if (= e 9223372036854775806) (say-no-s out "out of memory: ask for less") e))))))))
 (publish (defn state-open :doc "The file to wait at for changes of the tables (jour-wait), ms milliseconds at most; above 2^63: none." :in ((ms u64)) :out (fd u64) :eff (div fs heap (err oom)) :body (region h (let ((p (new-arr h 16 (the u8 0)))) (let ((e (put-s p 0 "/dev/state"))) (os-open p 0 (+ ms 1)))))))

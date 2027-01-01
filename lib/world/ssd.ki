@@ -303,7 +303,7 @@
       (do (let q (text-new r)) (text-add q "Range: bytes=") (text-add-u64 q (get st 3)) (text-add q "-\r\nIf-Range: ") (text-add q (text-part r v 0 (min2 (get st 6) (len v)))) (text-add q "\r\n") (text-done r q))))
     (loop ((u (https-parse r url)) (hops (the u64 0)))
       (let t (https-start r 0 120 "" (fetch-roots r) "GET" u ask ""))
-      (let a (try (https-head r t false) (catch (x https-fail) (do (tls-close t) (raise x)))))
+      (let a (https-head r t false))
       (let code (deref (. a status)))
       (let hd (deref (. a head)))
       (let to (http-header hd (len hd) "location"))

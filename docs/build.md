@@ -1,7 +1,7 @@
 # Build and run
 
-Needs `qemu-system-riscv64`, Python 3 and the [Ki repository](https://github.com/ViruSkin/kilang) next to this one (`../kilang`, or `KILANG=…`), built (`sh examples/build.sh` there; Ki 0.64.0 or later; this version is built with
-0.85.0), and `ki-check` of the same version: from the release of Ki in `PATH`, built in `../kilang/proof` (`lake build`), or named by `KI_CHECK=…`.
+Needs `qemu-system-riscv64`, Python 3 and the [Ki repository](https://github.com/ViruSkin/kilang) next to this one (`../kilang`, or `KILANG=…`), built (`sh examples/build.sh` there; Ki 0.94.0 or later; this version is built with
+0.94.0), and `ki-check` of the same version: from the release of Ki in `PATH`, built in `../kilang/proof` (`lake build`), or named by `KI_CHECK=…`.
 
 ```sh
 sh build.sh       # out/kernel (the kernel), out/kic (kic for Linux riscv64, which the kernel runs), out/lib.kil (the library of the sessions), out/roots.bin
@@ -45,7 +45,7 @@ line, in `(machine)` and in the panel under Overview:
 
 ```
 ki> (machine)
-kios: 0.23.0, written in Ki 0.85.0
+kios: 0.25.0, written in Ki 0.94.0
 build: 1798533684
 …
 ```

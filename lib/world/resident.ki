@@ -346,12 +346,9 @@
     (let url (text-part r v a z1))
     (let h (text-new r))
     (text-add h "Content-Type: application/json\r\nanthropic-version: 2023-06-01\r\n")
-    (try (region g
-        (let u (https-parse g url))
-        (let ky (new-arr g 4096 (the u8 0)))
-        (let kn (if (deref (. u secure)) (key-read (deref (. u host)) ky) 0))
-        (when (> kn 0) (text-add h "Authorization: Bearer ") (text-add-part h ky 0 kn) (text-add h "\r\n")))
-      (catch (e https-fail) ()))
+    (let ky (new-arr r 4096 (the u8 0)))
+    (let kn (try (region g (let u (https-parse g url)) (if (deref (. u secure)) (key-read (deref (. u host)) ky) 0)) (catch (e https-fail) 0)))
+    (when (> kn 0) (text-add h "Authorization: Bearer ") (text-add-part h ky 0 kn) (text-add h "\r\n"))
     ; a model may think for long before it says anything
     (fetch 900 (text-part r v (min2 z (+ z1 1)) z) "POST" url (text-done r h) (text-part r body 0 bn) out res))))
 (publish (defn think-there :doc "The answer of the model named and at the URL of v[0..vn) (NAME URL: the Messages API) to the request with the system text y[0..yn) and the messages hs[0..hn): its text into out, how many bytes; 2^63 if there was none. why[0]: the status, 0 no reply (why[1]: res 3 of fetch)." :rgn (v y h o w) :in ((v (& v (arr u8))) (vn u64) (y (& y (arr u8))) (yn u64) (hs (& h (arr u8))) (hn u64) (out (&! o (arr u8))) (why (&! w (arr u64)))) :out (m u64) :eff (io div fs heap (err oom))

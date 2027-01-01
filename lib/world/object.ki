@@ -385,8 +385,8 @@
       (let ((e (region z (let ((s (new-arr z 2600 (the u64 0))) (al (new-arr z (+ n 8) (the u64 0))))
         (let ((c (do (set-at s 14 1) (st-open s true))))
           (if (!= c 0) (do (st-shut s) (say-no-s out (if (= c 2) "the objects were in use for 10 s" "the objects cannot be read (/object/root)")))
-            (let ((e (try (let ((wf (st-see s)))
-              (let ((m (map-file z wf 0 (if (> wf 1000000) 0 (st-win s (> again 0)))))) (do (os-close wf)
+            (let ((e (try (region wz (let ((wf (st-see s)))
+              (let ((m (map-file wz wf 0 (if (> wf 1000000) 0 (st-win s (> again 0)))))) (do (os-close wf)
               (if (= (len m) 0) 9223372036854775807
                       ; (what this has just moved out of can go now: its own window on it is closed)
                       (do (if (or (= again 0) (< (get s 1) 2)) () (let ((z (st-rid 1 (- (get s 1) 1)))) ()))
@@ -403,7 +403,7 @@
                                (if (= (get s 12) 10) e
                                (if (!= (get s 12) 0) (ob-say-no s m q n out)
                                (if (= (get s 4) 0) e
-                                 (if (st-keep s m) e (say-no-s out "no room: nothing was changed"))))))))))))))) (catch (x oom) 9223372036854775806))))
+                                 (if (st-keep s m) e (say-no-s out "no room: nothing was changed")))))))))))))))) (catch (x oom) 9223372036854775806))))
               (do (st-shut s) e))))))))
         (do (st-away) (if (or (= e 9223372036854775807) (and (= e 9223372036854775806) (= again 0))) (recur (+ again 1)) (if (= e 9223372036854775806) (say-no-s out "out of memory: ask for less") e))))))))
 
@@ -543,10 +543,10 @@
     (loop ((again (the u64 0)))
       (let ((e (region z (let ((s (new-arr z 2600 (the u64 0))))
           (if (!= (do (set-at s 14 1) (st-open s false)) 0) (say-no-s out "the objects cannot be read (/object/root)")
-            (let ((e (try (let ((wf (st-see s)))
-              (let ((m (map-file z wf 0 (if (> wf 1000000) 0 (st-win s (> again 0)))))) (do (os-close wf)
+            (let ((e (try (region wz (let ((wf (st-see s)))
+              (let ((m (map-file wz wf 0 (if (> wf 1000000) 0 (st-win s (> again 0)))))) (do (os-close wf)
               (if (= (len m) 0) 9223372036854775807
-              (let ((e (if (js-is q d n "get") (ob-one s m q n out) (if (js-is q d n "find") (ob-find-all s m q n out) (if (js-is q d n "links") (ob-links s m q n out) (ob-kinds s m q n out)))))) (if (= (get s 12) 0) e (ob-say-no s m q n out))))))) (catch (x oom) 9223372036854775806))))
+              (let ((e (if (js-is q d n "get") (ob-one s m q n out) (if (js-is q d n "find") (ob-find-all s m q n out) (if (js-is q d n "links") (ob-links s m q n out) (ob-kinds s m q n out)))))) (if (= (get s 12) 0) e (ob-say-no s m q n out)))))))) (catch (x oom) 9223372036854775806))))
               e))))))
         (do (st-away) (if (or (= e 9223372036854775807) (and (= e 9223372036854775806) (= again 0))) (if (> again 20) (say-no-s out "the objects cannot be read") (recur (+ again 1))) (if (= e 9223372036854775806) (say-no-s out "out of memory: ask for less") e))))))))
 (publish (defn ob-asked :doc "Is the request with do at d of q[0..n) about objects? 0 no, 1 it looks at them, 2 it changes them." :rgn (a) :in ((q (& a (arr u8))) (d u64) (n u64)) :out (y u64) :eff (div)

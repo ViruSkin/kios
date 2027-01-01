@@ -102,19 +102,19 @@
     (text-add ut "https") (text-add-part ut ru c rl)
     (if (not (random-fill k)) ()
       (try
-        (do
-          (let u (https-parse r (text-done r ut)))
+        (region ra
+          (let u (https-parse ra (text-done ra ut)))
           (let host (deref (. u host)))
           (let fd (try (net-dial-in (get W 3) (deref (. u port)) 10) (catch (e net-fail) (raise (https-fail 3 0)))))
           (net-watch v fd)
           (tls-again t fd)
           (try
-            (do
-              (tls-greet t host (try (cert-roots r) (catch (e file-fail) "") (catch (e pk-bad) "")))
-              (let q (text-new r))
+            (region rb
+              (tls-greet t host (fetch-roots rb))
+              (let q (text-new rb))
               (text-add q "GET ") (text-add q (deref (. u path))) (text-add q " HTTP/1.1\r\nHost: ") (text-add q host) (text-add q "\r\nUser-Agent: kios (Ki)\r\nAuthorization: Bearer ") (text-add-part q tk 0 tn)
-              (text-add q "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ") (text-add q (base-64 r k)) (text-add q "\r\n\r\n")
-              (tls-write t (text-done r q))
+              (text-add q "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ") (text-add q (base-64 rb k)) (text-add q "\r\n\r\n")
+              (tls-write t (text-done rb q))
               (let n (loop ((n (the u64 0))) (let ((m (if (>= n 16384) 0 (tls-read t wb n 1024)))) (if (or (= m 0) (> (reply-head-end wb (+ n m)) 0)) (+ n m) (recur (+ n m))))))
               (let he (reply-head-end wb n))
               (if (or (= he 0) (not (ci-is wb 0 "http/1.1 101"))) (do (net-say "the relay does not let us in: " wb 0 (min2 n 60)) (net-watch v 99) (tls-close t))

@@ -278,7 +278,7 @@ ms.push({role:'assistant',content:a})}catch(x){p.textContent=a+' ['+x.message+']
       (let t0 (os-clock))
       (loop ((u (https-parse r url)) (hops (the u64 0)))
         (let t (https-start r 0 120 "" (fetch-roots r) "GET" u "" ""))
-        (let a (try (https-head r t false) (catch (x https-fail) (do (tls-close t) (raise x)))))
+        (let a (https-head r t false))
         (let st (deref (. a status)))
         (let hd (deref (. a head)))
         (let to (http-header hd (len hd) "location"))

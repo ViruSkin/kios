@@ -36,11 +36,11 @@
       (let t (https-open r 60 "" (fetch-roots r) "GET" url "" ""))
       ; what stands before the image is enough to know whether there is anything new: the rest is read only then
       (let why (try
-        (do
-          (let a (https-head r t false))
+        (region w
+          (let a (https-head w t false))
           (if (!= (deref (. a status)) 200) (do (out-s "update: no reply\n") (the u64 2))
             (do
-              (let hd (new-arr r 256 (the u8 0)))
+              (let hd (new-arr w 256 (the u8 0)))
               (if (or (!= (fetch-part t a hd 0 256) 256) (not (update-signed hd))) (do (out-s "update: not signed with the key of this kios\n") (the u64 3))
                 (do
                   (let v (le64 hd 8))
@@ -52,9 +52,9 @@
                     ((= v (tried)) (do (out-s "update: version ") (out-n v) (out-s " was tried and not kept\n") (the u64 1)))
                     ((> n 60000000) (do (out-s "update: too large\n") (the u64 5)))
                     (else
-                      (let b (new-arr r n (the u8 0)))
+                      (let b (new-arr w n (the u8 0)))
                       (when (!= (fetch-part t a b 0 n) n) (raise (https-fail 5 0)))
-                      (let h (new-arr r 32 (the u8 0)))
+                      (let h (new-arr w 32 (the u8 0)))
                       (sha2 256 b 0 n h 0)
                       (cond
                         ((not (tls-same h 0 hd 24 32)) (do (out-s "update: the image is not the one signed\n") (the u64 4)))

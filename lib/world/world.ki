@@ -31,7 +31,7 @@
         (let ((fd (region h (let ((p (new-arr h 16 (the u8 0)))) (let ((e (put-s p 0 "/journal"))) (os-open p 0 0))))))
           (if (> fd 1000000) (say-no-s out "there is no journal")
             (let ((j (map-file r fd 0 (jour-view))))
-              (let ((m (if (< (len j) (jour-view)) 9223372036854775806 (slice-as u64 j 0 (/ (len j) 8) w (try (world-op w q n out) (catch (e oom) 9223372036854775807))))))
+              (let ((m (if (< (len j) (jour-view)) (the u64 9223372036854775806) (slice-as u64 j 0 (/ (len j) 8) w (try (world-op w q n out) (catch (e oom) 9223372036854775807))))))
                 (do (os-close fd)
                     (if (= m 9223372036854775806) (say-no-s out "the journal cannot be seen") (if (= m 9223372036854775807) (say-no-s out "out of memory: ask for less") m)))))))))))))
 
