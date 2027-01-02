@@ -39,3 +39,6 @@ If the firmware does not let go of the power, the screen says `the power may be 
 
 `pause-do` in `kernel/kernel.ki`. Between two turns of the scheduler, with all processors stopped, the kernel is nothing but its numbers (`kst`) and the memory behind them. So the copy is these numbers and the pages in use, and coming back (`pause-back`) is an ordinary start of the kernel that,
 instead of making a world, puts the pages back, takes the numbers, and enters the scheduler. What belongs to the machine (cards, rings, the port of the disk: `nt-own?`) is that of the new start. Sector 2 of the disk says where the copy is; it is emptied before the world goes on.
+
+Which memory was written to, the processor marks (x86-64): in the tables of each program by pages of 4 KiB, in those of the kernel's window too, once it wrote to the piece of 2 MiB around it (`window-split`, `marks-do` in `kernel/x86/over.ki`; 10 GiB of such pieces at most, the others count whole). `(marks)` says what
+the last look at them found, and takes the next one: all processors stop for that moment. What a device writes by itself has no marks.

@@ -584,10 +584,73 @@
 (publish (defn blk-sync :rgn (r) :in ((k (&! r kst))) :out (ok bool) :eff (dev div) :body (disk-cmd (get (. k nt) 600) 234 0 0 0 0 false)))
 (publish (defn rtc-ns :in () :out (ns u64) :eff (dev) :total true :body (+% (kword 22) (*% 100 (hw-time)))))
 
+; ---- the marks: which memory was written to. A program's pages have them in its own tables (bit 6 of an entry, set by the processor); the kernel's own writes go through its window,
+; whose tables are these, at 0xC1800000: a page for each GiB (up to 511), by pages of 2 MiB, and the last one for the first 2 MiB, by pages of 4 KiB. They are made before the lock, and read only from
+; then on: hw-call 16 takes the marks away. A piece of 2 MiB the kernel wrote to gets a table of its own, by pages of 4 KiB (hw-call 17), from 0xC0400000 on; when there is none left (5120 of them, for
+; 10 GiB) the piece counts whole. The two calls can do nothing else to the tables. What a device writes has no marks.
+
+(publish (defn window-split :doc "The window of the kernel by pages of 2 MiB; what the lock (freeze) keeps from being written is read only here too. None of it runs." :in () :out (u unit) :eff (dev) :total true
+  :body (let ((root (the u64 3221225472)) (t (the u64 3246391296)) (kd (kd)))
+    (let ((n (loop ((i (the u64 0))) :dec ((- 511 i)) (if (or (>= i 509) (!= (bit-and (pk64 (+% root (*% 8 (+ i 3)))) 129) 129)) i (recur (+ i 1))))))
+      (do
+        (loop ((i (the u64 0))) :dec ((- 509 i))
+          (if (or (>= i n) (>= i 509)) ()
+            (let ((base (bit-and (pk64 (+% root (*% 8 (+ i 3)))) 4503598553628672)))
+              (do (loop ((j (the u64 0))) :dec ((- 512 j))
+                    (if (>= j 512) ()
+                      (do (po64 (+% (+% t (*% 4096 i)) (*% 8 j))
+                            (if (and (= i 0) (= j 0)) (bit-or (+% (+% t 2093056) kd) 3)
+                              (bit-or (+% base (*% 2097152 j)) (if (and (= i 0) (or (and (>= j 2) (< j 13)) (and (>= j 16) (< j 24)))) 9223372036854775937 9223372036854775939))))
+                          (recur (+ j 1)))))
+                  (recur (+ i 1))))))
+        (let ((base (bit-and (pk64 (+% root 24)) 4503598553628672)))
+          (loop ((j (the u64 0))) :dec ((- 512 j)) (if (>= j 512) () (do (po64 (+% (+% t 2093056) (*% 8 j)) (bit-or (+% base (*% 4096 j)) (if (= j 0) 9223372036854775809 9223372036854775811))) (recur (+ j 1))))))
+        (loop ((i (the u64 0))) :dec ((- 509 i)) (if (or (>= i n) (>= i 509)) () (do (po64 (+% root (*% 8 (+ i 3))) (bit-or (+% (+% t (*% 4096 i)) kd) 3)) (recur (+ i 1))))))))))
+(publish (defn marks-gib :doc "How many GiB of the window have marks; 0 if this system was started without." :in () :out (n u64) :eff (dev) :total true
+  :body (loop ((i (the u64 0))) :dec ((- 509 i)) (if (or (>= i 509) (!= (bit-and (pk64 (+% 3221225472 (*% 8 (+ i 3)))) 129) 1)) i (recur (+ i 1))))))
+(publish (defn marks-user :doc "The marks of a program go away: of the tables from t down, of level lvl (3 the root). How many pages had one." :in ((t u64) (lvl u64)) :out (n u64) :eff (dev) :total true :dec (lvl)
+  :body (loop ((i (the u64 0)) (n (the u64 0))) :dec ((- 512 i))
+    (if (>= i 512) n
+      (let ((e (+% t (* 8 i))))
+        (let ((v (pk64 e)))
+          (recur (+ i 1)
+            (if (= (bit-and v 1) 0) n
+              (if (> lvl 0) (+% n (marks-user (pte-pa v) (- lvl 1)))
+                (if (= (bit-and v 66) 66) (do (po64 e (bit-and v 18446744073709551551)) (+% n 1)) n))))))))))
+(publish (defn page-marks :doc "How many of the 512 pages of the table at t have a mark." :in ((t u64)) :out (n u64) :eff (dev) :total true
+  :body (loop ((i (the u64 0)) (n (the u64 0))) :dec ((- 512 i)) (if (>= i 512) n (recur (+ i 1) (+% n (bit-and (shr (pk64 (+% t (* 8 i))) 6) 1))))))) 
+(publish (defn marks-do
+  :doc "All processors stop; the marks are counted and go away: nt 750 the pages that programs wrote to, 751 those the kernel wrote to, 755 the pieces of 2 MiB it wrote to that had no table of their own yet, 753 how long it took until all stood, 754 how long all stood (us), 756 when this was, 757 the time since the one before (ms). The first time nothing is counted, for all has a mark: piece 32 gets a table then, which tells."
+  :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (let ((n (marks-gib)) (t0 (hw-time)) (pd (the u64 3246391296)) (pool (the u64 3225419776)))
+    (if (= n 0) ()
+      (do (harts-stop k kic tmp)
+        (let ((t1 (hw-time)) (first (= (pk64 pool) 0)) (was (get (. k nt) 756)))
+          (let ((pages (loop ((s (get (. k nt) 687)) (a (the u64 0))) (if (= s 0) a (recur (pw s 89) (if (and (= (pw s 0) 1) (and (= (pw s 13) 0) (!= (pw s 1) 0))) (+% a (marks-user (pw s 1) 3)) a))))))
+            (do
+              (if first (let ((z (hw-call 17 32 0))) ())
+                ; (the first 64 MiB are the system's own) f: the first table that is free
+                (loop ((i (the u64 32)) (c (the u64 0)) (q (the u64 0)) (f (the u64 0)))
+                  (if (>= i (*% 512 n)) (do (set-at (. k nt) 751 c) (set-at (. k nt) 755 q))
+                    (let ((v (pk64 (+% pd (*% 8 i)))))
+                      (if (= (bit-and v 128) 0) (recur (+ i 1) (if (= (bit-and v 33) 33) (+% c (page-marks (pte-pa v))) c) q f)
+                        (if (= (bit-and v 64) 0) (recur (+ i 1) c q f)
+                          (let ((f (loop ((f f)) (if (or (>= f 5120) (= (pk64 (+% pool (*% 4096 f))) 0)) f (recur (+ f 1))))))
+                            (do (if (>= f 5120) () (let ((z (hw-call 17 i f))) ())) (recur (+ i 1) c (+% q 1) f)))))))))
+              (let ((z (hw-call 16 0 (*% 512 n))))
+                (do (set-at (. k nt) 750 pages) (set-at (. k nt) 753 (/ (-% t1 t0) 10)) (set-at (. k nt) 754 (/ (-% (hw-time) t1) 10))
+                    (set-at (. k nt) 757 (if first 0 (/ (-% t1 was) 10000))) (set-at (. k nt) 756 t1)))))))))))
+(publish (defn marks-say :doc "The form (marks): what the last look at the marks found; the next look is taken at once (pause-tick)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
+  :body (if (= (marks-gib) 0) (ksay k "no marks: this system was started without\n")
+    (do (if (or (= (pk64 3225419776) 0) (= (get (. k nt) 757) 0)) (ksay k "first look: ask again")
+          (do (ksay k "written to in ") (knum k (get (. k nt) 757)) (ksay k " ms: pages of 4 KiB by programs: ") (knum k (get (. k nt) 750)) (ksay k ", by the kernel: ") (knum k (get (. k nt) 751))
+              (ksay k ", and pieces of 2 MiB seen for the first time: ") (knum k (get (. k nt) 755)) (ksay k "; us until all stood: ") (knum k (get (. k nt) 753)) (ksay k ", all stood: ") (knum k (get (. k nt) 754))))
+        (kput k 10) (if (= (get (. k nt) 709) 0) (do (set-at (. k nt) 710 6) (set-at (. k nt) 709 (hw-time))) ())))))
+
 (publish (defn freeze
-  :doc "Lock the system's memory until the machine is reset (hw-call 8 of boot.s, by the tables of pages: nothing takes it back): the code of the kernel and of boot.s and their tables read and run only, all other memory never run in ring 0; read only what the loader put at 0xC2000000 to 0xC3000000 (kic, the library of the sessions, the roots of trust, the key of the next version) and the page of the window's own table (0xC0000000). Not the model: another may take its place."
+  :doc "Lock the system's memory until the machine is reset (hw-call 8 of boot.s, by the tables of pages: nothing takes it back): the code of the kernel and of boot.s and their tables read and run only, all other memory never run in ring 0; read only what the loader put at 0xC2000000 to 0xC3000000 (kic, the library of the sessions, the roots of trust, the key of the next version) and the window's own tables (the page 0xC0000000, and 0xC0400000 to 0xC1A00000: window-split). Not the model: another may take its place."
   :in ((n u64)) :out (u unit) :eff (dev fs heap (err oom)) :total true
-  :body (let ((a (hw-call 8 (+% 3221225472 (kd)) 4096)))
+  :body (let ((a (do (window-split) (bit-or (hw-call 8 (+% 3221225472 (kd)) 4096) (hw-call 8 (+% 3225419776 (kd)) 23068672)))))
     (let ((b (if (= a 0) (hw-call 8 (+% 3254779904 (kd)) 16777216) a)))
       (do (say (if (= b 0) "frozen: the kernel's code and tables, and the system's files (0xC2000000-0xC3000000, r--), until reset" "could not freeze the system's memory")) (os-put 10))))))
 
@@ -694,7 +757,7 @@
               (if (not (and (if (< old c) (slot-free k old) true) (and (slot-free k s) (and (slot-io p true (+ (slot-at k s) 8) n) (disk-cmd p 234 0 0 0 0 false))))) 3
                 (do (loop ((i (the u64 0))) (if (>= i 512) () (do (po64 (+ 3271823360 i) (if (< i 80) (pk64 (+ 3288330240 i)) 0)) (recur (+ i 8)))))
                     (if (and (esp-sec p true (slot-at k s)) (slot-last k s)) 0 3))))))))))))
-(publish (defn mach-word :doc "(models), (model NAME), (model-new NAME BYTES), (model-keep), (model-rm NAME), (copy-to-ssd), (last-failure)." :in ((w u64)) :out (y bool) :eff () :total true :body (or (= w 126909394743149) (= w 465557548909) (= w 7308829188849692525) (= w 7307984763919560557) (or (= w 7886415841059958637) (or (= w 3273963192781401955) (= w 7593462792136647020))))))
+(publish (defn mach-word :doc "(models), (model NAME), (model-new NAME BYTES), (model-keep), (model-rm NAME), (copy-to-ssd), (last-failure), (marks)." :in ((w u64)) :out (y bool) :eff () :total true :body (or (or (= w 126909394743149) (= w 495723897197)) (= w 465557548909) (= w 7308829188849692525) (= w 7307984763919560557) (or (= w 7886415841059958637) (or (= w 3273963192781401955) (= w 7593462792136647020))))))
 (publish (defn last-failure :doc "(last-failure): what the system or the kernel before this start said at last, if it fell, or was on trial and not kept (x86/boot.py: words 46, 48 and from 256 on)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
   :body (let ((n (info 48)))
     (if (or (< (info 46) 2) (= n 0)) (ksay k "none since the machine was started, or since the last trial")
@@ -705,7 +768,7 @@
   :rgn (r h g) :in ((k (&! r kst)) (w u64) (fm (& h (arr u8))) (n u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((a (loop ((i (the u64 0))) (if (>= i n) n (if (= (get fm i) 34) (+ i 1) (recur (+ i 1)))))))
     (let ((e (loop ((i a)) (if (>= i n) n (if (= (get fm i) 34) i (recur (+ i 1)))))))
-      (if (= w 3273963192781401955) (copy-to-ssd k) (if (= w 7593462792136647020) (do (last-failure k) (kput k 10)) (do
+      (if (= w 3273963192781401955) (copy-to-ssd k) (if (= w 495723897197) (marks-say k) (if (= w 7593462792136647020) (do (last-failure k) (kput k 10)) (do
         (if (= w 126909394743149)
           (let ((c (loop ((s (the u64 0)) (c (the u64 0)))                                            ; c: the places taken
                      (if (>= s (get (. k nt) 613)) c
@@ -731,7 +794,7 @@
               (if (= w 7886415841059958637)
                 (ksay k (if (slot-free k s) "ok, taken away" "the disk failed"))
                 (if (slot-load k s tmp) (do (let ((z (slot-last k s))) ()) (ksay k "ok")) (ksay k "it was not read: the disk failed, or it is larger than the memory for it")))))))))
-        (kput k 10))))))))
+        (kput k 10)))))))))
 (publish (defn disk-model
   :rgn (r g) :in ((k (&! r kst)) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs)
   :body (if (or (= (get (. k nt) 613) 0) (!= (model-size) 0) (not (esp-sec (get (. k nt) 600) false (get (. k nt) 611)))) ()

@@ -5020,15 +5020,16 @@
                                 (devs-quiet k) (mach-off again)
                                 (loop ((t1 (hw-time)) (said false))
                                   (if (or said (< (-% (hw-time) t1) 50000000)) (recur t1 said) (do (say "the power may be switched off now") (os-put 10) (recur t1 true))))))))))))))))))))
+(publish (defn marks-do :doc "Which memory was written to since the last time? This machine does not tell." :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom)) :body ()))
 (publish (defn pause-tick :doc "(poweroff) was asked for, and its answer had the time to leave (pause-ask)." :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((t (get (. k nt) 709)))
-    (if (or (= t 0) (< (hw-time) t)) ()
+    (if (or (= t 0) (< (hw-time) t)) () (if (= (get (. k nt) 710) 6) (do (set-at (. k nt) 709 0) (set-at (. k nt) 710 0) (marks-do k kic tmp))
       ; 1 the machine goes off, 2 it starts again, 3 the world goes to another system, 4 and 5 to another kernel (kern-go)
       (if (< (get (. k nt) 710) 3) (do (set-at (. k nt) 709 0) (pause-do k kic tmp (= (get (. k nt) 710) 2)))
         ; what is being compiled gets 10 s more
         (if (and (jobs-build? k) (< (-% (hw-time) t) 100000000)) () (let ((w (get (. k nt) 710))) (do (set-at (. k nt) 709 0)
           (if (< w 4) (hand-do k kic tmp)
-            (do (kern-go k (file-named k (if (= w 4) "/kernel.next.bin" "/kernel.own.bin") tmp false) (= w 4) kic tmp) (say "kernel: it stays as it was") (os-put 10)))))))))))
+            (do (kern-go k (file-named k (if (= w 4) "/kernel.next.bin" "/kernel.own.bin") tmp false) (= w 4) kic tmp) (say "kernel: it stays as it was") (os-put 10))))))))))))
 (publish (defn nt-own? :doc "Is nt i of the machine as it is now, not of the world: the network card and its rings, the random numbers, the disk? What the card was told of the network (2) only if there is a card." :in ((i u64)) :out (w u64) :eff () :total true
   :body (if (or (<= i 4) (or (= i 28) (= i 29))) 1 (if (or (and (>= i 5) (<= i 7)) (or (= i 13) (and (>= i 15) (<= i 17)))) 2 (if (or (and (>= i 600) (<= i 602)) (or (and (>= i 610) (<= i 613)) (or (= i 701) (or (= i 702) (and (>= i 720) (<= i 749)))))) 1 0)))))
 (publish (defn off-say :doc "A form of the kernel's own: that the machine was off from t0 to t1 (seconds since 1970) goes into the journal (was-off, world.ki)." :rgn (r) :in ((k (&! r kst)) (t0 u64) (t1 u64)) :out (u unit) :eff (dev div fs heap (err oom))

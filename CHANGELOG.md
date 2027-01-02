@@ -3,6 +3,14 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.28.1 (2027-01-02)
+
+- What the kernel writes to is marked by pages of 4 KiB too: nothing has to be read to find it, and the first look holds nothing up.
+
+## 0.28.0 (2027-01-02)
+
+- x86-64: the processor marks the memory that is written to, and `(marks)` says how much that was since it was asked last, and for how long all had to stand to find out. It is the first step to a copy of the memory on the disk while all goes on.
+
 ## 0.27.3 (2027-01-02)
 
 - Built with Ki 0.101.0, and it is the language inside. The greeting of TLS goes from message to message now, as Ki has it.

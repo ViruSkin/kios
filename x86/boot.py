@@ -15,6 +15,8 @@
 - hw-call 14: the kernel is at work (rsi 1); it does something long, and goes on with it (2); it is not watched from now on (0). A watched one that says nothing for a minute is stopped with an NMI by
   a processor with nothing to do, which looks once a second, and again_own follows; if not even that helps (a device that does not answer holds the processor), the machine starts anew by its firmware.
 - A fault, and that NMI, tell where the kernel was: rip, then what on its stack looks like the places it was called from.
+- hw-call 16: the marks (bit 6) of rdx entries of the tables of the kernel's window, from the one numbered rsi on, go away; nothing else of them changes.
+- hw-call 17: the piece of 2 MiB at the entry numbered rsi of those tables gets the free table numbered rdx, by pages of 4 KiB: the same memory with the same rights.
 - hw-call 11: from now on hw-time counts from rsi (a world that was paused has its own time); no program may run yet. 12: the word rdx to the port rsi.
 - hw-call 10: rsi 0 when the trial ends (0: there is none), 2 it is good, 1 back to the one before.
 Words of info from 40 on: 40 where the image is as it was, 41 its bytes, 42 where it runs, 43 to 45 the same of the system before,
@@ -154,7 +156,23 @@ put("""        call prot
 """)
 put("""noexec: bts qword ptr [rdi], 63 # ecx entries at rdi
         add rdi, 8
-""", """codeat: lea rdi, first[rip]     # the large pages with this code: from rdi to rsi, of 2^cl bytes each
+""", """wtab:   pop rax                 # the tables are changed through others (pmlx): rdi where the kernel's window begins; rdi, r8, r9, r10 are kept (wend)
+        push rdi
+        push r8
+        push r9
+        push r10
+        mov r9, rax
+        mov r8, cr3
+        lea rax, pmlx[rip]
+        shl rax, 25
+        shr rax, 25
+        mov cr3, rax
+        mov rdi, pml4[rip+16]
+        and rdi, -0x1000
+        movabs rax, PHYS
+        add rdi, rax
+        jmp r9
+codeat: lea rdi, first[rip]     # the large pages with this code: from rdi to rsi, of 2^cl bytes each
         shl rdi, 25
         shr rdi, 25
         lea rsi, tables[rip]
@@ -662,7 +680,87 @@ put("""        jz 19f
         jz 24f
         dec ecx
         jz 25f
+        dec ecx
+        jz 26f
+        dec ecx
+        jz 27f
         mov rax, -38
+        jmp 9f
+26:     lea rax, [rsi+rdx]      # 16: the marks of rdx entries of the window's tables from the one numbered rsi on go away (window-split in over.ki)
+        cmp rsi, 511*512
+        ja 1f
+        cmp rdx, 511*512
+        ja 1f
+        cmp rax, 511*512
+        ja 1f
+        call wtab
+        mov r9, rdx
+        lea rdi, [rdi+rsi*8+0x1800000]
+        test r9, r9
+        jz 3f
+2:      mov rax, [rdi]
+        test al, 1
+        jz 5f
+        test al, 0x80
+        jz 4f
+        btr qword ptr [rdi], 6
+        jmp 5f
+4:      btr qword ptr [rdi], 5  # a table of pages of 4 KiB, looked into since the last time
+        jnc 5f
+        and rax, -0x1000
+        movabs r10, PHYS
+        add r10, rax
+        mov ecx, 512
+6:      btr qword ptr [r10], 6
+        add r10, 8
+        dec ecx
+        jnz 6b
+5:      add rdi, 8
+        dec r9
+        jnz 2b
+3:      xor eax, eax
+        jmp wend
+27:     cmp rsi, 32             # 17: the piece of 2 MiB of the entry numbered rsi gets the table numbered rdx, if that is free
+        jb 1f
+        cmp rsi, 511*512
+        jae 1f
+        cmp rdx, 5120
+        jae 1f
+        call wtab
+        mov r9, rdx
+        shl r9, 12
+        lea r9, [rdi+r9+0x400000]
+        lea rdi, [rdi+rsi*8+0x1800000]
+        mov r10, [rdi]
+        mov eax, r10d
+        and eax, 0x81
+        cmp eax, 0x81
+        jne 7f
+        cmp qword ptr [r9], 0
+        jne 7f
+        btr r10, 7              # as the piece was, but for its mark
+        btr r10, 6
+        mov ecx, 512
+        mov rax, r9
+6:      mov [rax], r10
+        add r10, 0x1000
+        add rax, 8
+        dec ecx
+        jnz 6b
+        movabs rax, PHYS
+        sub r9, rax
+        or r9, 0x23
+        mov [rdi], r9
+        xor eax, eax
+        jmp wend
+7:      mov rax, -22
+wend:   mov cr3, r8
+        pop r10
+        pop r9
+        pop r8
+        pop rdi
+        jmp 9f
+1:      mov rax, -22
         jmp 9f
 25:     cmp rsi, 1
         je died
