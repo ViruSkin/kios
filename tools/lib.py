@@ -21,12 +21,10 @@ fixes = {
 
 (publish (defn tls-shared-in :doc "x25519-shared into d. Raises tls-fail 3." :rgn (d k a) :in ((d (&! d (arr u8))) (secret (& k str)) (theirs (& a str))) :out (u unit) :eff (div (err oom) (err tls-fail))
   :body (try (region g (let s (x25519-shared g secret theirs)) (let e (bytes-copy s 0 32 d 0)) ()) (catch (e x25519-bad) (raise (tls-fail 3 0))))))""", 1),
-    ("(let hello (tls-hello g (tls-random g) session (try (x25519-public g secret) (catch (e x25519-bad) (raise (tls-fail 3 0)))) host))",
-     "(let public (new-arr g 32 (the u8 0))) (tls-public-in public secret)\n    (let hello (tls-hello g (tls-random g) session public host))", 1),
-    ("(try (file-put (deref (. t fd)) (text-done g first)) (catch (e file-fail) (raise (tls-fail 1 0))))",
-     "(let begun (text-done g first))\n    (try (file-put (deref (. t fd)) begun) (catch (e file-fail) (raise (tls-fail 1 0))))", 1),
-    ("(let shared (try (x25519-shared g secret theirs) (catch (e x25519-bad) (raise (tls-fail 3 0)))))",
-     "(let shared (new-arr g 32 (the u8 0))) (tls-shared-in shared secret theirs)", 1),
+    ("(let hello (tls-hello g (tls-random g) (. hand session) (try (x25519-public g (. hand secret)) (catch (e x25519-bad) (raise (tls-fail 3 0)))) host))",
+     "(let public (new-arr g 32 (the u8 0))) (tls-public-in public (. hand secret))\n    (let hello (tls-hello g (tls-random g) (. hand session) public host))", 1),
+    ("(let shared (try (x25519-shared g (. hand secret) theirs) (catch (e x25519-bad) (raise (tls-fail 3 0)))))",
+     "(let shared (new-arr g 32 (the u8 0))) (tls-shared-in shared (. hand secret) theirs)", 1),
     ("(try (tls-start r fd host roots) (catch (e tls-fail) (do (net-close fd) (raise e))))",
      "(let t (tls-state r fd 256))\n  (try (tls-greet t host roots) (catch (e tls-fail) (do (net-close fd) (raise e))))\n  t", 1),
     (":body (when (!= (deref (. t stage)) 4) (try (tls-send t 21 (arr-of u8 1 0) 0 2) (catch (e tls-fail) ()))) (net-close (deref (. t fd)))",

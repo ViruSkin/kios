@@ -3,6 +3,10 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.27.3 (2027-01-02)
+
+- Built with Ki 0.101.0, and it is the language inside. The greeting of TLS goes from message to message now, as Ki has it.
+
 ## 0.27.2 (2027-01-02)
 
 - Built with Ki 0.98.0, and it is the language inside.
