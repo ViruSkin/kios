@@ -901,6 +901,7 @@
 ;
 ; There can be many cards, each with an address (two of them here, the rest in a table: net-spare): the one at hand, whose words are nt 0, 5 to 7, 13 to 17 and 20 to 27, carries what is begun here; the other (nt 720 to 736, the same words in the order of
 ; net-swap; 737 its kind) is put in its place (net-swap) for as long as something of it is done: a frame that came to it (net-more), a segment of a connection that has its address (tcp-seg).
+; nt 717 tells how often the card in PCI was begun anew as it heard nothing or had no link, 719 for how long it has not (net-lan, over.ki).
 ; nt 746 tells how many frames were lost since their card had no room, 747 how many that came wait in memory (net-take, over.ki), 749 how many the card in PCI was given to send, 748 the same a second ago (net-lan). nt 738 to 745: a card with a cable that is to become the one at hand asks for an address (net-join, over.ki).
 
 (publish (defn net-swap :doc "The other card is the one at hand from now on, and the one at hand the other." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev) :total true
@@ -4738,7 +4739,7 @@
     (do (ksay k "kios: ") (ksay k (release)) (kput k 10) (build-say k) (ksay k "address: ") (if (= (get (. k nt) 0) 0) (ksay k "no network card")
           (do (kip k ip) (if (= (get (. k nt) 720) 0) () (do (ksay k ", ") (kip k (get (. k nt) 722))))
               (let ((c (net-spares k))) (loop ((i (the u64 0))) (if (>= i c) () (do (let ((a (net-spare k i 0))) (if (or (= a 0) (= (pk64 a) 0)) () (do (ksay k ", ") (kip k (pk64 (+% a 16)))))) (recur (+ i 1))))))))
-        (ksay k "\nframes in: ") (knum k (get (. k nt) 11)) (ksay k "\nframes out: ") (knum k (get (. k nt) 12)) (ksay k "\nframes lost for want of room: ") (knum k (get (. k nt) 746))
+        (ksay k "\nframes in: ") (knum k (get (. k nt) 11)) (ksay k "\nframes out: ") (knum k (get (. k nt) 12)) (ksay k "\nframes lost for want of room: ") (knum k (get (. k nt) 746)) (ksay k "\nnetwork card begun anew, as it heard nothing: ") (knum k (get (. k nt) 717))
         (ksay k "\nconnections: ") (knum k (get (. k nt) 683))
         (ksay k "\njobs: ") (knum k (loop ((j (the u64 0)) (c (the u64 0))) :dec ((- 4294967295 j)) (if (or (>= j 4294967295) (>= j (jobs k))) c (recur (+ j 1) (if (= (jj k j 0) 0) c (+% c 1))))))
         (ksay k "\nfree memory, MiB: ") (knum k (shr (deref (. k nfree)) 8)) (ksay k "\njournal, records: ") (knum k (jn k 7)) (ksay k "\njournal, MiB: ") (knum k (shr (jn k 2) 20)) (ksay k "\njournal, room on the disk, MiB: ") (knum k (shr (-% (jx k 8) (+% 262144 (jn k 2))) 20)) (ksay k "\njournal, in memory, MiB: ") (knum k (shr (jx k 17) 4)) (ksay k " of ") (knum k (shr (jx k 1) 4))

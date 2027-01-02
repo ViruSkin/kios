@@ -3,6 +3,11 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.30.3 (2027-01-02)
+
+- x86-64, a Realtek card: when no frame has come for a while the router is asked, and if the card still hears nothing after half a minute it is begun anew; so it is when its link stays away. Before, a card that had gone deaf stayed so until the machine was started again. `(machine)` says how often that was.
+- Built with Ki 0.102.0, and it is the language inside.
+
 ## 0.30.2 (2027-01-02)
 
 - The copy of the memory is taken by a start that itself lies elsewhere in memory than the system that made it, if the memory the copy is for is free: 0.30.0 refused it.

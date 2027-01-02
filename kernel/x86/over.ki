@@ -387,22 +387,28 @@
               (if (< (get (. k nt) 739) 6) () (do (rtl-off b kind) (set-at (. k nt) 738 0) (set-at (. k nt) 740 20)))
               (set-at (. k nt) 741 (get nic 2)) (set-at (. k nt) 742 (get nic 3)) (set-at (. k nt) 745 mac))))))))))
 (publish (defn net-lan
-  :doc "Once a second, the Realtek card (kword 19). Is it at hand: it is begun anew when its link went or came; 2 s without one, and the other card takes its place. Else, if it has a cable: net-join. kword 18: for how many seconds there was no link."
+  :doc "Once a second, the Realtek card (kword 19). Is it at hand: it is begun anew when its link went or came, when it stands still, when no frame came for 32 s though the router was asked each second for 16 (nt 719: the seconds from bit 8 on, under them the place in the ring), and each 32 s that it has no link; its PHY too if that did not help or there is no link; nt 717 counts these two. 2 s without a link, and the other card takes its place. Else, if it has a cable: net-join. kword 18: for how many seconds there was no link."
   :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev fs div heap (err oom))
   :body (let ((c (kword 19)) (b (get (. k nt) 0)))
     (if (= c 0) ()
       (let ((a (rtl-bar c)) (kind (rtl-kind c)))
         (let ((up (!= (rtl-link a kind) 0)))
           (if (and (!= b 0) (and (> (kword 30) 0) (< (kword 30) 4)))
-            (do (if (let ((moved (rtl-moved? b kind)) (n (the u64 (if (= kind 2) 64 256))) (d (-% (get (. k nt) 749) (get (. k nt) 748))))
-                      ; does the frame that was the last a second ago wait still, d frames after it? Then the card stands still
-                      (let ((l (bit-and (-% (get (. k nt) 702) (+% d 1)) (-% n 1))))
-                        (let ((stands (and (< d n) (!= (bit-and (pk32 (+% 3222278144 (*% 16 l))) 2147483648) 0))))
-                          (do (set-at (. k nt) 748 (get (. k nt) 749)) (not (or moved stands))))))
-                  (rtl-ring b kind)
-                  (region h (let ((nic (new-arr h 9 (the u64 0))))
-                    (do (let ((z (rtl-start nic c (+% 3222274048 (kd)) false))) ()) (set-at (. k nt) 701 0) (set-at (. k nt) 702 0)
-                        (if (= (get (. k nt) 17) 0) () (set-at (. k nt) 16 (hw-time))) (rtl-irq b kind true)))))
+            (do (let ((moved (rtl-moved? b kind)) (n (the u64 (if (= kind 2) 64 256))) (d (-% (get (. k nt) 749) (get (. k nt) 748))) (at (bit-and (get (. k nt) 701) 255)))
+                  (let ((l (bit-and (-% (get (. k nt) 702) (+% d 1)) (-% n 1))) (still (if (= (bit-and (get (. k nt) 719) 255) at) (+% (shr (get (. k nt) 719) 8) 1) 0)))
+                    ; does the frame that was the last a second ago wait still, d frames after it? Then the card stands still
+                    (let ((stands (and (< d n) (!= (bit-and (pk32 (+% 3222278144 (*% 16 l))) 2147483648) 0)))
+                          (deaf (and up (and (> still 0) (= (bit-and still 31) 0)))) (cut (and (not up) (= (bit-and (kword 18) 31) 30))))
+                      (do (set-at (. k nt) 748 (get (. k nt) 749))
+                          (if (or (or moved stands) (or deaf cut))
+                            (region h (let ((nic (new-arr h 9 (the u64 0))))
+                              (do (if (or deaf cut) (set-at (. k nt) 717 (+% (get (. k nt) 717) 1)) ())
+                                  (let ((z (rtl-start nic c (+% 3222274048 (kd)) (or cut (and deaf (>= still 64)))))) ()) (set-at (. k nt) 701 0) (set-at (. k nt) 702 0)
+                                  (if (= (get (. k nt) 17) 0) () (set-at (. k nt) 16 (hw-time))) (rtl-irq b kind true))))
+                            (rtl-ring b kind))
+                          (set-at (. k nt) 719 (bit-or (shl still 8) (bit-and (get (. k nt) 701) 255)))
+                          ; nothing came for a while: the router is asked, its answer shows that the card hears
+                          (if (and (and up (>= still 16)) (!= (get (. k nt) 7) 0)) (arp-put k 1 0 (get (. k nt) 7)) ())))))
                 (if up (kword! 18 0) (kword! 18 (+% (kword 18) 1)))
                 (if (or (= (get (. k nt) 720) 0) (< (kword 18) 2)) ()
                   (do (say "net: the cable is out\n") (rtl-off b kind) (pw16 (+% c 4) (bit-and (pr16 (+% c 4)) 65531)) (kword! 21 0) (kword! 18 0) (set-at (. k nt) 740 0) (set-at (. k nt) 0 0))))
