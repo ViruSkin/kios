@@ -5021,11 +5021,13 @@
                                 (loop ((t1 (hw-time)) (said false))
                                   (if (or said (< (-% (hw-time) t1) 50000000)) (recur t1 said) (do (say "the power may be switched off now") (os-put 10) (recur t1 true))))))))))))))))))))
 (publish (defn marks-do :doc "Which memory was written to since the last time? This machine does not tell." :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom)) :body ()))
+(publish (defn copy-tick :doc "A little of the copy of the memory to the disk, while all goes on; not idle: each 10 ms at most. Was there something to do? This machine makes none." :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8))) (idle bool)) :out (y bool) :eff (dev div fs heap (err oom)) :body false))
+(publish (defn copy-drop :doc "Where the copy lies something else is written: it begins from the start." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev) :body ()))
 (publish (defn pause-tick :doc "(poweroff) was asked for, and its answer had the time to leave (pause-ask)." :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((t (get (. k nt) 709)))
     (if (or (= t 0) (< (hw-time) t)) () (if (= (get (. k nt) 710) 6) (do (set-at (. k nt) 709 0) (set-at (. k nt) 710 0) (marks-do k kic tmp))
       ; 1 the machine goes off, 2 it starts again, 3 the world goes to another system, 4 and 5 to another kernel (kern-go)
-      (if (< (get (. k nt) 710) 3) (do (set-at (. k nt) 709 0) (pause-do k kic tmp (= (get (. k nt) 710) 2)))
+      (if (< (get (. k nt) 710) 3) (do (set-at (. k nt) 709 0) (copy-drop k) (pause-do k kic tmp (= (get (. k nt) 710) 2)))
         ; what is being compiled gets 10 s more
         (if (and (jobs-build? k) (< (-% (hw-time) t) 100000000)) () (let ((w (get (. k nt) 710))) (do (set-at (. k nt) 709 0)
           (if (< w 4) (hand-do k kic tmp)
@@ -5127,7 +5129,7 @@
               (sleep-wake k tn)
               (drain-tick k tn)
               (if (or (> got 0) (> (-% tn (get (. k g) 11)) 100000))
-                (do (set-at (. k g) 11 tn) (slots-less k) (behind k tn) (trial-tick k tn) (if (> (deref (. k nhart)) 1) (do (harts-gone k kic tmp) (drivers-end k kic tmp)) ()) (forms-late k tn kic tmp))
+                (do (set-at (. k g) 11 tn) (slots-less k) (behind k tn) (trial-tick k tn) (let ((z (copy-tick k kic tmp false))) ()) (if (> (deref (. k nhart)) 1) (do (harts-gone k kic tmp) (drivers-end k kic tmp)) ()) (forms-late k tn kic tmp))
                 ())
               (wait-wake k tn (> got 0))
               ; harts: hart 0 takes what stopped them and gives them what may run; what none of them has room for it runs itself, for
@@ -5138,7 +5140,7 @@
               (let ((q (own-slot k p)))
                 (if (= q 0)
                   ; what changed since it was looked at in this turn (a form that is to begin, the services) is seen to first
-                  (if (or (or (> got 0) (or (!= (get (. k g) 21) 0) (!= (get (. k g) 18) what))) (or (clean-some k 32) (or (files-idle k) (jour-idle k)))) (recur p)
+                  (if (or (or (> got 0) (or (!= (get (. k g) 21) 0) (!= (get (. k g) 18) what))) (or (clean-some k 32) (or (copy-tick k kic tmp true) (or (files-idle k) (jour-idle k))))) (recur p)
                     (do (idle (nap-end k)) (recur p)))
                   (let ((ql (grp-of k q)))
                   (let ((qj (job-of k ql)))

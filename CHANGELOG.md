@@ -3,6 +3,10 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.29.0 (2027-01-02)
+
+- x86-64, with a partition for the pause (`kipause0`): a copy of the whole memory goes to the disk while all goes on, then every 2 seconds what was written to since. `(marks)` says how it stands. The start does not take it yet: that is the next step.
+
 ## 0.28.1 (2027-01-02)
 
 - What the kernel writes to is marked by pages of 4 KiB too: nothing has to be read to find it, and the first look holds nothing up.

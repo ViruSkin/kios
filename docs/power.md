@@ -40,5 +40,9 @@ If the firmware does not let go of the power, the screen says `the power may be 
 `pause-do` in `kernel/kernel.ki`. Between two turns of the scheduler, with all processors stopped, the kernel is nothing but its numbers (`kst`) and the memory behind them. So the copy is these numbers and the pages in use, and coming back (`pause-back`) is an ordinary start of the kernel that,
 instead of making a world, puts the pages back, takes the numbers, and enters the scheduler. What belongs to the machine (cards, rings, the port of the disk: `nt-own?`) is that of the new start. Sector 2 of the disk says where the copy is; it is emptied before the world goes on.
 
-Which memory was written to, the processor marks (x86-64): in the tables of each program by pages of 4 KiB, in those of the kernel's window too, once it wrote to the piece of 2 MiB around it (`window-split`, `marks-do` in `kernel/x86/over.ki`; 10 GiB of such pieces at most, the others count whole). `(marks)` says what
-the last look at them found, and takes the next one: all processors stop for that moment. What a device writes by itself has no marks.
+Which memory was written to, the processor marks (x86-64): in the tables of each program by pages of 4 KiB, in those of the kernel's window too, once it wrote to the piece of 2 MiB around it (`window-split`, `marks-do` in `kernel/x86/over.ki`; 10 GiB of such pieces at most, the others count whole). What a device writes by itself has no
+marks; what the kernel has the disk read into memory is marked by the kernel.
+
+With a partition of its own for the pause (`kipause0`) these pages go to the disk while all goes on (`copy-tick`, `cp-*` in `kernel/x86/over.ki`): first all of the memory, a little at a time, then every 2 seconds what was
+written to since. All processors stop only to put the last pages aside in memory, with the numbers of the kernel, so that the copy is of one moment. A page goes to a place the last whole copy does not use, and the
+head, written last, makes the new copy the whole one. `(marks)` says what the last look found and how the copy stands. The start does not take this copy yet.

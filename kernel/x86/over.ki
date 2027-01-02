@@ -500,7 +500,7 @@
 (publish (defn nv-times :doc "How often the world came back (info 401 of a driver)." :in () :out (n u64) :eff (dev) :total true :body (if (= (kword 31) 0) 0 (pr64 (+% (kword 31) 3208)))))
 (publish (defn beat :doc "The kernel is watched (x86/boot.py): 1 it is at work, 2 it goes on with something long, 0 it is not watched from now on. If it says nothing for a minute, it is started again from memory." :in ((how u64)) :out (u unit) :eff (dev) :body (let ((z (hw-call 14 how 0))) ())))
 (publish (defn disk-cmd :doc "ahci-cmd for the disk at p, or the same of the one on USB (p 1) or at NVMe (2); of their errors kword 25 keeps the command alone." :in ((p u64) (cmd u64) (lba u64) (cnt u64) (a u64) (n u64) (write bool)) :out (ok bool) :eff (dev div)
-  :body (do (beat 2) (info! 51 1) (let ((ok (if (> p 2) (ahci-cmd p cmd lba cnt a n write)
+  :body (do (beat 2) (if (or write (= n 0)) () (loop ((i (the u64 0))) (if (>= i n) () (do (let ((x (+% (bit-and a 18446744073709551608) i))) (po64 x (pk64 x))) (recur (+% i (the u64 (if (= i 0) (- 4096 (bit-and a 4095)) 4096)))))))) (info! 51 1) (let ((ok (if (> p 2) (ahci-cmd p cmd lba cnt a n write)
     (if (if (= p 2) (nv-disk (nv-mem) cmd lba cnt (+% a (kd)) (nv-dev) (nv-times)) (usb-disk (usb-mem) cmd lba cnt (+% a (kd)))) true (do (kword! 24 (+% (kword 24) 1)) (kword! 25 (shl cmd 16)) (kword! 26 lba) (kword! 27 0) false))))) (do (info! 51 0) ok)))))
 (publish (defn ours :doc "Does sector lba of the disk at p begin with kidisk0?" :in ((p u64) (lba u64)) :out (y bool) :eff (dev div)
   :body (if (disk-cmd p 37 lba 1 3271823360 512 false) (= (bit-and (pk64 3271823360) 72057594037927935) (bit-and 3544451050174179691 72057594037927935)) false)))
@@ -608,44 +608,77 @@
         (loop ((i (the u64 0))) :dec ((- 509 i)) (if (or (>= i n) (>= i 509)) () (do (po64 (+% root (*% 8 (+ i 3))) (bit-or (+% (+% t (*% 4096 i)) kd) 3)) (recur (+ i 1))))))))))
 (publish (defn marks-gib :doc "How many GiB of the window have marks; 0 if this system was started without." :in () :out (n u64) :eff (dev) :total true
   :body (loop ((i (the u64 0))) :dec ((- 509 i)) (if (or (>= i 509) (!= (bit-and (pk64 (+% 3221225472 (*% 8 (+ i 3)))) 129) 1)) i (recur (+ i 1))))))
-(publish (defn marks-user :doc "The marks of a program go away: of the tables from t down, of level lvl (3 the root). How many pages had one." :in ((t u64) (lvl u64)) :out (n u64) :eff (dev) :total true :dec (lvl)
+; ---- the copy of the memory while all goes on (docs/power.md): what the marks tell was written to goes to the partition of the pause, always to places the last whole copy does not use; its head is
+; written last. What it has to know lies in a piece of memory of its own (nt 758), which is not copied. Its first page, by words: 1 how many pages are looked after, 2 the address of the first, 3 the
+; entries (a word a page: the slot on the disk, 0 if the page is all 0, and from bit 40 on a sum), 4 the pages to be copied (bits), 5 those with a slot the last whole copy does not have (bits),
+; 6 the slots taken (bits), 7 the slots to be free after the next head, 8 how many, 9 the pages of entries that changed (bits), 10 the root (a word for each of them: slot and sum), 11 its pages,
+; 12 the pages put aside, 13 which they are, 14 room for how many, 15 how many, 16 slots on the disk, 17 the first sector, 18 the slot looked at last, 19 the number of the last whole copy, 20 what is
+; being done, 21 how far, 22 when the last whole copy was taken, 23 when the next look is, 24 how long all stood (us), 25 pages written for the last copy, 26 those of this one, 27 the sum of the disk,
+; 28 its sector, 29 where the memory ends, 30 the disk failed so often, 31 when this one was taken, 32 the numbers (3 pages, aside) and the head (1),
+; 33 it is at work (still 1 at the next turn: a kernel fell there, and all begins anew), 35 and 36 the disk and its first sector, 37 when it last had its turn, 38 the sum of the system (sum-now) without the form
+
+(publish (defn cp-w :in ((c u64) (i u64)) :out (v u64) :eff (dev) :total true :body (pk64 (+% c (*% 8 i)))))
+(publish (defn cp-w! :in ((c u64) (i u64) (v u64)) :out (u unit) :eff (dev) :total true :body (po64 (+% c (*% 8 i)) v)))
+(publish (defn bit-at? :doc "Bit i of the bits at b." :in ((b u64) (i u64)) :out (y bool) :eff (dev) :total true :body (= (bit-and (shr (cp-w b (shr i 6)) (bit-and i 63)) 1) 1)))
+(publish (defn bit-on :in ((b u64) (i u64)) :out (u unit) :eff (dev) :total true :body (cp-w! b (shr i 6) (bit-or (cp-w b (shr i 6)) (shl 1 (bit-and i 63))))))
+(publish (defn bit-off :in ((b u64) (i u64)) :out (u unit) :eff (dev) :total true :body (cp-w! b (shr i 6) (bit-and (cp-w b (shr i 6)) (bit-xor 18446744073709551615 (shl 1 (bit-and i 63)))))))
+(publish (defn cp-todo :doc "The page at a (in the window) is to be copied, if it is looked after." :in ((c u64) (a u64)) :out (u unit) :eff (dev) :total true
+  :body (if (or (< a (cp-w c 2)) (and (>= a c) (< a (cp-w c 29)))) () (let ((i (shr (-% a (cp-w c 2)) 12))) (if (>= i (cp-w c 1)) () (bit-on (cp-w c 4) i))))))
+(publish (defn cp-slot :doc "A free slot, taken now; 0 if there is none." :in ((c u64)) :out (s u64) :eff (dev) :total true
+  :body (let ((n (cp-w c 16)) (b (cp-w c 6)))
+    (loop ((left (+% n 64)) (s (+% (cp-w c 18) 1))) :dec (left)
+      (if (< left 1) 0
+        (if (>= s n) (recur (- left 1) 1)
+          (if (bit-at? b s) (recur (- left 1) (+% s 1)) (do (bit-on b s) (cp-w! c 18 s) s))))))))
+(publish (defn cp-io :doc "n pages from the address a to slot s on. Never outside the partition." :rgn (r) :in ((k (&! r kst)) (c u64) (s u64) (a u64) (n u64)) :out (ok bool) :eff (dev div)
+  :body (if (or (= s 0) (or (= n 0) (or (> n 256) (> (+% s n) (cp-w c 16))))) false (raw-io k true (+% (cp-w c 17) (*% 8 s)) a (*% 4096 n)))))
+(publish (defn cp-sum :doc "A sum of the page at a, 24 bits, the last a 1; 0 if it is all 0." :in ((a u64)) :out (s u64) :eff (dev) :total true
+  :body (loop ((i (the u64 0)) (x (the u64 1)) (o (the u64 0))) :dec ((- 4096 i))
+    (if (>= i 4096) (if (= o 0) 0 (bit-or (shr x 40) 1)) (let ((v (pk64 (+% a i)))) (recur (+ i 8) (mix x v) (bit-or o v)))))))
+(publish (defn cp-place :doc "Page i has the sum m: its entry, with a slot of its own for this copy. The slot; 0 if nothing need be written (the page is all 0), 2^64 - 1 if the disk is full." :in ((c u64) (i u64) (m u64)) :out (s u64) :eff (dev) :total true
+  :body (let ((ea (+% (cp-w c 3) (*% 8 i))))
+    (let ((e (pk64 ea)))
+      (let ((old (bit-and e 1099511627775)) (new (bit-at? (cp-w c 5) i)))
+        (if (and (not new) (and (= m 0) (= e 0))) 0
+          (let ((s (if (= m 0) 0 (if (and new (!= old 0)) old (let ((s (cp-slot c))) (if (= s 0) 18446744073709551615 s))))))
+            (if (= s 18446744073709551615) s
+              (do (if (or (= old 0) (= old s)) ()
+                    (if new (bit-off (cp-w c 6) old) (do (cp-w! (cp-w c 7) (cp-w c 8) old) (cp-w! c 8 (+% (cp-w c 8) 1)))))
+                  (bit-on (cp-w c 5) i) (po64 ea (bit-or s (shl m 40))) (bit-on (cp-w c 9) (shr i 9)) s)))))))))
+
+(publish (defn marks-user :doc "The marks of a program go away: of the tables from t down, of level lvl (3 the root); the copy c (if not 0) is told. How many pages had one." :in ((c u64) (t u64) (lvl u64)) :out (n u64) :eff (dev) :total true :dec (lvl)
   :body (loop ((i (the u64 0)) (n (the u64 0))) :dec ((- 512 i))
     (if (>= i 512) n
       (let ((e (+% t (* 8 i))))
         (let ((v (pk64 e)))
           (recur (+ i 1)
             (if (= (bit-and v 1) 0) n
-              (if (> lvl 0) (+% n (marks-user (pte-pa v) (- lvl 1)))
-                (if (= (bit-and v 66) 66) (do (po64 e (bit-and v 18446744073709551551)) (+% n 1)) n))))))))))
-(publish (defn page-marks :doc "How many of the 512 pages of the table at t have a mark." :in ((t u64)) :out (n u64) :eff (dev) :total true
-  :body (loop ((i (the u64 0)) (n (the u64 0))) :dec ((- 512 i)) (if (>= i 512) n (recur (+ i 1) (+% n (bit-and (shr (pk64 (+% t (* 8 i))) 6) 1))))))) 
+              (if (> lvl 0) (+% n (marks-user c (pte-pa v) (- lvl 1)))
+                (if (= (bit-and v 66) 66) (do (if (= c 0) () (cp-todo c (pte-pa v))) (po64 e (bit-and v 18446744073709551551)) (+% n 1)) n))))))))))
+(publish (defn page-marks :doc "How many of the 512 pages of the table at t, which shows the memory from a on, have a mark; the copy c (if not 0) is told." :in ((c u64) (t u64) (a u64)) :out (n u64) :eff (dev) :total true
+  :body (loop ((i (the u64 0)) (n (the u64 0))) :dec ((- 512 i)) (if (>= i 512) n (if (= (bit-and (pk64 (+% t (* 8 i))) 64) 0) (recur (+ i 1) n) (do (if (= c 0) () (cp-todo c (+% a (* 4096 i)))) (recur (+ i 1) (+% n 1))))))))
 (publish (defn marks-do
   :doc "All processors stop; the marks are counted and go away: nt 750 the pages that programs wrote to, 751 those the kernel wrote to, 755 the pieces of 2 MiB it wrote to that had no table of their own yet, 753 how long it took until all stood, 754 how long all stood (us), 756 when this was, 757 the time since the one before (ms). The first time nothing is counted, for all has a mark: piece 32 gets a table then, which tells."
   :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
-  :body (let ((n (marks-gib)) (t0 (hw-time)) (pd (the u64 3246391296)) (pool (the u64 3225419776)))
+  :body (let ((n (marks-gib)) (t0 (hw-time)) (pd (the u64 3246391296)) (pool (the u64 3225419776)) (cc (if (< (get (. k nt) 758) 4096) 0 (get (. k nt) 758))))
     (if (= n 0) ()
       (do (harts-stop k kic tmp)
         (let ((t1 (hw-time)) (first (= (pk64 pool) 0)) (was (get (. k nt) 756)))
-          (let ((pages (loop ((s (get (. k nt) 687)) (a (the u64 0))) (if (= s 0) a (recur (pw s 89) (if (and (= (pw s 0) 1) (and (= (pw s 13) 0) (!= (pw s 1) 0))) (+% a (marks-user (pw s 1) 3)) a))))))
+          (let ((pages (loop ((s (get (. k nt) 687)) (a (the u64 0))) (if (= s 0) a (recur (pw s 89) (if (and (= (pw s 0) 1) (and (= (pw s 13) 0) (!= (pw s 1) 0))) (+% a (marks-user cc (pw s 1) 3)) a))))))
             (do
               (if first (let ((z (hw-call 17 32 0))) ())
                 ; (the first 64 MiB are the system's own) f: the first table that is free
                 (loop ((i (the u64 32)) (c (the u64 0)) (q (the u64 0)) (f (the u64 0)))
                   (if (>= i (*% 512 n)) (do (set-at (. k nt) 751 c) (set-at (. k nt) 755 q))
                     (let ((v (pk64 (+% pd (*% 8 i)))))
-                      (if (= (bit-and v 128) 0) (recur (+ i 1) (if (= (bit-and v 33) 33) (+% c (page-marks (pte-pa v))) c) q f)
+                      (if (= (bit-and v 128) 0) (recur (+ i 1) (if (= (bit-and v 33) 33) (+% c (page-marks cc (pte-pa v) (+% 3221225472 (*% 2097152 i)))) c) q f)
                         (if (= (bit-and v 64) 0) (recur (+ i 1) c q f)
                           (let ((f (loop ((f f)) (if (or (>= f 5120) (= (pk64 (+% pool (*% 4096 f))) 0)) f (recur (+ f 1))))))
-                            (do (if (>= f 5120) () (let ((z (hw-call 17 i f))) ())) (recur (+ i 1) c (+% q 1) f)))))))))
+                            (do (if (= cc 0) () (loop ((j (the u64 0))) (if (>= j 512) () (do (cp-todo cc (+% 3221225472 (+% (*% 2097152 i) (*% 4096 j)))) (recur (+ j 1)))))) (if (>= f 5120) () (let ((z (hw-call 17 i f))) ())) (recur (+ i 1) c (+% q 1) f)))))))))
               (let ((z (hw-call 16 0 (*% 512 n))))
                 (do (set-at (. k nt) 750 pages) (set-at (. k nt) 753 (/ (-% t1 t0) 10)) (set-at (. k nt) 754 (/ (-% (hw-time) t1) 10))
                     (set-at (. k nt) 757 (if first 0 (/ (-% t1 was) 10000))) (set-at (. k nt) 756 t1)))))))))))
-(publish (defn marks-say :doc "The form (marks): what the last look at the marks found; the next look is taken at once (pause-tick)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
-  :body (if (= (marks-gib) 0) (ksay k "no marks: this system was started without\n")
-    (do (if (or (= (pk64 3225419776) 0) (= (get (. k nt) 757) 0)) (ksay k "first look: ask again")
-          (do (ksay k "written to in ") (knum k (get (. k nt) 757)) (ksay k " ms: pages of 4 KiB by programs: ") (knum k (get (. k nt) 750)) (ksay k ", by the kernel: ") (knum k (get (. k nt) 751))
-              (ksay k ", and pieces of 2 MiB seen for the first time: ") (knum k (get (. k nt) 755)) (ksay k "; us until all stood: ") (knum k (get (. k nt) 753)) (ksay k ", all stood: ") (knum k (get (. k nt) 754))))
-        (kput k 10) (if (= (get (. k nt) 709) 0) (do (set-at (. k nt) 710 6) (set-at (. k nt) 709 (hw-time))) ())))))
+
 
 (publish (defn freeze
   :doc "Lock the system's memory until the machine is reset (hw-call 8 of boot.s, by the tables of pages: nothing takes it back): the code of the kernel and of boot.s and their tables read and run only, all other memory never run in ring 0; read only what the loader put at 0xC2000000 to 0xC3000000 (kic, the library of the sessions, the roots of trust, the key of the next version) and the window's own tables (the page 0xC0000000, and 0xC0400000 to 0xC1A00000: window-split). Not the model: another may take its place."
@@ -757,6 +790,16 @@
               (if (not (and (if (< old c) (slot-free k old) true) (and (slot-free k s) (and (slot-io p true (+ (slot-at k s) 8) n) (disk-cmd p 234 0 0 0 0 false))))) 3
                 (do (loop ((i (the u64 0))) (if (>= i 512) () (do (po64 (+ 3271823360 i) (if (< i 80) (pk64 (+ 3288330240 i)) 0)) (recur (+ i 8)))))
                     (if (and (esp-sec p true (slot-at k s)) (slot-last k s)) 0 3))))))))))))
+(publish (defn marks-say :doc "The form (marks): what the last look at the marks found, and how the copy of the memory stands." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
+  :body (let ((c (get (. k nt) 758)))
+    (if (= (marks-gib) 0) (ksay k "no marks: this system was started without\n") (do
+      (ksay k "last look: pages of 4 KiB written to by programs: ") (knum k (get (. k nt) 750)) (ksay k ", by the kernel: ") (knum k (get (. k nt) 751)) (ksay k ", new pieces of 2 MiB: ") (knum k (get (. k nt) 755)) (ksay k "; all stood, us: ") (knum k (get (. k nt) 754))
+      (if (< c 4096) (ksay k "\nno copy of the memory: no partition for it, no room, or the disk failed")
+        (do (ksay k "\nwhole copies: ") (knum k (cp-w c 19))
+            (if (= (cp-w c 19) 0) () (do (ksay k "; the last is of ms ago: ") (knum k (/ (-% (hw-time) (cp-w c 22)) 10000)) (ksay k ", pages written for it: ") (knum k (cp-w c 25)) (ksay k ", all stood for it, us: ") (knum k (cp-w c 24))))
+            (ksay k "\nnow: ") (ksay k (if (= (cp-w c 20) 0) "waits" (if (= (cp-w c 20) 1) "pages from where they lie, of " (if (= (cp-w c 20) 2) "pages put aside" "entries and head")))) (if (= (cp-w c 20) 1) (do (knum k (cp-w c 1)) (ksay k " at ") (knum k (cp-w c 21))) ())
+            (ksay k "; pages written: ") (knum k (cp-w c 26)) (ksay k "; memory of its own, MiB: ") (knum k (shr (-% (cp-w c 29) c) 20))))
+      (kput k 10))))))
 (publish (defn mach-word :doc "(models), (model NAME), (model-new NAME BYTES), (model-keep), (model-rm NAME), (copy-to-ssd), (last-failure), (marks)." :in ((w u64)) :out (y bool) :eff () :total true :body (or (or (= w 126909394743149) (= w 495723897197)) (= w 465557548909) (= w 7308829188849692525) (= w 7307984763919560557) (or (= w 7886415841059958637) (or (= w 3273963192781401955) (= w 7593462792136647020))))))
 (publish (defn last-failure :doc "(last-failure): what the system or the kernel before this start said at last, if it fell, or was on trial and not kept (x86/boot.py: words 46, 48 and from 256 on)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
   :body (let ((n (info 48)))
@@ -1034,6 +1077,144 @@
 (publish (defn form-of :doc "The form of the world given at h." :in ((h u64)) :out (f u64) :eff (dev) :body (max2 1 (pr64 (+% h 88)))))
 (publish (defn form-bad :doc "The world given is in a form this kernel does not know: the system before it is started again, if this one is on trial." :in () :out (u unit) :eff (dev div fs)
   :body (do (say "the world lies in a form this kernel does not know: back to the system before this one") (os-put 10) (let ((z (hw-call 10 1 0))) ()) (halt "there is none: start the machine again"))))
+(publish (defn cp-pages
+  :doc "Pages that are to be copied go to the disk, for some ms: from where they lie (aside false; the bits tell which), or those put aside. Word 21 says how far. 0 there are more, 1 all are there, 2 the disk failed or is full."
+  :rgn (r) :in ((k (&! r kst)) (c u64) (aside bool)) :out (st u64) :eff (dev div)
+  :body (let ((t0 (hw-time)) (end (if aside (cp-w c 15) (cp-w c 1))) (todo (cp-w c 4)))
+    (loop ((j (cp-w c 21)) (ra (the u64 0)) (rs (the u64 0)) (rn (the u64 0)))
+      (if (or (>= j end) (> (-% (hw-time) t0) 10000))
+        (do (cp-w! c 21 j) (if (if (= rn 0) true (cp-io k c rs ra rn)) (if (>= j end) 1 0) 2))
+        (if (and (not aside) (= (cp-w todo (shr j 6)) 0)) (recur (+% (bit-and j 18446744073709551552) 64) ra rs rn)
+          (if (and (not aside) (not (bit-at? todo j))) (recur (+% j 1) ra rs rn)
+            (let ((i (if aside (cp-w (cp-w c 13) j) j)))
+              (let ((a (if aside (+% (cp-w c 12) (*% 4096 j)) (+% (cp-w c 2) (*% 4096 i)))))
+                (do (if aside () (bit-off todo j))
+                  (let ((s (cp-place c i (cp-sum a))))
+                    (if (= s 18446744073709551615) 2
+                      (if (= s 0) (recur (+% j 1) ra rs rn)
+                        (do (cp-w! c 26 (+% (cp-w c 26) 1))
+                          (if (and (and (> rn 0) (< rn 256)) (and (= s (+% rs rn)) (= a (+% ra (*% 4096 rn))))) (recur (+% j 1) ra rs (+% rn 1))
+                            (if (if (= rn 0) true (cp-io k c rs ra rn)) (recur (+% j 1) a s 1) 2)))))))))))))))) 
+(publish (defn cp-maps :doc "The pages of entries that changed go to slots of their own, for some ms; as cp-pages." :rgn (r) :in ((k (&! r kst)) (c u64)) :out (st u64) :eff (dev div)
+  :body (let ((t0 (hw-time)) (end (shr (+% (cp-w c 1) 511) 9)) (root (cp-w c 10)))
+    (loop ((j (cp-w c 21)))
+      (if (or (>= j end) (> (-% (hw-time) t0) 10000)) (do (cp-w! c 21 j) (if (>= j end) 1 0))
+        (if (not (bit-at? (cp-w c 9) j)) (recur (+% j 1))
+          (let ((a (+% (cp-w c 3) (*% 4096 j))) (old (bit-and (cp-w root j) 1099511627775)) (s (cp-slot c)))
+            (if (or (= s 0) (not (cp-io k c s a 1))) 2
+              (do (if (= old 0) () (do (cp-w! (cp-w c 7) (cp-w c 8) old) (cp-w! c 8 (+% (cp-w c 8) 1))))
+                  (cp-w! root j (bit-or s (shl (cp-sum a) 40))) (bit-off (cp-w c 9) j) (recur (+% j 1))))))))))) 
+(publish (defn cp-run :doc "n pages from a to slot s on, however many." :rgn (r) :in ((k (&! r kst)) (c u64) (s u64) (a u64) (n u64)) :out (ok bool) :eff (dev div)
+  :body (loop ((i (the u64 0))) (if (>= i n) true (let ((m (min2 256 (-% n i)))) (if (cp-io k c (+% s i) (+% a (*% 4096 i)) m) (recur (+% i m)) false))))))
+(publish (defn cp-all :doc "The sum of n pages from a." :in ((a u64) (n u64)) :out (s u64) :eff (dev div) :body (loop ((i (the u64 0)) (s (the u64 1))) (if (>= i (*% 4096 n)) s (recur (+% i 8) (mix s (pk64 (+% a i))))))))
+(publish (defn cp-head :doc "The root, the numbers, then the head: from now on this is the last whole copy, and the slots only the one before it had are free." :rgn (r) :in ((k (&! r kst)) (c u64)) :out (ok bool) :eff (dev div)
+  :body (let ((seq (+% (cp-w c 19) 1)) (rp (cp-w c 11)) (h (+% (cp-w c 32) 12288)))
+    (let ((half (bit-and seq 1)))
+      (let ((s1 (+% 3 (*% half rp))) (s2 (+% (+% 3 (*% 2 rp)) (*% half 3))))
+        (if (not (and (cp-run k c s1 (cp-w c 10) rp) (and (cp-run k c s2 (cp-w c 32) 3) (blk-sync k)))) false
+          (do (po64 h 3544466430552664427) (cp-w! h 1 seq) (cp-w! h 2 (cp-w c 1)) (cp-w! h 3 (cp-w c 2)) (cp-w! h 24 rp) (cp-w! h 25 s1) (cp-w! h 26 s2)
+              (cp-w! h 27 (cp-all (cp-w c 10) rp)) (cp-w! h 28 (cp-all (cp-w c 32) 3)) (cp-w! h 29 (cp-w c 27)) (cp-w! h 30 (cp-w c 28)) (cp-w! h 31 (cp-w c 16))
+              (cp-w! h 63 (loop ((i (the u64 0)) (s (the u64 1))) (if (>= i 63) s (recur (+% i 1) (mix s (cp-w h i))))))
+              (if (not (and (cp-io k c (+% 1 half) h 1) (blk-sync k))) false
+                (do (loop ((i (the u64 0))) (if (>= i (cp-w c 8)) () (do (bit-off (cp-w c 6) (cp-w (cp-w c 7) i)) (recur (+% i 1)))))
+                    (cp-w! c 8 0) (mem-0 (cp-w c 5) (*% 8 (shr (+% (cp-w c 1) 63) 6)))
+                    (cp-w! c 19 seq) (cp-w! c 22 (cp-w c 31)) (cp-w! c 25 (cp-w c 26)) (cp-w! c 26 0) true)))))))))
+(publish (defn cp-free :doc "The memory of the copy is frames again." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div)
+  :body (let ((c (get (. k nt) 758)))
+    (do (set-at (. k nt) 758 0)
+      (if (< c 4096) ()
+        (let ((e (cp-w c 29)) (list (get (. k nt) 665)))
+          (loop ((a c)) (if (>= a e) () (do (po64 (+% list (*% 8 (deref (. k nfree)))) a) (set! (. k nfree) (+% (deref (. k nfree)) 1)) (recur (+% a 4096))))))))))) 
+(publish (defn cp-claim :doc "n frames in one piece, which are frames no more; 0 if there is no such piece. The highest there is." :rgn (r) :in ((k (&! r kst)) (n u64)) :out (a u64) :eff (dev div heap (err oom))
+  :body (region b
+    (let ((lo (get (. k nt) 620)) (hi (get (. k nt) 621)) (list (get (. k nt) 665)) (free (deref (. k nfree))) (nz (deref (. k nzero))))
+      (let ((nf (shr (-% hi lo) 12)))
+        (let ((bm (new-arr b (+% (shr nf 6) 1) (the u64 0))))
+          (do
+            (loop ((i (the u64 0))) (if (>= i free) ()
+              (let ((a (pk64 (+% list (*% 8 i)))))
+                (do (if (or (< a lo) (>= a hi)) () (let ((f (shr (-% a lo) 12))) (let ((w (shr f 6))) (if (>= w (len bm)) () (set-at bm w (bit-or (get bm w) (shl 1 (bit-and f 63))))))))
+                    (recur (+% i 1))))))
+            (let ((at (loop ((f nf) (run (the u64 0))) (if (= run n) (+% lo (*% 4096 f)) (if (= f 0) 0 (recur (- f 1) (if (in-map? bm (- f 1)) (+% run 1) 0)))))))
+              (if (= at 0) 0
+                (let ((e (+% at (*% 4096 n))))
+                  (loop ((i (the u64 0)) (to (the u64 0)) (z (the u64 0)))
+                    (if (>= i free) (do (set! (. k nfree) to) (set! (. k nzero) z) at)
+                      (let ((a (pk64 (+% list (*% 8 i)))))
+                        (if (and (>= a at) (< a e)) (recur (+% i 1) to z)
+                          (do (if (= i to) () (po64 (+% list (*% 8 to)) a)) (recur (+% i 1) (+% to 1) (if (< i nz) (+% z 1) z))))))))))))))))) 
+(publish (defn cp-make
+  :doc "The copy begins: its memory, and no head on the disk any more. Only in a partition of its own (kipause0). nt 758 is 1 if it cannot be: it is tried again after a minute (nt 757)."
+  :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (region h (let ((o (new-arr h 24 (the u64 0))) (base (the u64 3288330240)) (b (the u64 3271823360)))
+    (do (cp-free k) (set-at (. k nt) 758 1) (set-at (. k nt) 757 (+% (hw-time) 600000000)) (po64 b 0)
+      (if (or (= (get (. k nt) 600) 0) (<= (kword 14) base)) () (do (pause-room k o)
+        (if (or (!= (pk64 b) 3487320434451442027) (< (get o 6) 1048576)) ()
+          (let ((n (shr (-% (kword 14) base) 12)) (sl (shr (get o 6) 3)))
+            (let ((ep (shr (+% n 511) 9)))
+              (let ((rp (shr (+% ep 511) 9)) (bp (shr (+% n 32767) 15)) (sp (shr (+% sl 32767) 15)) (pp (+% (shr (+% (+% n ep) 511) 9) 1)) (mp (shr (+% ep 32767) 15)) (q (max2 256 (shr n 11))))
+                (let ((lp (shr (+% q 511) 9)))
+                  (let ((all (+% (+% (+% 5 ep) (+% (*% 2 bp) (+% sp pp))) (+% (+% mp rp) (+% q lp)))))
+                    (let ((c (if (> (*% 2 all) (deref (. k nfree))) 0 (cp-claim k all))))
+                      (if (= c 0) ()
+                        (let ((e1 (+% c 4096)))
+                          (let ((t1 (+% e1 (*% 4096 ep)))) (let ((n1 (+% t1 (*% 4096 bp)))) (let ((s1 (+% n1 (*% 4096 bp)))) (let ((p1 (+% s1 (*% 4096 sp)))) (let ((m1 (+% p1 (*% 4096 pp)))) (let ((r1 (+% m1 (*% 4096 mp)))) (let ((l1 (+% r1 (*% 4096 rp)))) (let ((x1 (+% l1 (*% 4096 lp)))) (let ((q1 (+% x1 16384)))
+                            (do
+                              (mem-0 c (-% q1 c))
+                              (cp-w! c 1 n) (cp-w! c 2 base) (cp-w! c 3 e1) (cp-w! c 4 t1) (cp-w! c 5 n1) (cp-w! c 6 s1) (cp-w! c 7 p1) (cp-w! c 9 m1) (cp-w! c 10 r1) (cp-w! c 11 rp) (cp-w! c 12 q1) (cp-w! c 13 l1) (cp-w! c 14 q)
+                              (cp-w! c 16 sl) (cp-w! c 17 (get o 5)) (cp-w! c 29 (+% c (*% 4096 all))) (cp-w! c 32 x1) (cp-w! c 35 (get (. k nt) 600)) (cp-w! c 36 (get (. k nt) 610)) (cp-w! c 38 (-% (sum-now k) (world-now)))
+                              (loop ((i (the u64 0))) (if (>= i (+% 9 (*% 2 rp))) () (do (bit-on s1 i) (recur (+% i 1)))))
+                              (loop ((i (the u64 0))) (if (>= i n) () (do (cp-todo c (+% base (*% 4096 i))) (recur (+% i 1)))))
+                              (loop ((i (the u64 0))) (if (>= i ep) () (do (bit-on m1 i) (recur (+% i 1)))))
+                              (if (and (cp-run k c 1 x1 2) (blk-sync k)) (set-at (. k nt) 758 c) (do (set-at (. k nt) 758 c) (cp-free k) (set-at (. k nt) 758 1)))))))))))))))))))))))))))))
+(publish (defn cp-count :doc "How many bits of the n words at b are 1." :in ((b u64) (n u64)) :out (c u64) :eff (dev div) 
+  :body (loop ((i (the u64 0)) (c (the u64 0))) (if (>= i n) c (recur (+% i 1) (loop ((x (cp-w b i)) (c c)) (if (= x 0) c (recur (bit-and x (-% x 1)) (+% c 1)))))))))
+(publish (defn cp-look
+  :doc "All stand: what was written to since the last look is to be copied. If that has room aside (word 14) it is put there, with the numbers of the kernel and the sum of the disk as they are now, and the copy is of this moment; else it is written while all goes on, and looked at again."
+  :rgn (r g) :in ((k (&! r kst)) (c u64) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (do (marks-do k kic tmp)
+    (let ((t (hw-time)) (todo (cp-w c 4)) (nw (shr (+% (cp-w c 1) 63) 6)))
+      (let ((n (cp-count todo nw)))
+        (if (> n (cp-w c 14)) (do (cp-w! c 20 1) (cp-w! c 21 0))
+          (region h (let ((o (new-arr h 24 (the u64 0))) (e (+% (raw-first k) (+% (jn k 5) (shr (+% (+% 262144 (jn k 2)) 511) 9)))) (x (cp-w c 32)))
+            (do
+              (loop ((w (the u64 0)) (j (the u64 0)))
+                (if (>= w nw) (cp-w! c 15 j)
+                  (let ((v (cp-w todo w)))
+                    (if (= v 0) (recur (+% w 1) j)
+                      (recur (+% w 1)
+                        (loop ((b (the u64 0)) (j j))
+                          (if (>= b 64) (do (cp-w! todo w 0) j)
+                            (if (= (bit-and (shr v b) 1) 0) (recur (+% b 1) j)
+                              (let ((i (+% (*% 64 w) b)))
+                                (do (cp-w! (cp-w c 13) j i) (mem-cp (+% (cp-w c 2) (*% 4096 i)) (+% (cp-w c 12) (*% 4096 j)) 4096) (recur (+% b 1) (+% j 1))))))))))))
+              (nums-put k (+% x (kd)))
+              (cp-w! c 28 e) (cp-w! c 27 (disk-sum k e)) (cp-w! c 31 t)
+              (mem-0 (+% x 12288) 4096)
+              (set-at o 4 (+% (cp-w c 38) (world-now))) (set-at o 5 t) (set-at o 6 (rtc-ns)) (set-at o 7 e) (set-at o 9 kic) (mach-words k o)
+              (loop ((i (the u64 4))) (if (>= i 24) () (do (cp-w! (+% x 12288) i (get o i)) (recur (+ i 1)))))
+              (cp-w! c 20 2) (cp-w! c 21 0)
+              (cp-w! c 24 (+% (get (. k nt) 754) (/ (-% (hw-time) t) 10))))))))))))
+(publish (defn copy-tick
+  :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8))) (idle bool)) :out (y bool) :eff (dev div fs heap (err oom))
+  :body (let ((c (get (. k nt) 758)) (first (= (pk64 3225419776) 0)))
+    (if (or (= (marks-gib) 0) (or (trial?) (= (get (. k nt) 600) 0))) false
+    (if (or first (or (and (= c 1) (> (hw-time) (get (. k nt) 757))) (or (= c 0) (if (< c 4096) false (or (!= (cp-w c 33) 0) (or (!= (cp-w c 35) (get (. k nt) 600)) (!= (cp-w c 36) (get (. k nt) 610))))))))
+      (do (if first (do (cp-free k) (marks-do k kic tmp)) ()) (cp-make k) true)
+    (if (< c 4096) false
+      (let ((st (cp-w c 20)))
+        (if (or (and (not idle) (< (-% (hw-time) (cp-w c 37)) 100000)) (and (= st 0) (or (< (hw-time) (cp-w c 23)) (!= (get (. k nt) 706) 0)))) false
+          (do (cp-w! c 33 1)
+            (let ((r (if (= st 0) (do (cp-look k c kic tmp) 3)
+                      (if (= st 1) (cp-pages k c false)
+                      (if (= st 2) (cp-pages k c true)
+                      (if (= st 3) (cp-maps k c) (if (cp-head k c) 1 2)))))))
+              (do
+                (if (= r 2) (do (cp-free k) (set-at (. k nt) 758 1) (set-at (. k nt) 757 (+% (hw-time) 600000000)) (say "copy: the disk failed or is full: the memory is copied from the start, in a minute") (os-put 10))
+                  (do (if (= r 1) (do (cp-w! c 21 0) (cp-w! c 20 (if (= st 1) 0 (if (= st 4) 0 (+ (bit-and st 7) 1)))) (if (= st 4) (cp-w! c 23 (+% (hw-time) 20000000)) ())) ())
+                      (cp-w! c 37 (hw-time)) (cp-w! c 33 0)))
+                true)))))))))))
+(publish (defn copy-drop :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev) :body (let ((c (get (. k nt) 758))) (if (< c 4096) () (cp-w! c 33 1)))))
 (publish (defn hand-do
   :rgn (r g) :in ((k (&! r kst)) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))
   :body (let ((p (get (. k nt) 711)) (n (get (. k nt) 712)))
