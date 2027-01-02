@@ -3,6 +3,11 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.31.0 (2027-01-02)
+
+- x86-64, Intel chipsets of the 100 series and their like: a machine that stands still as a whole starts anew by itself. The kernel tells the watchdog of the chipset that it is at work; after three minutes without a word that one starts the machine, and the world goes on from the last copy of the memory. `(machine)` says whether it is on, or that the firmware has it locked.
+- The journal `system`: starts and what they came from, what a kernel said when it fell, the network going and coming back. It is written by the kernel and can be read over the network after all went on.
+
 ## 0.30.3 (2027-01-02)
 
 - x86-64, a Realtek card: when no frame has come for a while the router is asked, and if the card still hears nothing after half a minute it is begun anew; so it is when its link stays away. Before, a card that had gone deaf stayed so until the machine was started again. `(machine)` says how often that was.

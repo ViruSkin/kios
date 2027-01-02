@@ -901,6 +901,7 @@
 ;
 ; There can be many cards, each with an address (two of them here, the rest in a table: net-spare): the one at hand, whose words are nt 0, 5 to 7, 13 to 17 and 20 to 27, carries what is begun here; the other (nt 720 to 736, the same words in the order of
 ; net-swap; 737 its kind) is put in its place (net-swap) for as long as something of it is done: a frame that came to it (net-more), a segment of a connection that has its address (tcp-seg).
+; nt 718 tells which fall of a kernel is in the journal last (start-note, over.ki).
 ; nt 717 tells how often the card in PCI was begun anew as it heard nothing or had no link, 719 for how long it has not (net-lan, over.ki).
 ; nt 746 tells how many frames were lost since their card had no room, 747 how many that came wait in memory (net-take, over.ki), 749 how many the card in PCI was given to send, 748 the same a second ago (net-lan). nt 738 to 745: a card with a cable that is to become the one at hand asks for an address (net-join, over.ki).
 
@@ -5041,6 +5042,13 @@
       (region h (let ((b (new-arr h 96 (the u8 0))) (f (file-make k 1)))
         (let ((e (put-str b (put-num b (put-str b (put-num b (put-str b 0 "(was-off ") t0) " ") t1) ")")))
           (do (jj! k j 17 f) (if (file-set k f b e) () ()) (set-at (. k g) 21 1)))))))))
+(publish (defn note-say :doc "A form of the kernel's own: b[0..n) goes into the journal system (was-note, world.ki); what is no letter of a string is a space there." :rgn (r a) :in ((k (&! r kst)) (b (& a (arr u8))) (n u64)) :out (u unit) :eff (dev div fs heap (err oom))
+  :body (let ((j (job-new k 8 false)))
+    (if (= j 4294967295) ()
+      (region h (let ((n (min2 n (len b))) (c (new-arr h (+ (len b) 64) (the u8 0))) (f (file-make k 1)))
+        (let ((e (loop ((i (the u64 0)) (e (put-str c 0 "(was-note \""))) (if (or (>= i n) (>= e (len c))) e (do (let ((x (get b i))) (set-at c e (if (or (or (< x 32) (> x 126)) (or (= x 34) (= x 92))) (the u8 32) x))) (recur (+ i 1) (+ e 1)))))))
+          (let ((e (put-str c e "\")")))
+            (do (jj! k j 17 f) (if (file-set k f c e) () ()) (set-at (. k g) 21 1))))))))))
 ; Another form (what a table, a record or a number of the kernel means): world-now gets the next number, its line stands before those there were in world-form, and world-turn makes the form before it into it. So
 ; a system finds its own line in every later one, and that one takes the world over as it lies, on the fly ((kernel ...)) or at an update
 (publish (defn world-now :doc "The number of the form in which this kernel has the world." :in () :out (n u64) :eff () :total true :body 1))

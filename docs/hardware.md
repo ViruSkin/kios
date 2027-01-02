@@ -155,7 +155,12 @@ connections stay. Only what the kernel was at work with ends: the program whose 
 (`world-sound`: no frame is free and in use at once); what lies in the frames is not looked at. The world comes from the disk, and programs begin anew, if it is not sound, if the kernel fell while it was at work with the disk, or if it falls again within a minute. The kernel that began so may fall once more and leave its world in memory; if it falls again within that minute, the firmware starts the machine.
 `(last-failure)` says where the kernel stood (`rip`, and what on its stack may be the places it was called from). If a device holds the processor, the firmware starts the machine after 75 s. A machine with one processor is not watched, nor one on which every other processor is at work for all of that time.
 
-What this does not save from: a kernel that stands in a read no device answers. Then the button, and the stick has the old one.
+**When the whole machine stands still**, no processor is left to notice. For that there is the watchdog of the chipset (Intel, 100 series and its like): the kernel tells it once a second that it is at work, and after three minutes without a word it starts the
+machine anew by the firmware; the world goes on from the last copy of the memory ([power](power.md)). `(machine)` says whether it is on. Some firmware has it locked, and a system on trial leaves it off until `(keep)`. `(poweroff)`, `(restart)` and an update switch it off first.
+
+**The journal `system`** tells afterwards what happened: each start and what it came from (the firmware, the watchdog, an update, a failure), what a kernel said when it fell, and when the network went and came back. `(world "{'do':'find','journal':'system'}")`.
+
+What only this watchdog saves from: a kernel that stands in a read no device answers. On a machine without it, the button, and the stick has the old one.
 
 ## A server that renews itself
 

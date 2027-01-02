@@ -11,7 +11,7 @@ ok: 251 MiB of memory go to the disk, then the power goes off; at the next start
 - **What goes on:** every program at the instruction it stood at, with its memory, threads, open files and what it waits for; services, forms that are being done, what was typed and not ended; files, tables, objects, journals; a model.
 - **`(restart)`** does the same and starts the machine again at once. With a new system waiting (`tools/update.py`) nothing goes to the disk and the machine is not started again: the new system takes the world over in memory ([below](#an-update)).
 - **Time.** Who sleeps for a minute sleeps the rest of the minute after the pause (`os-clock` stands still while the machine is off). The time of day is right at once.
-- **The journal `power`** gets an entry each time: `off`, `on`.
+- **The journal `power`** gets an entry each time: `off`, `on`. After a sudden loss of power or a machine that stood still `off` is the time of the copy it goes on from.
 - **Connections** stay as they were on this side. The other side may have given up meanwhile; the program sees that as with any connection.
 - **Devices** begin anew: their own memory lost its power too. The kernel sets its card and disk going by itself. A program that is a driver ([hardware](hardware.md)) reads `(info 401)`: another number than before means that
   the machine was off, and the device is to be started again. The memory it shares with the device comes back as it was.
