@@ -3,6 +3,10 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.31.1 (2027-01-02)
+
+- The watchdog of the chipset did not count where the firmware had switched off the timer of ACPI, by which it does: a machine that stood still was not started anew, though `(machine)` said that the watchdog was on. That timer goes on again, `(machine)` says `on` only when the count was seen to go on, and the machine starts after two minutes (four, if the firmware leaves it to the chipset).
+
 ## 0.31.0 (2027-01-02)
 
 - x86-64, Intel chipsets of the 100 series and their like: a machine that stands still as a whole starts anew by itself. The kernel tells the watchdog of the chipset that it is at work; after three minutes without a word that one starts the machine, and the world goes on from the last copy of the memory. `(machine)` says whether it is on, or that the firmware has it locked.

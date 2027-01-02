@@ -369,9 +369,9 @@
                     (set-at (. k nt) 701 nx)
                     (set-at (. k nt) 11 (+% (get (. k nt) 11) 1))
                     (recur (+ c 1)))))))))))))))))
-; ---- the watchdog of the chipset (Intel, TCO; seen with the 100 series): what it does not hear from for 90 s it tells its firmware of, and after 90 s more it starts the machine anew, whatever holds the
-; processors. So it comes after the kernel's own watch (beat), which takes a minute. kword 17: bits 0 to 15 its port (0: none this kernel knows), 16 it was looked for, 17 it is on, 18 it started the machine this
-; time, 19 the start is in the journal, 20 so is that the network is away, 21 the firmware has it locked; from bit 24 on when it last heard of the kernel (hw-time, its bits from 23 on)
+; ---- the watchdog of the chipset (Intel, TCO; seen with the 100 series): when it has not heard of the kernel for 120 s it tells the firmware, and some of that starts the
+; machine then (seen); else, after 120 s more, it does so itself, whatever holds the processors. So it comes after the kernel's own watch (beat), which takes a minute. kword 17: bits 0 to 15 its port (0: none this kernel knows), 16 it was looked for, 17 it is on, 18 it started the machine this
+; time, 19 the start is in the journal, 20 so is that the network is away, 21 the firmware has it locked, 22 its count was seen to go on; from bit 24 on when it last heard of the kernel (hw-time, its bits from 23 on)
 (publish (defn wd? :in ((b u64)) :out (y bool) :eff (dev) :total true :body (!= (bit-and (shr (kword 17) (bit-and b 63)) 1) 0)))
 (publish (defn wd! :in ((b u64) (on bool)) :out (u unit) :eff (dev) :total true
   :body (let ((m (shl (the u64 1) (bit-and b 63)))) (kword! 17 (if on (bit-or (kword 17) m) (bit-and (kword 17) (bit-xor m 18446744073709551615)))))))
@@ -379,7 +379,7 @@
   :body (let ((p (+% (bit-and (kword 17) 65535) i))) (bit-or (bit-and (hw-call 0 p 0) 255) (shl (bit-and (hw-call 0 (+% p 1) 0) 255) 8)))))
 (publish (defn wd-wr :in ((i u64) (v u64)) :out (u unit) :eff (dev) :body (let ((z (hw-call 12 (+% (bit-and (kword 17) 65535) i) v))) ())))
 (publish (defn wd-look
-  :doc "Find it, by the chipset's SMBus (function 4 of device 31): its clock stands then, and it may start the machine (the bit NO_REBOOT, in the registers behind function 1, which the firmware hides: they are shown for the moment)."
+  :doc "Find it, by the chipset's SMBus (function 4 of device 31): its clock stands then, and it may start the machine (the bit NO_REBOOT, in the registers behind function 1, which the firmware hides: they are shown for the moment). It counts by the timer of ACPI, which some firmware switches off (bit 1 at 252 of the registers of the power, function 2): that goes on again."
   :in () :out (u unit) :eff (dev div)
   :body (let ((e (pci-ecam)))
     (do (wd! 16 true)
@@ -397,20 +397,21 @@
                               (wd-wr 8 (bit-or (wd-rd 8) 2048))
                               (if (= (bit-and (wd-rd 6) 2) 0) () (wd! 18 true))
                               (wd-wr 4 8) (wd-wr 6 2)
+                              (let ((m (bit-and (pr32 (+% e 1024072)) 4294963200))) (if (or (= m 0) (= m 4294963200)) () (pw32 (+% m 252) (bit-and (pr32 (+% m 252)) 4294967293))))
                               (pw32 r (bit-and (pr32 r) 4294967293))
                               (if (= (bit-and (pr32 r) 2) 0) () (wd! 21 true)))))))))))))))))
 (publish (defn wd-pet :doc "The kernel is at work: the watchdog hears of it, once in 0.8 s at most." :in () :out (u unit) :eff (dev)
   :body (let ((w (kword 17)) (t (shl (shr (hw-time) 23) 24)))
     (if (or (= (bit-and w 131072) 0) (= (bit-and w 18446744073692774400) t)) ()
-      (do (kword! 17 (bit-or (bit-and w 16777215) t)) (wd-wr 0 1))))))
+      (do (kword! 17 (bit-or (bit-or (bit-and w 16777215) t) (the u64 (if (< (bit-and (wd-rd 0) 1023) 199) 4194304 0)))) (wd-wr 0 1))))))
 (publish (defn wd-off :doc "It watches no more: the machine is to end, or another system takes its place, which may not know of it." :in () :out (u unit) :eff (dev)
-  :body (if (wd? 17) (do (wd-wr 8 (bit-or (wd-rd 8) 2048)) (wd! 17 false)) ())))
+  :body (if (wd? 17) (do (wd-wr 8 (bit-or (wd-rd 8) 2048)) (wd! 17 false) (wd! 22 false)) ())))
 (publish (defn wd-tick :doc "Once a second. It is not set going by a system on trial: the one before, which takes its place again, may not know of it." :in () :out (u unit) :eff (dev div)
   :body (do (if (wd? 16) () (wd-look))
     (if (or (= (bit-and (kword 17) 65535) 0) (wd? 21)) ()
       (if (wd? 17) (wd-pet)
         (if (!= (hw-call 10 0 0) 0) ()
-          (do (wd-wr 18 (bit-or (bit-and (wd-rd 18) 64512) 150)) (wd-wr 0 1) (wd-wr 8 (bit-and (wd-rd 8) 63487)) (wd! 17 true))))))))
+          (do (wd-wr 18 (bit-or (bit-and (wd-rd 18) 64512) 200)) (wd-wr 0 1) (wd-wr 8 (bit-and (wd-rd 8) 63487)) (wd! 17 true))))))))
 (publish (defn start-note
   :doc "Once the world is there: how this system came to run, and what the kernel said that fell (last-failure), go into the journal system. nt 718: the counter of the processor at the last fall that is there."
   :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev fs div heap (err oom))
@@ -418,7 +419,7 @@
     (if (wd? 19) ()
       (region h (let ((b (new-arr h 256 (the u8 0))))
         (let ((e (put-str b (put-str b (put-str b 0 "kios ") (release))
-              (if (= (info 46) 1) " takes the place of the system before it" (if (= (info 46) 2) " was started again from memory" (if (wd? 18) " was started by the watchdog of the machine: all had stood still" " was started by the firmware"))))))
+              (if (= (info 46) 1) " takes the place of the system before it" (if (= (info 46) 2) " was started again from memory" (if (wd? 18) " was started by the watchdog of the machine: all had stood still" " was started by the firmware: the power, the button or the watchdog of the machine"))))))
           (do (wd! 19 true) (note-say k b e))))))
     (if (or (< (info 46) 2) (or (= (info 48) 0) (= (info 49) (get (. k nt) 718)))) ()
       (region h (let ((b (new-arr h 2304 (the u8 0))) (n (info 48)))
@@ -930,7 +931,7 @@
 (publish (defn build-say :doc "The line build: of the image (x86/pack.sh: the seconds since 1970 when it was made; the file /version)." :rgn (r) :in ((k (&! r kst))) :out (u unit) :eff (dev div fs)
   :body (let ((b (the u64 3271032832))) (if (!= (pk64 b) 3563580289168271723) ()
     (do (ksay k "build: ") (loop ((i (the u64 0))) :dec ((- 32 i)) (if (or (>= i 32) (>= i (pk64 (+ b 8)))) () (do (kput k (pk8 (+ b (+ 32 i)))) (recur (+ i 1))))) (kput k 10)
-        (let ((w (kword 17))) (do (ksay k "watchdog of the machine: ") (ksay k (if (= (bit-and w 65535) 0) "none that is known\n" (if (!= (bit-and w 2097152) 0) "the firmware has it locked\n" (if (= (bit-and w 131072) 0) "off, as long as this system is on trial\n" "on\n"))))))
+        (let ((w (kword 17))) (do (ksay k "watchdog of the machine: ") (ksay k (if (= (bit-and w 65535) 0) "none that is known\n" (if (!= (bit-and w 2097152) 0) "the firmware has it locked\n" (if (= (bit-and w 131072) 0) "off, as long as this system is on trial\n" (if (= (bit-and w 4194304) 0) "set going, but it was not seen to count\n" "on, it counts\n")))))))
         (if (= (info 60) 0) (ksay k "if the kernel falls, the world comes from the disk: its state was not found\n") ())
         (if (= (info 46) 3) (ksay k "the kernel failed, or was on trial and not kept: another one went on with the world in memory; what it said at last: (last-failure)\n") ())
         (if (= (info 46) 2) (ksay k "started again from memory: what ran before failed, or was on trial and not kept; what it said at last: (last-failure)\n") ()))))))
