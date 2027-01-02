@@ -3,6 +3,10 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.27.1 (2027-01-01)
+
+- Built with Ki 0.97.0, and it is the language inside.
+
 ## 0.27.0 (2027-01-01)
 
 - A definition given anew, a group (`tx`) and a change of the library compile only the definitions that are concerned: the changed ones and all that call them. Before, all definitions of the session were compiled each time. All of them still are when a type or a macro changes, when one of them is made by `defkind` or `deflive`, the first time after a start from the disk, and when what nobody calls any more has made the world twice as long.
