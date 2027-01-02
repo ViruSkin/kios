@@ -4186,18 +4186,35 @@
       (set-at (. k nt) 604 (lib-mark k)) (set-at (. k g) 18 4)
       (files-changed k) (soon k true)
       (job-say k j) (ksay k "ok, the library is changed: the services go over to it") (kput k 10) (job-end k j)))))
+(publish (defn own-first
+  :doc "Going back to the library of the system: ow[0..n) is /lib.own, all that was given; of each definition there the one of that name in the system's library src[0..nl) goes into out, each once. How long they are, 0 if there are none, or one of them was new: who calls that one is not to be found among what is compiled onto the world, so all of it is."
+  :rgn (g f h) :in ((ow (& g (arr u8))) (n u64) (src (& f (arr u8))) (nl u64) (out (&! h (arr u8)))) :out (m u64) :eff (div)
+  ; what was given lies there as it was typed, (lib DEF DEF ...), one after another; out is such a form too, for group-read
+  :body (loop ((p (skip-blank ow 0 n)) (e (the u64 0)) (m (put-str out 0 "    ")))
+    (if (or (>= p n) (>= p (len ow))) (if (= m 4) 0 (do (let z (put-str out 0 "(lib")) (put-str out m ")")))
+      (if (= e 0) (if (!= (get ow p) 40) 0 (recur (skip-blank ow (sym-stop ow (+% p 1) n) n) (form-end ow p n) m))
+        (if (>= (+% p 1) e) (recur (skip-blank ow e n) 0 m)
+          (if (!= (get ow p) 40) 0
+            (let ((v (def-name ow p n)) (next (skip-blank ow (form-end ow p n) n)))
+              (let ((hit (if (= v 0) 18446744073709551615 (sess-find src nl ow (shr v 32) (bit-and v 4294967295)))))
+                (if (= hit 18446744073709551615) 0
+                  (if (!= (sess-find out m ow (shr v 32) (bit-and v 4294967295)) 18446744073709551615) (recur next e m)
+                    (recur next e (put-sub out (put-str out m "\n") src (shr hit 32) (bit-and hit 4294967295)))))))))))))) 
 (publish (defn lib-sess
-  :doc "The library job j changes is compiled (/lib.next.ki, the definitions given in /lib.next): of the session only what is concerned is compiled, with what changes in the library, onto the world. False if it is to be all of the session (world-part; with (lib) alone too)."
+  :doc "The library job j changes is compiled (/lib.next.ki, the definitions given in /lib.next): of the session only what is concerned is compiled, with what changes in the library, onto the world; with (lib) alone these are the system's own of what was changed (own-first). False if it is to be all of the session (world-part)."
   :rgn (r g) :in ((k (&! r kst)) (j u64) (kic u64) (ns u64) (tmp (&! g (arr u8)))) :out (y bool) :eff (dev div fs heap (err oom))
   :body (let ((a (file-named k "/lib.next.ki" tmp false)) (b (file-named k "/lib.next" tmp false)))
-    (let ((nl (file-len k a)) (nf (file-len k b)))
-      (if (= nf 0) false
-        (region h (let ((src (new-arr h (+% (+% nl ns) 2) (the u8 0))) (ses (new-arr h (+% ns 1) (the u8 0))) (fm (new-arr h (+% nf 1) (the u8 0))) (ix (new-arr h (+% (shr nf 1) 8) (the u64 0))))
-          (do (file-arr k a src nl) (file-arr k (get (. k nt) 674) ses ns) (file-arr k b fm nf)
-              (let ((c (group-read fm nf ix)) (m (put-sub src nl ses 0 ns)))
+    (let ((nl (file-len k a)) (nf (file-len k b)) (mine (file-named k "/lib.own" tmp false)))
+      (let ((no (if (= nf 0) (file-len k mine) 0)))
+      (if (= (+% nf no) 0) false
+        (region h (let ((src (new-arr h (+% (+% nl ns) 2) (the u8 0))) (ses (new-arr h (+% ns 1) (the u8 0))) (room (+% nf (the u64 (if (= no 0) 0 (+% nl 4096))))) (ow (new-arr h (+% no 1) (the u8 0))))
+          (let ((fm (new-arr h (+% room 1) (the u8 0))) (ix (new-arr h (+% (shr room 1) 8) (the u64 0))))
+          (do (file-arr k a src nl) (file-arr k (get (. k nt) 674) ses ns) (file-arr k b fm nf) (file-arr k mine ow no)
+              (let ((nf (if (= no 0) nf (own-first ow no src nl fm))))
+              (let ((c (if (= nf 0) 0 (group-read fm nf ix))) (m (put-sub src nl ses 0 ns)))
                 (if (or (= c 0) (> c nf)) false
                   (do (jj! k j 25 2)
-                      (if (world-part k kic j src nl m fm ix c tmp) true (do (jj! k j 25 1) false)))))))))))))
+                      (if (world-part k kic j src nl m fm ix c tmp) true (do (jj! k j 25 1) false)))))))))))))))) 
 (publish (defn lib-next
   :doc "A step of a change of the library (lib-start) in job j ended with code: the library is compiled, then the session on it; only when both are is anything changed."
   :rgn (r g) :in ((k (&! r kst)) (j u64) (code u64) (kic u64) (tmp (&! g (arr u8)))) :out (u unit) :eff (dev div fs heap (err oom))

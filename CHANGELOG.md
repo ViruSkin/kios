@@ -3,6 +3,10 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.31.2 (2027-01-02)
+
+- `(lib)`, going back to the library of the system, compiles of the session only what calls the functions that had been changed, a second instead of four; all of it, as before, if a function had been new.
+
 ## 0.31.1 (2027-01-02)
 
 - The watchdog of the chipset did not count where the firmware had switched off the timer of ACPI, by which it does: a machine that stood still was not started anew, though `(machine)` said that the watchdog was on. That timer goes on again, `(machine)` says `on` only when the count was seen to go on, and the machine starts after two minutes (four, if the firmware leaves it to the chipset).

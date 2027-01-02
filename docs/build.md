@@ -45,7 +45,7 @@ line, in `(machine)` and in the panel under Overview:
 
 ```
 ki> (machine)
-kios: 0.31.1, written in Ki 0.102.0
+kios: 0.31.2, written in Ki 0.102.0
 build: 1798533684
 …
 ```
