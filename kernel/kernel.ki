@@ -5102,6 +5102,7 @@
                     (if (= (deref (. k fg)) 4294967295) (prompt k) ())
                     (+% kic 1)))))))))))))
 
+(publish (defn copy-back :doc "At the start, if the pause left nothing: the memory as the last whole copy has it (copy-tick), if the disk was not written to since; as pause-back. This machine makes no copy." :rgn (r) :in ((k (&! r kst))) :out (kic u64) :eff (dev div fs heap (err oom)) :body 0))
 (publish (defn trial-tick :doc "What the kernel looks at every 10 ms of itself: a system on trial (restart) whose time is over. On this machine: nothing." :rgn (r) :in ((k (&! r kst)) (tn u64)) :out (u unit) :eff (dev div fs) :body ()))
 
 (publish (defn net-tell :doc "Say what our address is; ask at once for the gateway's MAC. The ports are not those a system that ran here before had a moment ago (restart): the others may remember them."
@@ -5281,7 +5282,7 @@
                     ; the disk (virtio-blk): the last snapshot of the world, if there is one, taken back
                     (let ((mark (get (. k nt) 604))) (do (if hand (lib-back k tmp) ()) (set-at (. k nt) 604 (lib-mark k))
                     (let ((disk (blk-init k)))
-                    (let ((back (let ((b (if (and disk (not hand)) (pause-back k) 0))) (do (dev-share k) b))))
+                    (let ((back (let ((b (if (and disk (not hand)) (let ((b (pause-back k))) (if (= b 0) (copy-back k) b)) 0))) (do (dev-share k) b))))
                     ; the world as it stood when the power went off, or what files and journals there are
                     (if hand
                       ; the definitions of the session are compiled on the library of this system; until then what was compiled before runs on

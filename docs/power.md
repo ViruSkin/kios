@@ -45,4 +45,7 @@ marks; what the kernel has the disk read into memory is marked by the kernel.
 
 With a partition of its own for the pause (`kipause0`) these pages go to the disk while all goes on (`copy-tick`, `cp-*` in `kernel/x86/over.ki`): first all of the memory, a little at a time, then every 2 seconds what was
 written to since. All processors stop only to put the last pages aside in memory, with the numbers of the kernel, so that the copy is of one moment. A page goes to a place the last whole copy does not use, and the
-head, written last, makes the new copy the whole one. `(marks)` says what the last look found and how the copy stands. The start does not take this copy yet.
+head, written last, makes the new copy the whole one. `(marks)` says what the last look found and how the copy stands. When all had to stand for long, the next copy is taken later: a hundredth of the time at most goes to that.
+
+The start takes the last whole copy (`copy-back`) if it is of this system and this memory and the disk was not written to since by the journal or the files (`disk-sum`): then all goes on from that moment. Else the world comes from
+its files and journals. What lies in the memory shared with devices (`hw-ram`) is not in the copy: a driver sees that the world came back, as after a pause.

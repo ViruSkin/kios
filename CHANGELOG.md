@@ -3,6 +3,16 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.30.2 (2027-01-02)
+
+- The copy of the memory is taken by a start that itself lies elsewhere in memory than the system that made it, if the memory the copy is for is free: 0.30.0 refused it.
+- Free memory has no part in the copy: the first one is done sooner, and after a failure of the kernel, when all free memory is made zero anew, nothing has to stand still for it (1.6 s before).
+
+## 0.30.0 (2027-01-02)
+
+- x86-64: after a sudden loss of power the world goes on from the copy of the memory, programs and all, as it was some seconds before, if the journal and the files on the disk were not written to since that copy; else it comes from these, as before.
+- A program that writes to the same memory over and over no longer keeps the copy from getting done, nor has it written again and again.
+
 ## 0.29.0 (2027-01-02)
 
 - x86-64, with a partition for the pause (`kipause0`): a copy of the whole memory goes to the disk while all goes on, then every 2 seconds what was written to since. `(marks)` says how it stands. The start does not take it yet: that is the next step.
