@@ -1,6 +1,6 @@
 # Cryptography, TLS and HTTPS
 
-TLS and HTTPS are those of the library of Ki, in every session: `tls`, `cert`, `pk`, `aead`, `x25519`, `ed25519`, `sha`,
+TLS and HTTPS are those of the library of Ki, in every session: `tls`, `cert`, `pk`, `modn`, `curve`, `aead`, `x25519`, `ed25519`, `sha`,
 `http`, `https`. kios adds what lies under them and beside them:
 
 - `tcp.ki`: connections and names made with the files of kios (`/net/tcp`, `/etc/hosts`, DNS), under the names Ki's `net`

@@ -3,6 +3,10 @@
 Versions are `MAJOR.MINOR.PATCH`. While MAJOR is 0, a new MINOR may change names, formats and what a program on top has to say; what it takes to go over is told here under **Going over**. A new PATCH only mends.
 What the journals hold is kept by every version. The rules, and how a version is made: [docs/build.md](docs/build.md#versions).
 
+## 0.31.3 (2027-01-02)
+
+- Built with Ki 0.104.0, and it is the language inside: signatures are checked faster (the greeting of TLS). The library has its modules `modn` and `curve`.
+
 ## 0.31.2 (2027-01-02)
 
 - `(lib)`, going back to the library of the system, compiles of the session only what calls the functions that had been changed, a second instead of four; all of it, as before, if a function had been new.

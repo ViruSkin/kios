@@ -2,13 +2,13 @@
   python3 tools/lib.py KILANG [APP ...]        build.sh runs it. It writes too: out/app.services (what the image starts with), out/app.roots (more roots of trust)"""
 import glob, json, os, re, sys
 apps = [(d, json.load(open(os.path.join(d, "app.json")))) for d in sys.argv[2:]]
-mods = "sys lib crypto util web float buf bytes fmt map vec json text list strs dict nums mat par own-list kept sha base file ed25519 x25519 aead pk tcp hw cert tls http https fetch reach tlsd update live model spec agent jour store table object kind world door ssd llama resident wg net gzip tl mtproto telegram wifi".split()
+mods = "sys lib crypto util web float buf bytes fmt map vec json text list strs dict nums mat par own-list kept sha base file modn ed25519 x25519 aead curve pk tcp hw cert tls http https fetch reach tlsd update live model spec agent jour store table object kind world door ssd llama resident wg net gzip tl mtproto telegram wifi".split()
 path_of = {os.path.basename(p)[:-3]: p for p in glob.glob("lib/*/*.ki")}; path_of.update(wifi="drivers/qca.ki", spec="out/spec.ki")      # where each lies: the order is that of mods
 for d, a in apps:
     for m in a.get("modules", []):
         if m in mods: sys.exit("two modules are named " + m)
         mods.append(m); path_of[m] = os.path.join(d, m + ".ki")
-ki = "float buf bytes fmt map vec json text list strs dict nums mat par own-list kept sha base file ed25519 x25519 aead pk cert tls http https".split()      # modules of Ki itself (lib/ there), as they are but for their imports: what they have of linux.ki is in sys.ki here
+ki = "float buf bytes fmt map vec json text list strs dict nums mat par own-list kept sha base file modn ed25519 x25519 aead curve pk cert tls http https".split()      # modules of Ki itself (lib/ there), as they are but for their imports: what they have of linux.ki is in sys.ki here
 # a try whose body takes memory of a region around it ki-check does not read (docs/trust.md of Ki): in tls.ki and https.ki that memory is taken before the try, or the
 # connection is closed where the error arises (tls-close a second time does nothing). Each text must be there as often as is said, or the build stops: look whether Ki reads them by now
 fixes = {
